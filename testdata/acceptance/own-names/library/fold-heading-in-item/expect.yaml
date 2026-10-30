@@ -1,0 +1,22 @@
+kind: 境界
+checks: >-
+    項目の中に書いた見出しの印と、項目の中の引用ブロックの中の見出しの印は、その項目の印になる (fold で 1、foldAll で 2)。
+    入れ子のリストの項目の印はその子の項目のもので、親の項目には入らない。印は名前に入らない
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, parent, foldHint]
+expect:
+    nodes:
+        - { name: 項目の中の見出しの印, parent: null, foldHint: 0 }
+        - { name: 項目の中, parent: 項目の中の見出しの印, foldHint: 0 }
+        - { name: 項目 a, parent: 項目の中, foldHint: 1 }
+        - { name: a1, parent: 項目 a, foldHint: 0 }
+        - { name: a2, parent: a1, foldHint: 0 }
+        - { name: 引用の中, parent: 項目の中の見出しの印, foldHint: 0 }
+        - { name: 項目 b, parent: 引用の中, foldHint: 2 }
+        - { name: b1, parent: 項目 b, foldHint: 0 }
+        - { name: b2, parent: b1, foldHint: 0 }
+        - { name: 入れ子の項目, parent: 項目の中の見出しの印, foldHint: 0 }
+        - { name: 項目 c, parent: 入れ子の項目, foldHint: 0 }
+        - { name: c1, parent: 項目 c, foldHint: 1 }
+        - { name: c2, parent: c1, foldHint: 0 }

@@ -1,0 +1,18 @@
+kind: 境界
+checks: >-
+    frontmatter に markdag のキーがない文書 (extracted が false) でも、本文の印は読む。foldHint と名前は markdag のキーがある文書
+    (library/fold-marker-heading-and-item) と同じ
+call:
+    api: parseDocument(input.md) の extracted と、nodes を文書順に読む
+    fields: [name, parent, foldHint]
+expect:
+    extracted: false
+    nodes:
+        - { name: markdag のキーがない文書の印, parent: null, foldHint: 0 }
+        - { name: 設計, parent: markdag のキーがない文書の印, foldHint: 1 }
+        - { name: 画面, parent: 設計, foldHint: 2 }
+        - { name: 一覧, parent: 画面, foldHint: 0 }
+        - { name: API, parent: 設計, foldHint: 1 }
+        - { name: 認証, parent: API, foldHint: 0 }
+        - { name: 実装, parent: markdag のキーがない文書の印, foldHint: 0 }
+        - { name: 画面の実装, parent: 実装, foldHint: 0 }

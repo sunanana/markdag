@@ -70,7 +70,8 @@ pub fn diagnose_with_icons(
         diagnostics.push(Diagnostic {
             severity: Severity::Info,
             code: "not-extracted".to_string(),
-            message: "frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません (markmap と同じ表示)".to_string(),
+            message: "frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません"
+                .to_string(),
             at: None,
             hint: None,
         });

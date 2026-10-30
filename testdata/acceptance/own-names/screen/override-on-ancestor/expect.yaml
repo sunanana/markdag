@@ -1,0 +1,28 @@
+kind: 境界
+checks: >-
+    9 個の変数を図の要素の祖先 (class app の要素) に書いても効かない。図の要素が自分で既定の値を定めているので、図の要素の変数の値も、
+    リンク、インラインコード、mark、表、ノードの外側の要素、書体と字の色も、上書きの前と同じ
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、図の要素の親 (class app) の中で getComputedStyle を読む。css の手順は <style> を head の末尾に足す
+    theme: light
+steps:
+    - measure: 上書きの前
+    - css: ".app { --markdag-max-width: 360px; --markdag-font: 400 18px/1.3 serif; --markdag-text-color: #ffd400; --markdag-a-color: #ff4fd8; --markdag-a-hover-color: #00ff7f; --markdag-code-bg: #0050ff; --markdag-code-color: #ffffff; --markdag-highlight-bg: #ff6a00; --markdag-table-border: 3px dashed #00e5ff; }"
+    - measure: 祖先に書いたあと
+expect:
+    diagnostics: []
+    上書きの前:
+        図の要素: { --markdag-a-color: "#0097e6", --markdag-text-color: "#333", font-size: 16px, color: "rgb(51, 51, 51)" }
+        ノードの外側: { width: 9999px }
+        リンク: { color: "rgb(0, 151, 230)" }
+        code@コード: { color: "rgb(85, 85, 85)", background-color: "rgba(240, 240, 240, 0.9)" }
+        mark: { background-color: "rgb(255, 234, 167)" }
+        td: { border-top: "1px solid rgb(51, 51, 51)" }
+    祖先に書いたあと:
+        図の要素: { --markdag-a-color: "#0097e6", --markdag-text-color: "#333", font-size: 16px, color: "rgb(51, 51, 51)" }
+        ノードの外側: { width: 9999px }
+        リンク: { color: "rgb(0, 151, 230)" }
+        code@コード: { color: "rgb(85, 85, 85)", background-color: "rgba(240, 240, 240, 0.9)" }
+        mark: { background-color: "rgb(255, 234, 167)" }
+        td: { border-top: "1px solid rgb(51, 51, 51)" }

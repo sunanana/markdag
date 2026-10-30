@@ -49,7 +49,7 @@ async function open(page: Page): Promise<void> {
 // ---- 照合 ----
 
 // body_marks の map 形 (alias → svg か文字)。同じ alias の印がすべてその様子であること
-function checkBodyMarkMap(marks: MarkInfo[], want: Record<string, string>, label: string): string[] {
+function checkBodyMarks(marks: MarkInfo[], want: Record<string, string>, label: string): string[] {
     const problems: string[] = [];
     for (const [alias, expected] of Object.entries(want)) {
         const found = marks.filter((mark) => mark.alias === alias);
@@ -65,7 +65,7 @@ function checkBodyMarkMap(marks: MarkInfo[], want: Record<string, string>, label
 // right_after_render などの欄 (body_marks、tag_logos、frame_logos、legend_logos)
 function checkView(snapshot: Snapshot, want: Record<string, any>, label: string): string[] {
     const problems = unknownKeys(want, ['body_marks', 'tag_logos', 'frame_logos', 'legend_logos'], label);
-    if (want.body_marks !== undefined) problems.push(...checkBodyMarkMap(snapshot.marks, want.body_marks, `${label}.body_marks`));
+    if (want.body_marks !== undefined) problems.push(...checkBodyMarks(snapshot.marks, want.body_marks, `${label}.body_marks`));
     for (const key of ['tag_logos', 'frame_logos', 'legend_logos'] as const) {
         if (want[key] !== undefined && snapshot.counts[key] !== want[key]) problems.push(`${label}.${key}: 期待 ${want[key]}、実際 ${snapshot.counts[key]}`);
     }
@@ -136,7 +136,7 @@ async function runRender(page: Page, example: IconExample): Promise<string[]> {
         const after = await snapshot(page);
         if (part.diagnostics !== undefined) problems.push(...matchDiagnostics(after.diagnostics, part.diagnostics, `${key}.diagnostics`));
         if (part.asked !== undefined) problems.push(...matchAsked(after.asked, part.asked, `${key}.asked`));
-        if (part.body_marks !== undefined) problems.push(...checkBodyMarkMap(after.marks, part.body_marks, `${key}.body_marks`));
+        if (part.body_marks !== undefined) problems.push(...checkBodyMarks(after.marks, part.body_marks, `${key}.body_marks`));
     }
     if (want.with_icons !== undefined || want.without_icons !== undefined) return problems;
 

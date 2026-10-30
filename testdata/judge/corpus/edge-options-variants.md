@@ -1,7 +1,7 @@
 ---
-markmap:
-    initialExpandLevel: 1
 markdag:
+    # 1 にすると、ルートを閉じた形で始める
+    initialExpandLevel: 1
     edgeHighlight: false
     groupHighlight: false
     legend:
@@ -32,7 +32,7 @@ markdag:
 
 ## **Milestone**
 
-## Deep <!-- markmap: foldAll -->
+## Deep <!-- markdag: foldAll -->
 
 - [x] c1 #k:v
     - c2

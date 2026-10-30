@@ -1,0 +1,21 @@
+kind: 正常
+checks: >-
+    図の要素に --markdag-table-border を書くと、表 (table タグ、th、td) の罫線の太さ、線の形、色が変わる
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、図の要素の親 (class app) の中で getComputedStyle を読む。css の手順は <style> を head の末尾に足す
+    theme: light
+steps:
+    - measure: 上書きの前
+    - css: ".app .markdag { --markdag-table-border: 3px dashed #00e5ff; }"
+    - measure: 上書きのあと
+expect:
+    diagnostics: []
+    上書きの前:
+        table: { border-top: "1px solid rgb(51, 51, 51)" }
+        th: { border-top: "1px solid rgb(51, 51, 51)" }
+        td: { border-top: "1px solid rgb(51, 51, 51)" }
+    上書きのあと:
+        table: { border-top: "3px dashed rgb(0, 229, 255)" }
+        th: { border-top: "3px dashed rgb(0, 229, 255)" }
+        td: { border-top: "3px dashed rgb(0, 229, 255)" }

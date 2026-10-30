@@ -12,7 +12,7 @@ markdag:
 
 # 一部共有、枠の根を閉じる
 
-## 要件 <!-- markmap: fold --> %p
+## 要件 <!-- markdag: fold --> %p
 - 聞き取り
 - 整理
 

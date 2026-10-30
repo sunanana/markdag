@@ -1,0 +1,15 @@
+kind: 境界
+checks: >-
+    markdag: のほかの接頭辞のコメント (<!-- other: fold -->、<!-- other: foldAll -->) は印にならない。見出しでも項目でも foldHint は 0 で、
+    コメントは書いたままの文字として名前 (refText) と html に入る (markdag のキーがある文書では、ノードの 1 行目の生の HTML は文字になる)
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, foldHint, html]
+expect:
+    nodes:
+        - { name: ほかの接頭辞のコメント, foldHint: 0, html: ほかの接頭辞のコメント }
+        - { name: "見出し <!-- other: fold -->", foldHint: 0, html: "見出し &lt;!-- other: fold --&gt;" }
+        - { name: a, foldHint: 0, html: a }
+        - { name: 項目, foldHint: 0, html: 項目 }
+        - { name: "項目の行 <!-- other: foldAll -->", foldHint: 0, html: "項目の行 &lt;!-- other: foldAll --&gt;" }
+        - { name: b, foldHint: 0, html: b }

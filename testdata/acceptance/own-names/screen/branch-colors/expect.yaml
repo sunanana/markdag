@@ -1,0 +1,27 @@
+kind: 正常
+checks: >-
+    枝の指定 (markdag.branches) がない文書では、ノードに文書順で 10 色を順に割り当て、11 個目から頭の色に戻る (下線の色)。
+    木の線は行き先 (子) の色、関係の線は出発のノードの色
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描く。下線 (line.mdag-underline) と線 (path.mdag-edge) の stroke の計算した値を読む
+    theme: light
+steps:
+    - measure: 初め
+expect:
+    diagnostics: []
+    初め:
+        枝の色:
+            一: rgb(31, 119, 180)
+            二: rgb(255, 127, 14)
+            三: rgb(44, 160, 44)
+            四: rgb(214, 39, 40)
+            五: rgb(148, 103, 189)
+            六: rgb(140, 86, 75)
+            七: rgb(227, 119, 194)
+            八: rgb(127, 127, 127)
+            九: rgb(188, 189, 34)
+            十: rgb(23, 190, 207)
+            十一: rgb(31, 119, 180)
+            十二: rgb(255, 127, 14)
+        線の色: { 木の線 一 → 五: "rgb(148, 103, 189)", 木の線 二 → 三: "rgb(44, 160, 44)", 木の線 九 → 十二: "rgb(255, 127, 14)", 関係の線 (depends) 十一 → 二: "rgb(31, 119, 180)" }

@@ -1,0 +1,16 @@
+kind: 境界
+checks: >-
+    項目の直下に、印のコメントとほかのコメントを 1 行に並べた HTML のブロック (<!-- markdag: fold --> <!-- メモ -->) は、
+    html から消えるが foldHint は 0 (今の挙動を書き起こした)
+review: >-
+    書き直す役が規則の文書になかった形として自分で決めた所 (前後が <!-- と --> なので 1 つのコメントとして読み、値が「fold --> <!-- メモ」の知らない値になる)。
+    0.12.2 と同じかはレビューで比べる
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, foldHint, html]
+expect:
+    nodes:
+        - { name: コメントを二つ並べた HTML のブロック, foldHint: 0, html: コメントを二つ並べた HTML のブロック }
+        - { name: 項目の直下, foldHint: 0, html: 項目の直下 }
+        - { name: 二つ並べる, foldHint: 0, html: 二つ並べる }
+        - { name: a, foldHint: 0, html: a }

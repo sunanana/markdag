@@ -33,7 +33,7 @@ use markdag_core::layout::frames::{
     frame_spacing,
 };
 use markdag_core::layout::layout::{
-    LayoutOptions, MARKMAP_DEFAULTS, layout_children_of, layout_graph_framed,
+    LAYOUT_DEFAULTS, LayoutOptions, layout_children_of, layout_graph_framed,
 };
 use markdag_core::layout::pipeline::{
     FrameBoxCounts, LayoutDocumentResult, MAX_LAYOUT_PASSES, layout_document,
@@ -666,7 +666,7 @@ fn pipeline_judge_corpus_matches_expected_and_old_passes() {
                 input: &input,
                 groups: &groups,
                 groups_of: &groups_of,
-                options: &MARKMAP_DEFAULTS,
+                options: &LAYOUT_DEFAULTS,
                 max_passes: MAX_LAYOUT_PASSES,
             };
             // 枠のある文書は座標を旧実装の記録と比べず、不変条件で確かめる

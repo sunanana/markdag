@@ -788,7 +788,7 @@ pub fn build_model(
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let mut resolver = Resolver::new(nodes);
     let locator = FrontmatterLocator::new(markdown);
-    // YAML として読めない frontmatter は、値を読む側 (markmap) が丸ごと捨てるので、指定が何も効かない。
+    // YAML として読めない frontmatter は、値の読み取り (解析の層) が丸ごと捨てるので、指定が何も効かない。
     // 位置付きの解析はその誤りを見ているので、ここで知らせる
     for error in locator.syntax_errors() {
         diagnostics.push(Diagnostic {

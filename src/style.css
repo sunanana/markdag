@@ -1,16 +1,19 @@
-/* 図の見た目。色は CSS 変数で持ち、図を置く要素 (.markdag) かその祖先で上書きできる。
-   markmap の CSS 変数とノード内の HTML 用の既定のスタイル (markmap-view の style.css。MIT) を、セレクタを変えて写している */
+/* 図の見た目。色、書体、ノードの幅などの値は、図の要素 (.markdag) に CSS 変数 (--markdag-*) で持つ。
+   変数を上書きするときは図の要素そのものに、.markdag より強いセレクタ (例 .app .markdag) か、同じ強さで後に読まれるスタイルシートで書く。
+   ダークの値 (.markdag.markdag-dark) を上書きするときは、それより強いセレクタで書く。祖先に書いた値は、図の要素が自分で定めているので効かない */
 .markdag {
     --markdag-bg: #ffffff; --markdag-panel: #ffffff; --markdag-border: #d5dbe3; --markdag-text: #1f2933; --markdag-muted: #5b6875; --markdag-accent: #3b7dd8;
     --markdag-edge-tree: #9aa0a6; --markdag-edge-excluded: #d64545;
-    --markmap-max-width: 9999px; --markmap-a-color: #0097e6; --markmap-a-hover-color: #00a8ff; --markmap-code-bg: #f0f0f0; --markmap-code-color: #555;
-    --markmap-highlight-bg: #ffeaa7; --markmap-table-border: 1px solid currentColor; --markmap-font: 300 16px/20px sans-serif; --markmap-text-color: #333;
-    position: relative; overflow: hidden; background: var(--markdag-bg); font: var(--markmap-font); color: var(--markmap-text-color);
+    --markdag-max-width: 9999px; --markdag-font: 300 16px/20px sans-serif; --markdag-text-color: #333;
+    --markdag-a-color: #0097e6; --markdag-a-hover-color: #00a8ff;
+    --markdag-code-bg: #f0f0f0; --markdag-code-color: #555; --markdag-highlight-bg: #ffeaa7; --markdag-table-border: 1px solid currentColor;
+    font: var(--markdag-font); color: var(--markdag-text-color);
+    position: relative; overflow: hidden; background: var(--markdag-bg);
 }
 .markdag.markdag-dark {
     --markdag-bg: #27272a; --markdag-panel: #232428; --markdag-border: #3a3c42; --markdag-text: #e6e8eb; --markdag-muted: #9aa4b2; --markdag-accent: #6fa3ee;
     --markdag-edge-excluded: #ff7b7b;
-    --markmap-code-bg: #1a1b26; --markmap-code-color: #ddd; --markmap-text-color: #eee;
+    --markdag-code-bg: #1a1b26; --markdag-code-color: #ddd; --markdag-text-color: #eee;
 }
 .markdag, .markdag *, .markdag *::before, .markdag *::after { box-sizing: border-box; }
 /* overflow: hidden の要素は、中の要素へのフォーカスの移動や scrollIntoView でブラウザにスクロールされ、ズームとパンの状態と表示がずれる。
@@ -23,7 +26,9 @@
 .mdag-nodes { position: absolute; left: 0; top: 0; }
 /* ノードの要素は .mdag-outer と同じ幅の透明な帯になる。クリックを受けると、relations の配置で同じ高さの右側に来たノードを覆うので、受けるのは箱だけにする */
 .mdag-node { position: absolute; left: 0; top: 0; cursor: auto; pointer-events: none; }
-.mdag-outer { width: var(--markmap-max-width); text-align: left; pointer-events: none; }
+.mdag-outer { pointer-events: none; }
+/* ノードの箱 (inline-flex) の置き場所。幅を十分に取り、箱を折り返さずに中身の幅にする */
+.mdag-outer { width: var(--markdag-max-width); text-align: left; }
 /* 線の層はノードの層の下にあり、ノードは背景を持たないので、線がノードの下を通ると文字に重なって読みにくい。
    文字を図の背景の色で縁取り (テロップの袋文字)、文字の形の周りだけ線を隠す。字と字の間では線が見えるので、線をたどれる。
    縁取りは文字の輪郭の中心に引かれるので、paint-order で塗りの下に置き、外側の半分だけを見せる。どちらも子へ継承される */
@@ -73,17 +78,17 @@
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) { --mdag-dim: 35%; }
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-box { color: color-mix(in srgb, currentColor var(--mdag-dim), var(--markdag-bg)); }
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) :is(.mdag-labels, .mdag-tags) { color: color-mix(in srgb, var(--markdag-muted) var(--mdag-dim), var(--markdag-bg)); }
-.mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-content a { color: color-mix(in srgb, var(--markmap-a-color) var(--mdag-dim), var(--markdag-bg)); }
+.mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-content a { color: color-mix(in srgb, var(--markdag-a-color) var(--mdag-dim), var(--markdag-bg)); }
 .mdag-node[data-dimmed][data-milestone]:not(:hover):not([data-faded]) .mdag-content::before { color: color-mix(in srgb, var(--markdag-accent) var(--mdag-dim), var(--markdag-bg)); }
 /* 地の色を持つ code と mark (pre の中の code も) は、opacity で薄くすると地も字と同じだけ透けて下の線が字に重なる。地と字の色をそれぞれ背景の色と混ぜ、
    地で線を隠す (code の地は薄くしないときと同じ割合だけ透かす)。混ぜる元は、薄くしないときに効いている色 (code は変数、mark の字はブラウザの既定の MarkText) */
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-content code {
-    color: color-mix(in srgb, var(--markmap-code-color) var(--mdag-dim), var(--markdag-bg));
-    background-color: color-mix(in srgb, color-mix(in srgb, var(--markmap-code-bg) var(--mdag-dim), var(--markdag-bg)) var(--mdag-code-ground), transparent);
+    color: color-mix(in srgb, var(--markdag-code-color) var(--mdag-dim), var(--markdag-bg));
+    background-color: color-mix(in srgb, color-mix(in srgb, var(--markdag-code-bg) var(--mdag-dim), var(--markdag-bg)) var(--mdag-code-ground), transparent);
 }
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-content mark {
     color: color-mix(in srgb, MarkText var(--mdag-dim), var(--markdag-bg));
-    background: color-mix(in srgb, var(--markmap-highlight-bg) var(--mdag-dim), var(--markdag-bg));
+    background: color-mix(in srgb, var(--markdag-highlight-bg) var(--mdag-dim), var(--markdag-bg));
 }
 /* highlight.js のテーマは色の付いた span に色を直接付けるので、code の混ぜた色が届かない。span は code の色を継がせて薄くする (ハイライトの色は消える) */
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-content code [class*="hljs-"] { color: inherit; }
@@ -115,24 +120,35 @@
 .mdag-id { display: none; position: absolute; right: 100%; top: 0; margin-right: 10px; font: 10px/20px ui-monospace, monospace; color: var(--markdag-muted); white-space: nowrap; }
 .mdag-nodes.show-ids .mdag-id { display: block; }
 
+/* ノードの中の HTML (吹き出しの詳細の中も同じ)。種類ごとに、余白、字の飾り、code、表、画像と svg の順に並べる。
+   強さは class 1 つと要素 1 つまでにとどめ、使う側の上書きと、薄く表示、code の地を透かす、ロゴの規則が勝つようにする (例外はコードの塊の code) */
+/* 余白。段落は詳細の段落の余白と同じ強さなので、それより後に置いて詳細の中の段落も余白を 0 にする */
 .mdag-content p { margin: 0; }
-.mdag-content a { color: var(--markmap-a-color); }
-.mdag-content a:hover { color: var(--markmap-a-hover-color); }
-.mdag-content code { padding: 0.25em; font-size: calc(1em - 2px); color: var(--markmap-code-color); background-color: var(--markmap-code-bg); border-radius: 2px; }
 .mdag-content pre { margin: 0; }
+/* 字の飾り。em はブラウザの既定と同じ値だが、使う側のリセットの CSS (要素名だけの規則) に勝つように書く */
+.mdag-content a { color: var(--markdag-a-color); }
+.mdag-content a:hover { color: var(--markdag-a-hover-color); }
+.mdag-content em { font-style: italic; }
+/* 既定の bolder では親の 300 から 400 にしかならないブラウザがあるので、bold で 700 にそろえる */
+.mdag-content strong { font-weight: bold; }
+/* 打ち消し線は一括指定で書き、使う側の規則が del に付けた線の形、色、太さも既定に戻す */
+.mdag-content del { text-decoration: line-through; }
+.mdag-content mark { background: var(--markdag-highlight-bg); }
+/* code (インラインとコードの塊の両方) */
+.mdag-content code { color: var(--markdag-code-color); background-color: var(--markdag-code-bg); font-size: calc(1em - 2px); padding: 0.25em; border-radius: 2px; }
+/* コードの塊の code だけは上の強さを超え、class 1 つと要素 2 つにする。使う側の `.x code` の規則に負けて inline になると、
+   箱の大きさ (配置の入力) が変わる */
 .mdag-content pre > code { display: block; }
 /* ノードの code の地 (pre の中の code も) は少し透かし、下を通る線が地の下でも見えるようにする。線を選んでいる間は、強調した線をたどれるようにもっと透かす。
    透かすのは地の色だけにする (要素の opacity では字も薄くなる)。吹き出しの詳細は下を線が通らないので透かさない */
 .markdag { --mdag-code-ground: 90%; }
 .markdag[data-edge-selected] { --mdag-code-ground: 30%; }
-.mdag-node .mdag-content code { background-color: color-mix(in srgb, var(--markmap-code-bg) var(--mdag-code-ground), transparent); }
-.mdag-content del { text-decoration: line-through; }
-.mdag-content em { font-style: italic; }
-.mdag-content strong { font-weight: bold; }
-.mdag-content mark { background: var(--markmap-highlight-bg); }
-.mdag-content table, .mdag-content th, .mdag-content td { border-collapse: collapse; border: var(--markmap-table-border); }
+.mdag-node .mdag-content code { background-color: color-mix(in srgb, var(--markdag-code-bg) var(--mdag-code-ground), transparent); }
+/* 表 */
+.mdag-content :is(table, th, td) { border-collapse: collapse; border: var(--markdag-table-border); }
 /* 字の縁は罫線より上に描かれるので、字が罫線に接すると罫線が切れる。縁が罫線に届かないだけの余白を上下左右に取る */
 .mdag-content :is(th, td) { padding: 0.2em 0.25em; }
+/* 画像と svg。checkbox やタスクの記号の絵とロゴは字の色で塗る。元の色のロゴは後のロゴの規則が強さで戻す */
 .mdag-content img { display: inline-block; }
 .mdag-content svg { fill: currentColor; }
 /* ロゴ (markdag.icons)。本文の :alias: とタグに、呼び出し側が解決した SVG を inline で置く。引けなかったものは文字のまま (この規則は当たらない)。

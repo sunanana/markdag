@@ -1,0 +1,19 @@
+kind: 正常
+checks: >-
+    図の要素に --markdag-code-bg を書くと、インラインコードとコードの塊の地の色が変わる (ノードの中では、地の色を 90% 残して透かす)
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、図の要素の親 (class app) の中で getComputedStyle を読む。css の手順は <style> を head の末尾に足す
+    theme: light
+steps:
+    - measure: 上書きの前
+    - css: ".app .markdag { --markdag-code-bg: #0050ff; }"
+    - measure: 上書きのあと
+expect:
+    diagnostics: []
+    上書きの前:
+        code@コード: { background-color: "rgba(240, 240, 240, 0.9)" }
+        コードの塊の code: { background-color: "rgba(240, 240, 240, 0.9)" }
+    上書きのあと:
+        code@コード: { background-color: "rgba(0, 80, 255, 0.9)" }
+        コードの塊の code: { background-color: "rgba(0, 80, 255, 0.9)" }

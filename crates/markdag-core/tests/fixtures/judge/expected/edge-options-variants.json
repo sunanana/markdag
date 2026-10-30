@@ -201,10 +201,8 @@
       }
     ],
     "frontmatter": {
-      "markmap": {
-        "initialExpandLevel": 1
-      },
       "markdag": {
+        "initialExpandLevel": 1,
         "edgeHighlight": false,
         "groupHighlight": false,
         "legend": {

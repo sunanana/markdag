@@ -5,12 +5,12 @@
 import { createRenderBridge } from './bridge';
 import type { HookEvent, HookModule } from './model/hooks';
 import { renderDocument, type Diagnostic, type ModelOptions } from './model/model';
-import { toggleTask, type ParsedDocument, type ParseOptions } from './parse/document';
+import { toggleTask, type ParsedDocument } from './parse/document';
 import styleSheet from './style.css?inline';
 import type { IconResolver } from './view/icon-resolver';
 import { MarkdagView, type ViewHooks, type ViewOptions } from './view/view';
 
-export interface RenderOptions extends Partial<ViewOptions>, ParseOptions, ModelOptions, Pick<ViewHooks, 'onFoldChange' | 'onLayout' | 'onTransform'> {
+export interface RenderOptions extends Partial<ViewOptions>, ModelOptions, Pick<ViewHooks, 'onFoldChange' | 'onLayout' | 'onTransform'> {
     // 図のスタイルシートを、ページの head に差し込むか。自分でスタイルシートを読み込むページでは false にする
     injectStyle?: boolean;
     // タスクの項目のクリックなどで、原文が書き換わったときに呼ぶ
@@ -96,8 +96,7 @@ export function render(container: HTMLElement, markdown: string, options: Render
 
 // render の本体。loadDecorators を渡すと (既定の入口)、描いたあとに飾りのライブラリを読み、読めたら描き直す (A-194 (2))。null なら読まない
 export function renderWith(container: HTMLElement, markdown: string, options: RenderOptions, loadDecorators: DecoratorLoader | null): MarkdagDiagram {
-    // transformer は Rust 化の前の名残で、使わない (view の指定に紛れ込まないよう取り除く)
-    const { injectStyle = true, onChange, transformer: _transformer, onFoldChange, onLayout, onTransform, types, hookRefs, icons, hooks, onDiagnostic, onHookError, resolveIcon, ...viewOptions } = options;
+    const { injectStyle = true, onChange, onFoldChange, onLayout, onTransform, types, hookRefs, icons, hooks, onDiagnostic, onHookError, resolveIcon, ...viewOptions } = options;
     if (injectStyle) injectStyleSheet();
 
     // 文書に書かれたままの原文。タスクの切り替えと update が書き換えるのはこちら
@@ -136,7 +135,7 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
         // transformSource が原文を差し替えたときだけ、差し替えたほうで読み直す
         const rendered = bridge.transform(model, source);
         if (rendered !== source) ({ parsed, model } = renderDocument(rendered, { types, hookRefs, icons }));
-        // frontmatter に markdag のキーがない文書は markmap と同じ表示になり、タグや $id は文字のまま残る。
+        // frontmatter に markdag のキーがない文書は markdag の記法を読まずに描くので、タグや $id は文字のまま残る。
         // 書き手が気づけるよう、診断として知らせる
         const notes: Diagnostic[] = parsed.extracted
             ? []
@@ -144,7 +143,7 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
                   {
                       severity: 'info',
                       code: 'not-extracted',
-                      message: 'frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません (markmap と同じ表示)',
+                      message: 'frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません',
                       at: null,
                       hint: null,
                   },

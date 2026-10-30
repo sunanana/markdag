@@ -1,0 +1,23 @@
+kind: 境界
+checks: >-
+    印の位置の違い。見出しの行の途中と行の頭の印も取り除いて foldHint 1 (前後の空白は html に残る)。1 行に 2 つ並べると foldAll が勝って 2。
+    強調の中の印と、ゆるいリスト (項目の間に空行がある) の項目の行の印は取り除かず、HTML のコメントのまま残る (foldHint 0)
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, foldHint, html]
+expect:
+    nodes:
+        - { name: 印の位置, foldHint: 0, html: 印の位置 }
+        - { name: 行の途中 のあと, foldHint: 1, html: 行の途中  のあと }
+        - { name: a, foldHint: 0, html: a }
+        - { name: 二つ並べる, foldHint: 2, html: 二つ並べる }
+        - { name: b, foldHint: 0, html: b }
+        - { name: 行の頭, foldHint: 1, html: " 行の頭" }
+        - { name: c, foldHint: 0, html: c }
+        - { name: 強調の中, foldHint: 0, html: 強調の中 }
+        - { name: x, foldHint: 0, html: "<em>x <!-- markdag: fold --></em>" }
+        - { name: d, foldHint: 0, html: d }
+        - { name: ゆるいリスト, foldHint: 0, html: ゆるいリスト }
+        - { name: ゆるい項目, foldHint: 0, html: "\n<p data-lines=\"23,24\">ゆるい項目 <!-- markdag: fold --></p>" }
+        - { name: e, foldHint: 0, html: e }
+        - { name: 次の項目, foldHint: 0, html: "\n<p data-lines=\"26,27\">次の項目</p>" }

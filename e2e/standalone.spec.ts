@@ -82,21 +82,21 @@ async function openStyled(page: Page): Promise<void> {
 async function parseInPage(page: Page, source: string): Promise<ParsedDocument> {
     await open(page);
     return page.evaluate((markdown) => {
-        const { core, createTransformer } = (window as unknown as TestWindow).harness;
-        return core.parseDocument(markdown, { transformer: createTransformer() });
+        const { core } = (window as unknown as TestWindow).harness;
+        return core.parseDocument(markdown);
     }, source);
 }
 
 test.describe('mountStandalone', () => {
-    test('解析結果を渡すと変換器なしで描け、表示の指定と開閉の状態が復元され、フックのソースが読み込まれる', async ({ page }) => {
+    test('解析結果を渡すと描け、表示の指定と開閉の状態が復元され、フックのソースが読み込まれる', async ({ page }) => {
         await open(page);
         const result = await page.evaluate(
             async ({ markdown, hook }) => {
                 const target = window as unknown as TestWindow;
-                const { core, createTransformer } = target.harness;
+                const { core } = target.harness;
                 const container = document.getElementById('a');
                 if (!container) throw new Error('container is missing');
-                const parsed = core.parseDocument(markdown, { transformer: createTransformer() });
+                const parsed = core.parseDocument(markdown);
                 target.standalone = await core.mountStandalone(container, { parsed, view: { theme: 'dark', animate: false }, state: { folded: [2] }, hookScripts: { './badge.hooks.js': hook } });
                 return { folded: target.standalone.view.getFolded(), diagnostics: target.standalone.diagnostics, dark: container.classList.contains('markdag-dark'), tasks: container.dataset.tasks };
             },
@@ -113,10 +113,10 @@ test.describe('mountStandalone', () => {
         await openStyled(page);
         await page.evaluate(async (markdown) => {
             const target = window as unknown as TestWindow;
-            const { core, createTransformer } = target.harness;
+            const { core } = target.harness;
             const container = document.getElementById('a');
             if (!container) throw new Error('container is missing');
-            target.standalone = await core.mountStandalone(container, { parsed: core.parseDocument(markdown, { transformer: createTransformer() }), view: { animate: false } });
+            target.standalone = await core.mountStandalone(container, { parsed: core.parseDocument(markdown), view: { animate: false } });
         }, DOC);
         const content = page.locator('#a .mdag-node[data-id="3"] .mdag-content');
         await expect(content).toBeVisible();
@@ -129,10 +129,10 @@ test.describe('mountStandalone', () => {
         await open(page);
         const transform = await page.evaluate(async (markdown) => {
             const target = window as unknown as TestWindow;
-            const { core, createTransformer } = target.harness;
+            const { core } = target.harness;
             const container = document.getElementById('a');
             if (!container) throw new Error('container is missing');
-            target.standalone = await core.mountStandalone(container, { parsed: core.parseDocument(markdown, { transformer: createTransformer() }), state: { transform: { x: 10, y: 20, k: 0.5 } } });
+            target.standalone = await core.mountStandalone(container, { parsed: core.parseDocument(markdown), state: { transform: { x: 10, y: 20, k: 0.5 } } });
             return target.standalone.view.getTransform();
         }, DOC);
         expect(transform).toEqual({ x: 10, y: 20, k: 0.5 });
@@ -151,7 +151,7 @@ test.describe('mountStandalone', () => {
             target.standalone = await target.harness.markdag.mountStandalone(container, { source: markdown, view: { animate: false } });
             return { refused, coreNodes, count: target.standalone.view.getFolded().length, nodes: document.querySelectorAll('#a .mdag-node').length };
         }, DOC);
-        // 変換器 (markmap-lib) を使わなくなったので、core の入口も原文だけで描く (A-194 の案 1、依頼者が 2026-09-25 に採用)
+        // core の入口も原文だけで描く (A-194 の案 1、依頼者が 2026-09-25 に採用)
         expect(result.refused).toBe('');
         expect(result.coreNodes).toBe(7);
         expect(result.nodes).toBe(7);
@@ -162,10 +162,10 @@ test.describe('mountStandalone', () => {
         const before = await page.evaluate(
             async ({ markdown, hook }) => {
                 const target = window as unknown as TestWindow;
-                const { core, createTransformer } = target.harness;
+                const { core } = target.harness;
                 const container = document.getElementById('a');
                 if (!container) throw new Error('container is missing');
-                const parsed = core.parseDocument(markdown, { transformer: createTransformer() });
+                const parsed = core.parseDocument(markdown);
                 target.standalone = await core.mountStandalone(container, { parsed, source: markdown, tasks: 'scratch', hookScripts: { './watch.hooks.js': hook }, view: { animate: false } });
                 const icon = (id: number) => document.querySelector(`#a .mdag-node[data-id="${id}"] .mdag-content svg`)?.outerHTML ?? null;
                 return { tasks: container.dataset.tasks, diagnostics: target.standalone.diagnostics, todo: icon(3), done: icon(4), hasIcons: parsed.taskIcons !== null };
@@ -179,7 +179,7 @@ test.describe('mountStandalone', () => {
         const content = taskA.locator('.mdag-content');
         expect(await content.evaluate((element) => getComputedStyle(element).cursor)).toBe('pointer');
 
-        // 未完了 → 作業中 (変換器が知らない絵は、未完了の枠に印を足して作る)
+        // 未完了 → 作業中 (作業中の絵は、未完了の枠に印を足して作る)
         await content.click();
         await expect(taskA).toHaveAttribute('data-task', 'doing');
         const doing = await page.evaluate(() => ({
@@ -223,10 +223,10 @@ test.describe('mountStandalone', () => {
         await open(page);
         const result = await page.evaluate(async (markdown) => {
             const target = window as unknown as TestWindow;
-            const { core, createTransformer } = target.harness;
+            const { core } = target.harness;
             const container = document.getElementById('a');
             if (!container) throw new Error('container is missing');
-            target.standalone = await core.mountStandalone(container, { parsed: core.parseDocument(markdown, { transformer: createTransformer() }), hookScripts: { './badge.hooks.js': 'export function decorateNode( {' } });
+            target.standalone = await core.mountStandalone(container, { parsed: core.parseDocument(markdown), hookScripts: { './badge.hooks.js': 'export function decorateNode( {' } });
             return { codes: target.standalone.diagnostics.map((item) => `${item.severity} ${item.code}`), nodes: document.querySelectorAll('#a .mdag-node').length };
         }, DOC);
         expect(result.codes).toEqual(['warning hooks-unresolved', 'warning hook-failed']);

@@ -1,0 +1,11 @@
+kind: 正常
+checks: >-
+    frontmatter が title だけの文書を render で描くと、図の診断に info の not-extracted が付く
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、diagram.diagnostics を読む
+    theme: light
+steps: []
+expect:
+    diagnostics:
+        - { severity: info, code: not-extracted, message: frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません }

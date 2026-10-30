@@ -19,7 +19,7 @@ markdag:
 - 画面
 - API
 
-## 実装 <!-- markmap: fold -->
+## 実装 <!-- markdag: fold -->
 - フロント
 - バック
 

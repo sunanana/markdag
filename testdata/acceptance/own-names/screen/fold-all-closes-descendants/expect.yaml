@@ -1,0 +1,40 @@
+kind: 正常
+checks: >-
+    <!-- markdag: foldAll --> を書いた枝は、最初の表示でその枝と、配下の子を持つノードまで全部閉じる。開くたびに次の段が閉じたまま見える。
+    全部開いたあと diagram.resetFold で最初の開閉に戻る
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描く。開閉は diagram.view.getFolded() と、ノードの要素の style.display で読む。click_fold は枝の開閉の円 (circle.mdag-fold) を押す
+    theme: light
+steps:
+    - measure: 初め
+    - click_fold: 設計
+    - measure: 設計を開いたあと
+    - click_fold: 画面
+    - measure: 画面を開いたあと
+    - expand_all: true
+    - measure: 全部開いたあと
+    - reset_fold: true
+    - measure: 最初に戻したあと
+expect:
+    diagnostics: []
+    初め:
+        折りたたみ:
+            閉じた: [ 設計, 画面, 一覧 ]
+            見える: [ 印で配下まで閉じる, 設計, 実装, 画面の実装 ]
+    設計を開いたあと:
+        折りたたみ:
+            閉じた: [ 画面, 一覧 ]
+            見える: [ 印で配下まで閉じる, 設計, 画面, API, 実装, 画面の実装 ]
+    画面を開いたあと:
+        折りたたみ:
+            閉じた: [ 一覧 ]
+            見える: [ 印で配下まで閉じる, 設計, 画面, 一覧, API, 実装, 画面の実装 ]
+    全部開いたあと:
+        折りたたみ:
+            閉じた: []
+            見える: [ 印で配下まで閉じる, 設計, 画面, 一覧, 項目, API, 実装, 画面の実装 ]
+    最初に戻したあと:
+        折りたたみ:
+            閉じた: [ 設計, 画面, 一覧 ]
+            見える: [ 印で配下まで閉じる, 設計, 実装, 画面の実装 ]

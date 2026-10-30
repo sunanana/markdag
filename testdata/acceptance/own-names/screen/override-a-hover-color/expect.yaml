@@ -1,0 +1,23 @@
+kind: 正常
+checks: >-
+    図の要素に --markdag-a-hover-color を書くと、ポインタが乗っている間のリンクの字の色が変わる。ポインタを外すと --markdag-a-color の色に戻る
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、図の要素の親 (class app) の中で getComputedStyle を読む。css の手順は <style> を head の末尾に足す。hover と leave の手順は、リンクにポインタを乗せる、外すのを待つ
+    theme: light
+steps:
+    - hover: リンク
+    - measure: 上書きの前でポインタを乗せた
+    - leave: リンク
+    - css: ".app .markdag { --markdag-a-hover-color: #00ff7f; }"
+    - measure: 上書きのあとでポインタを外した
+    - hover: リンク
+    - measure: 上書きのあとでポインタを乗せた
+expect:
+    diagnostics: []
+    上書きの前でポインタを乗せた:
+        リンク: { color: "rgb(0, 168, 255)" }
+    上書きのあとでポインタを外した:
+        リンク: { color: "rgb(0, 151, 230)" }
+    上書きのあとでポインタを乗せた:
+        リンク: { color: "rgb(0, 255, 127)" }

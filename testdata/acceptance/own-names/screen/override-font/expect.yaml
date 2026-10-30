@@ -1,0 +1,21 @@
+kind: 正常
+checks: >-
+    図の要素に --markdag-font を書くと、図の要素の書体 (太さ、大きさ、行の高さ、書体の名前) が変わり、ノードの中身が継ぐ。インラインコードの字はノードの字の大きさ − 2px
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、図の要素の親 (class app) の中で getComputedStyle を読む。css の手順は <style> を head の末尾に足す
+    theme: light
+steps:
+    - measure: 上書きの前
+    - css: ".app .markdag { --markdag-font: 400 18px/1.3 serif; }"
+    - measure: 上書きのあと
+expect:
+    diagnostics: []
+    上書きの前:
+        図の要素: { font-weight: "300", font-size: 16px, line-height: 20px, font-family: sans-serif }
+        ノードの中身: { font-size: 16px, line-height: 20px }
+        code@コード: { font-size: 14px }
+    上書きのあと:
+        図の要素: { font-weight: "400", font-size: 18px, line-height: 23.4px, font-family: serif }
+        ノードの中身: { font-size: 18px, line-height: 23.4px }
+        code@コード: { font-size: 16px }

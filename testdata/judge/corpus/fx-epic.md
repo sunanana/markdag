@@ -1,9 +1,9 @@
 ---
 title: 新機能エピック
-markmap:
-    colorFreezeLevel: 2
-    initialExpandLevel: 3
 markdag:
+    # 3 段目 (ルートが 1 段目) のノードを閉じた形で始める
+    initialExpandLevel: 3
+
     relations:
         join:
             - 仕様策定/* --> 開発完了

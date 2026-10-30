@@ -1,7 +1,7 @@
 // 配置の層の包み。見えているグラフとノードのサイズから座標を決める計算は Rust (wasm の layout_document) が行う:
 // 射影、グループの枠のまとまり、枠の配置を 1 回の呼び出しで行う。1 つの矩形のまとまりにできる枠は箱として 1 回で置き、
 // できない枠があるときだけ、その枠の余白を入れた配置を上限の回数まで繰り返して、入り込みの一番少ない回を採る。
-// ここは境界の結果の配列の組を Map に戻す。描画とアニメーションの毎コマで使う boundsOf と、線の太さの式 (MARKMAP_DEFAULTS.lineWidth) は JS に写しを残す。
+// ここは境界の結果の配列の組を Map に戻す。描画とアニメーションの毎コマで使う boundsOf と、線の太さの式 (LAYOUT_DEFAULTS.lineWidth) は JS に写しを残す。
 import type { GraphModel } from '../model/model';
 import type { Frame } from '../view/frames';
 import { callJson } from '../wasm/boundary';
@@ -17,11 +17,12 @@ export interface LayoutOptions {
     ignoreProxiedDepends?: boolean;
 }
 
-// 線の太さの式 base + scale / 2^depth の係数。Rust には関数でなくこの値を渡す
+// 線の太さの式 base + scale / 2^depth の係数。Rust の配置にはこの値を渡し、描画では同じ式を JS で計算する
 const LINE_WIDTH = { base: 1, scale: 3 };
 
-// markmap の既定値
-export const MARKMAP_DEFAULTS: LayoutOptions = {
+// 配置の既定値。Rust の LAYOUT_DEFAULTS と同じ値。lineWidth は depth (ルートが 1) の線の太さで、
+// Rust の計算とビットまで同じ値になるよう、2^depth で scale を割ってから base に足す
+export const LAYOUT_DEFAULTS: LayoutOptions = {
     paddingX: 8,
     spacingHorizontal: 80,
     spacingVertical: 5,
@@ -69,10 +70,10 @@ interface RawDocumentLayout extends Omit<DocumentLayout, 'graph' | 'rects' | 'ga
     nodeSize: Array<[number, [number, number]]>;
 }
 
-// 射影から配置までを 1 回の呼び出しで行う (view の配置)。間隔は markmap の既定値で、枠の余白は Rust の中で前回の配置から求める。
+// 射影から配置までを 1 回の呼び出しで行う (view の配置)。間隔は配置の既定値 (LAYOUT_DEFAULTS) で、枠の余白は Rust の中で前回の配置から求める。
 // 配置に失敗したとき (横位置の制約に閉路があるなど) は、Rust の LayoutError の文面の MarkdagError を投げる
 export function layoutDocument(input: LayoutInput, model: Pick<GraphModel, 'groups' | 'groupsOf'>, options: { ignoreProxiedDepends?: boolean } = {}): DocumentLayout {
-    const { paddingX, spacingHorizontal, spacingVertical } = MARKMAP_DEFAULTS;
+    const { paddingX, spacingHorizontal, spacingVertical } = LAYOUT_DEFAULTS;
     const raw = callJson<RawDocumentLayout>('layout_document', {
         input,
         groups: model.groups,

@@ -1,0 +1,13 @@
+kind: 誤り
+checks: >-
+    markdag のキーを書き間違えた文書 (makrdag) では、markdag check (Rust の CLI) が書き間違いの warning (option-unknown とヒント) のあとに、info の not-extracted を出す
+command: >-
+    markdag check input.md
+how: >-
+    リポジトリの根から打つときは target/debug/markdag check testdata/acceptance/own-names/cli/not-extracted-misspelled-key/input.md
+expect:
+    exit: 0
+    stdout: |
+        warning option-unknown 3:1 frontmatter のキー「makrdag」は、markdag が読むキー (markdag, title) のどれでもありません
+            もしかして「markdag」
+        info not-extracted frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません

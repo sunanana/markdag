@@ -12,7 +12,7 @@ use indexmap::IndexMap;
 use markdag_core::layout::frames::{
     Frame, compute_frames, count_intruders, frame_outline, frame_spacing,
 };
-use markdag_core::layout::layout::{ExtraSpacing, LayoutOptions, MARKMAP_DEFAULTS, layout_graph};
+use markdag_core::layout::layout::{ExtraSpacing, LAYOUT_DEFAULTS, LayoutOptions, layout_graph};
 use markdag_core::layout::project::VisibleGraph;
 use markdag_core::types::{GroupDef, Rect};
 use serde_json::{Value, json};
@@ -132,7 +132,7 @@ fn check_case(case: &Value, counts: &mut Counts) -> Result<(), String> {
                 frames: frames.clone(),
                 rects: previous.clone(),
             }),
-            ..MARKMAP_DEFAULTS
+            ..LAYOUT_DEFAULTS
         };
         let result = layout_graph(&graph, Some(options)).map_err(|e| format!("{name}: {e}"))?;
         let rects: IndexMap<u32, Rect> = result
@@ -177,13 +177,13 @@ fn check_case(case: &Value, counts: &mut Counts) -> Result<(), String> {
             .unwrap()
             .depth;
         let base = if graph.layout_parent.get(&call.upper) == graph.layout_parent.get(&call.lower) {
-            MARKMAP_DEFAULTS.spacing_vertical
+            LAYOUT_DEFAULTS.spacing_vertical
         } else {
-            MARKMAP_DEFAULTS.spacing_vertical * 2.0
+            LAYOUT_DEFAULTS.spacing_vertical * 2.0
         };
         if !same_bits(
             call.value,
-            base + MARKMAP_DEFAULTS.line_width.at(depth) + value,
+            base + LAYOUT_DEFAULTS.line_width.at(depth) + value,
         ) {
             return Err(format!("{name}: 最後の回の {index} 回目の spacing"));
         }

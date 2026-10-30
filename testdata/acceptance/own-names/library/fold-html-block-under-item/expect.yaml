@@ -1,0 +1,21 @@
+kind: 境界
+checks: >-
+    項目の直下の HTML のブロックが印だけなら、その項目の foldHint 1 (印は html から消える)。印のあとに字がある行と、ほかの要素と混ざった
+    行は印にならず、原文のまま html に残る (foldHint 0)。見出しの次の行に置いた印だけの行は、見出しの印にならない (foldHint 0)
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, parent, foldHint, html]
+expect:
+    nodes:
+        - { name: 項目の下の HTML のブロック, parent: null, foldHint: 0, html: 項目の下の HTML のブロック }
+        - { name: 項目の直下, parent: 項目の下の HTML のブロック, foldHint: 0, html: 項目の直下 }
+        - { name: 印だけの行, parent: 項目の直下, foldHint: 1, html: 印だけの行 }
+        - { name: a, parent: 印だけの行, foldHint: 0, html: a }
+        - { name: 後ろに字がある 字, parent: 項目の直下, foldHint: 0, html: "後ろに字がある  <!-- markdag: fold --> 字" }
+        - { name: b, parent: 後ろに字がある 字, foldHint: 0, html: b }
+        - { name: ほかの要素と混ざる, parent: 項目の下の HTML のブロック, foldHint: 0, html: ほかの要素と混ざる }
+        - { name: 混ざった行, parent: ほかの要素と混ざる, foldHint: 0, html: "\n<p data-lines=\"18,19\">混ざった行</p>\n  <div></div><!-- markdag: fold -->" }
+        - { name: 次の項目, parent: ほかの要素と混ざる, foldHint: 0, html: "\n<p data-lines=\"21,22\">次の項目</p>" }
+        - { name: c, parent: 次の項目, foldHint: 0, html: c }
+        - { name: 見出しの下の行, parent: 項目の下の HTML のブロック, foldHint: 0, html: 見出しの下の行 }
+        - { name: d, parent: 見出しの下の行, foldHint: 0, html: d }

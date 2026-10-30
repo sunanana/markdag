@@ -1,0 +1,17 @@
+kind: 誤り
+checks: >-
+    markdag.initialExpandLevel に整数でない数 (2.5) を書くと、深さとして読まず、すべて開く (閉じた枝がない)。
+    図の診断に warning の option-invalid が 1 件付く
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描く。開閉は diagram.view.getFolded() と、ノードの要素の style.display で読む
+    theme: light
+steps:
+    - measure: 初め
+expect:
+    diagnostics:
+        - { severity: warning, code: option-invalid, message: markdag.initialExpandLevel は整数で書きます (2.5) }
+    初め:
+        折りたたみ:
+            閉じた: []
+            見える: [ 整数でない深さ, 設計, 画面, 一覧 ]

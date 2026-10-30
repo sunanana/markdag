@@ -116,7 +116,7 @@ error ref-ambiguous 6:11 「Test --> Release」: 「Test」に一致するノー
 | `cycle` | error | Graph | The line would close a cycle. It is not added |
 | `duplicate-edge` | warning | Graph | The same line already exists, as a tree line or an earlier relation |
 | `shape-mismatch` | warning | Graph | The expression does not have the shape its key expects (see `relations` in the writing guide) |
-| `not-extracted` | info | Body | The frontmatter has no `markdag` key. The document is shown as a plain markmap |
+| `not-extracted` | info | Body | The frontmatter has no `markdag` key, so tags and `$id` are not extracted. The document is drawn as a tree of its headings and list items, with the marks left in the node text |
 | `html-heading-ignored` | info | Body | A raw HTML block at the level of headings and list items contains a heading (`<h2>` and so on). The block is not drawn; write the heading as Markdown (`## Heading`) |
 | `block-on-first-line` | warning | Body | The first line of a node starts a block (a table row, a fence, an HTML block, a blockquote, a nested list marker, a heading). The first line is shown as the text written, and the lines below are read on their own. Write the block from the second line on, under a label on the first line or an empty first line |
 | `nesting-too-deep` | error | Body | Markdown nested deeper than 500 levels (lists, blockquotes, emphasis and other inline containers). The part below that depth is not drawn. Points at the first node that is too deep |

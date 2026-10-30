@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use indexmap::IndexSet;
-use markdag_core::model::util::{JsValue, js_to_number};
+use markdag_core::model::util::JsValue;
 use markdag_core::types::{
     LayoutInput, LayoutInputEdge, LayoutInputNode, LayoutInputRelation, OutlineNode,
 };
@@ -24,39 +24,35 @@ fn pseudo_size(node: &OutlineNode) -> (f64, f64) {
     (width, height)
 }
 
-/// harness の `Number(frontmatter.markmap?.initialExpandLevel ?? -1)`。
-/// 期待値を作った旧実装の harness の読み方で、配置の入力を期待値とそろえるために残す (製品は A-221 で markmap を読まなくなった)
+/// 最初に開いておく深さ (frontmatter の markdag.initialExpandLevel)。view と同じく、整数でなければ -1 (すべて開く)
 pub fn expand_level_of(frontmatter: &JsValue) -> f64 {
     let level = match frontmatter {
-        JsValue::Object(entries) => match entries.get("markmap") {
-            Some(JsValue::Object(markmap)) => markmap.get("initialExpandLevel"),
+        JsValue::Object(entries) => match entries.get("markdag") {
+            Some(JsValue::Object(options)) => options.get("initialExpandLevel"),
             _ => None,
         },
         _ => None,
     };
     match level {
-        None | Some(JsValue::Null) | Some(JsValue::Undefined) => -1.0,
-        Some(value) => js_to_number(value),
+        Some(JsValue::Number(value)) if value.is_finite() && value.fract() == 0.0 => *value,
+        _ => -1.0,
     }
 }
 
-/// harness の initialFold (view.ts の computeInitialFold と同じ)。並びは文書順 (Set の挿入順)
+/// 最初に閉じるノード (文書順)。view が文書を受けたときに決める初期の開閉と同じ規則で、子のあるノードのうち、
+/// 印 (foldHint が 0 より大きい) があるか、配下まで閉じる印 (foldHint 2) の配下にあるか、
+/// 深さが指定 (0 以上のとき) 以上のものを閉じる
 pub fn initial_fold(nodes: &[OutlineNode], expand_level: f64) -> IndexSet<u32> {
     let has_children: HashSet<u32> = nodes.iter().filter_map(|node| node.parent).collect();
-    let mut folded = IndexSet::new();
-    let mut fold_all_under = HashSet::new();
+    let mut fold_all: HashSet<u32> = HashSet::new();
+    let mut folded: IndexSet<u32> = IndexSet::new();
     for node in nodes {
-        let inherited = node
-            .parent
-            .is_some_and(|parent| fold_all_under.contains(&parent));
+        let inherited = node.parent.is_some_and(|parent| fold_all.contains(&parent));
         if node.fold_hint == 2.0 || inherited {
-            fold_all_under.insert(node.id);
+            fold_all.insert(node.id);
         }
-        if has_children.contains(&node.id)
-            && (node.fold_hint > 0.0
-                || inherited
-                || (expand_level >= 0.0 && f64::from(node.depth) >= expand_level))
-        {
+        let by_level = expand_level >= 0.0 && f64::from(node.depth) >= expand_level;
+        if has_children.contains(&node.id) && (node.fold_hint > 0.0 || inherited || by_level) {
             folded.insert(node.id);
         }
     }

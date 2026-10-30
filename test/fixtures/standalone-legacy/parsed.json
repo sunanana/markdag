@@ -4844,10 +4844,8 @@
    }
   ],
   "frontmatter": {
-   "markmap": {
-    "initialExpandLevel": 1
-   },
    "markdag": {
+    "initialExpandLevel": 1,
     "edgeHighlight": false,
     "groupHighlight": false,
     "legend": {
@@ -10850,10 +10848,8 @@
   ],
   "frontmatter": {
    "title": "新サービス立ち上げ",
-   "markmap": {
-    "initialExpandLevel": 3
-   },
    "markdag": {
+    "initialExpandLevel": 3,
     "relations": {
      "chain": [
       "企画 --> デザイン --> 開発",
@@ -11969,11 +11965,8 @@
   ],
   "frontmatter": {
    "title": "新機能エピック",
-   "markmap": {
-    "colorFreezeLevel": 2,
-    "initialExpandLevel": 3
-   },
    "markdag": {
+    "initialExpandLevel": 3,
     "relations": {
      "join": [
       "仕様策定/* --> 開発完了"

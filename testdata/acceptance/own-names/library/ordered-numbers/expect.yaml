@@ -1,0 +1,24 @@
+kind: 境界
+checks: >-
+    番号付きの項目の名前の頭に「番号. 」を付ける。番号は最初の項目の数から順に数え、2 つ目からの項目に書いた数字は見ない。
+    区切りが ) でも . で書き、先頭の 0 は落とす。空の項目は html が「1. 」(名前は空)
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, html]
+expect:
+    nodes:
+        - { name: 番号付きの項目, html: 番号付きの項目 }
+        - { name: 始まりの番号, html: 始まりの番号 }
+        - { name: 3. 三, html: 3. 三 }
+        - { name: 4. 四, html: 4. 四 }
+        - { name: かっこの区切り, html: かっこの区切り }
+        - { name: 1. 一, html: 1. 一 }
+        - { name: 2. 二, html: 2. 二 }
+        - { name: 先頭の 0, html: 先頭の 0 }
+        - { name: 7. 七, html: 7. 七 }
+        - { name: 空の項目, html: 空の項目 }
+        - { name: "", html: "1. " }
+        - { name: 2. 二つ目, html: 2. 二つ目 }
+        - { name: 同じ数字を並べる, html: 同じ数字を並べる }
+        - { name: 1. a, html: 1. a }
+        - { name: 2. b, html: 2. b }

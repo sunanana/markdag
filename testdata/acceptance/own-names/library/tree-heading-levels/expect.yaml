@@ -1,0 +1,21 @@
+kind: 境界
+checks: >-
+    見出しの深さで親を決める。深さを飛ばした見出しは直前の浅い見出しの子。深い見出しのあとのリストは、その深い見出しの子。
+    1 つの親の子は同じ段にそろい、あとから上位の段の子が来ると先の子を捨てる (深い見出しのあとの浅い見出しで、深い見出しが消える。
+    リストのあとの見出しで、リストが消える)
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, parent, depth]
+expect:
+    nodes:
+        - { name: 見出しの段, parent: null, depth: 1 }
+        - { name: 深さを飛ばす, parent: 見出しの段, depth: 2 }
+        - { name: 四段目, parent: 深さを飛ばす, depth: 3 }
+        - { name: 四段目の項目, parent: 四段目, depth: 4 }
+        - { name: 深い見出しのあとのリスト, parent: 見出しの段, depth: 2 }
+        - { name: 三段目, parent: 深い見出しのあとのリスト, depth: 3 }
+        - { name: 三段目の項目, parent: 三段目, depth: 4 }
+        - { name: 深い見出しのあとの浅い見出し, parent: 見出しの段, depth: 2 }
+        - { name: あとから浅い, parent: 深い見出しのあとの浅い見出し, depth: 3 }
+        - { name: リストのあとの見出し, parent: 見出しの段, depth: 2 }
+        - { name: 残る見出し, parent: リストのあとの見出し, depth: 3 }

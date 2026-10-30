@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use markdag_core::layout::layout::{
-    LayoutOptions, LayoutResult, MARKMAP_DEFAULTS, PlacedNode, layout_graph,
+    LAYOUT_DEFAULTS, LayoutOptions, LayoutResult, PlacedNode, layout_graph,
     layout_graph_with_extra_spacing,
 };
 use markdag_core::layout::project::{VisibleGraph, project};
@@ -261,14 +261,14 @@ fn layout_p_l1_epic_api_open_left_to_right_no_overlap_planned_x() {
 }
 
 #[test]
-fn layout_p_l1_tree_only_node_size_matches_markmap() {
+fn layout_p_l1_tree_only_node_size_is_width_with_padding_and_spacing() {
     let input = project_input("tree-only");
     let (_, result) = run("tree-only");
     let LayoutOptions {
         padding_x,
         spacing_horizontal,
         ..
-    } = MARKMAP_DEFAULTS;
+    } = LAYOUT_DEFAULTS;
     for node in &input.nodes {
         let expected = [
             node.height,
@@ -291,7 +291,7 @@ fn layout_p_l1_tree_only_node_size_matches_markmap() {
 }
 
 #[test]
-fn layout_p_l1_tree_only_spacing_matches_markmap() {
+fn layout_p_l1_tree_only_spacing_follows_the_sibling_formula() {
     // 原文は spacing の関数をすべてのノードの組で呼ぶ。Rust は関数を公開しないので、flextree が実際に受けた組と値の表で見る (A-164)
     let input = project_input("tree-only");
     let (graph, result) = run("tree-only");
@@ -308,12 +308,12 @@ fn layout_p_l1_tree_only_spacing_matches_markmap() {
     assert_eq!(depth_of[&1], 1);
     assert!(!result.flextree_params.spacing.is_empty());
     for call in &result.flextree_params.spacing {
-        let vertical = MARKMAP_DEFAULTS.spacing_vertical;
+        let vertical = LAYOUT_DEFAULTS.spacing_vertical;
         let expected = (if parent_of.get(&call.upper) == parent_of.get(&call.lower) {
             vertical
         } else {
             vertical * 2.0
-        }) + MARKMAP_DEFAULTS.line_width.at(depth_of[&call.upper]);
+        }) + LAYOUT_DEFAULTS.line_width.at(depth_of[&call.upper]);
         assert!(same_bits(call.value, expected));
     }
 }
@@ -328,7 +328,7 @@ fn layout_p_l1_tree_only_layout_tree_is_markdown_tree_and_widths_include_padding
     for node in &input.nodes {
         assert_eq!(
             result.nodes[&node.id].rect.width,
-            node.width + MARKMAP_DEFAULTS.padding_x * 2.0
+            node.width + LAYOUT_DEFAULTS.padding_x * 2.0
         );
     }
     assert_no_overlap(&result);
@@ -403,7 +403,7 @@ fn layout_random_cases_match_the_old_implementation() {
                 spacing_horizontal: raw["spacingHorizontal"].as_f64().unwrap(),
                 spacing_vertical: raw["spacingVertical"].as_f64().unwrap(),
                 ignore_proxied_depends: raw["ignoreProxiedDepends"].as_bool(),
-                ..MARKMAP_DEFAULTS
+                ..LAYOUT_DEFAULTS
             };
             let divisor = match case["extraKind"].as_u64().unwrap() {
                 1 => Some(3.0),

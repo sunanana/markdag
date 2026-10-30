@@ -1,7 +1,9 @@
-// 原文: node_modules/markdown-it (14.3.2) の lib/renderer.mjs と lib/index.mjs (normalizeLink / validateLink)、mdurl (2.1.0) の parse / format / encode、punycode.js (2.3.1) の toASCII、sample/markmap/packages/markmap-lib/src/plugins/ の source-lines と checkbox (2026-09-24。checkbox の絵は写さず自前で描いた。A-151)
+// 原文: node_modules/markdown-it (14.3.2) の lib/renderer.mjs と lib/index.mjs (normalizeLink / validateLink)、mdurl (2.1.0) の parse / format / encode、punycode.js (2.3.1) の toASCII (2026-09-24)
 // ノードごとの HTML を書く層。comrak の AST を markdown-it と同じ形のトークンの列に直し、markdown-it の renderer と同じ規則で書き出す。
-// markmap-html-parser はこの HTML を DOM にしてから切り分けていたので、改行の入れ方 (renderToken の needLf と、隠れた段落の直後の '\n')、
-// 属性の順 (要素固有の属性のあとに data-lines)、文字参照 (& < > " だけ)、void 要素 (`<br>` `<img ...>`) まで写す必要がある。
+// 書き出した文字がそのままノードの内容になるので、改行の入れ方 (renderToken の needLf と、隠れた段落の直後の '\n')、
+// 属性の順 (要素固有の属性のあとに data-lines)、文字参照 (& < > " だけ)、void 要素 (`<br>` `<img ...>`) までそろえる。
+// ブロックの要素には行の範囲 (data-lines) を付け、見出しと項目の最初の段落の `[ ] ` と `[x] ` を checkbox の絵にし、
+// 本文の折りたたみの印 (`<!-- markdag: fold -->`) を書き出しから取り出してトークンに持たせる。
 // アウトラインの組み立ては、ノードごとにこの列の区間を書き出して内容にする (DOM の要素の outerHTML の代わり)。
 // リンクの href は markdown-it の normalizeLink (mdurl の parse / format / encode と punycode の toASCII) で直し、validateLink が
 // 拒む URL (javascript: など) はリンクにせず原文の文字のまま書く。
@@ -15,10 +17,11 @@ use super::inline_marks;
 use crate::model::util::{JS_WHITESPACE, js_trim, to_u32};
 use crate::types::SourcePosition;
 
-// markmap-lib の checkbox プラグインが `[ ] ` と `[x] ` の代わりに書く絵の位置に置く、自前で描いた絵 (A-151)。
-// 大きさと viewBox は markmap の絵と同じにして、ノードの測った寸法を変えない。枠は viewBox の 4〜20 の角丸の正方形。
-// 解析の層の記号の絵 (未完了と完了、作業中と中止の枠) もこの 2 つから作る
+// checkbox の絵は 16 x 16、viewBox は「0 -3 24 24」。枠は 4〜20 の角丸の正方形で、作業中と中止の絵は
+// この枠の内側 (6〜18) に印を重ねて作るので、大きさと枠を変えるときはそちらも合わせる
+/// 未完了 (`[ ] `) の絵
 pub(super) const UNMARKED: &str = r#"<svg width="16" height="16" viewBox="0 -3 24 24"><path fill-rule="evenodd" d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z"/></svg>"#;
+/// 完了 (`[x] `) の絵。枠の内側にチェックの形を抜いたもの
 pub(super) const MARKED: &str = r#"<svg width="16" height="16" viewBox="0 -3 24 24"><path fill-rule="evenodd" d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.3 12.6 7.1-7.1-1.4-1.4-5.7 5.7-2.6-2.6-1.4 1.4z"/></svg>"#;
 
 /// markdown-it のトークンの種類のうち、この層が作るもの
@@ -46,7 +49,7 @@ pub(super) struct Tok {
     /// Inline は書き出した HTML、Fence と CodeBlock は中身、HtmlBlock は原文
     pub(super) content: String,
     pub(super) info: String,
-    /// この段で取り出した magic comment (`<!-- markmap: ... -->` の中身)
+    /// この段で取り出した magic comment (`<!-- markdag: ... -->` の中身)
     pub(super) comments: Vec<String>,
 }
 
@@ -101,13 +104,13 @@ fn split_lines(body: &str) -> Vec<&str> {
     lines
 }
 
-/// markmap の magic comment の中身 (`<!-- markmap: fold -->` の `fold`)。html-parser の extractMagicComments の写し:
-/// コメントの data を trim して `markmap: ` で始まれば、その後ろを trim したもの
+/// HTML のコメント 1 つの原文 (生の HTML のインラインか HTML のブロック) から、本文の折りたたみの印の値を読む。
+/// 印はコメントの中身が `markdag: ` で始まるもので、値はそのあとの文字。前後の空白は原文、中身、値のそれぞれで除く。
+/// コメントのあとに字が続くもの、`markdag:` のあとに空白がないもの、ほかの接頭辞のものは印でない
 pub(super) fn magic_comment(literal: &str) -> Option<String> {
-    let data = js_trim(literal).strip_prefix("<!--")?.strip_suffix("-->")?;
-    js_trim(data)
-        .strip_prefix("markmap: ")
-        .map(|rest| js_trim(rest).to_string())
+    let inner = js_trim(literal).strip_prefix("<!--")?.strip_suffix("-->")?;
+    let value = js_trim(inner).strip_prefix("markdag: ")?;
+    Some(js_trim(value).to_string())
 }
 
 /// comrak の AST から作ったトークンの列と、AST のノードからその区間への対応
@@ -173,14 +176,14 @@ impl<'a, 's> Tokens<'a, 's> {
         })
     }
 
-    /// ノードの開きのトークンの map (data-lines に書く行の範囲)
+    /// ノードの行の範囲 (ツリーのノードの lines)。ノードの開きのトークンの map で、項目、リスト、字下げのコードは
+    /// トークンにするときに直した範囲になる。トークンにならなかったノードは None
     pub(super) fn map_of_node(&self, node: &'a AstNode<'a>) -> Option<(usize, usize)> {
         let (open, _) = self.range_of(node)?;
-        // TODO(port): Rust 側の不到達 (区間の添字は toks に必ずある)
         self.toks.get(open)?.map
     }
 
-    // sourcepos (1 始まり、終了を含む) を token.map (0 始まり、終了を含まない) に直し、frontmatter の行数を足す
+    // comrak の sourcepos の行 (1 始まりで終わりの行を含む) を、文書の全体での 0 始まりの [開始, 終了) にする
     fn map_of(&self, node: &'a AstNode<'a>) -> (usize, usize) {
         let sourcepos = node.data().sourcepos;
         (
@@ -224,7 +227,7 @@ impl<'a, 's> Tokens<'a, 's> {
             NodeValue::Paragraph => {
                 let map = self.map_of(node);
                 let open = self.open("p", Some(map), tight);
-                // checkbox プラグインは「項目の最初の段落」だけを見る (直前が paragraph_open、その前が list_item_open)
+                // 段落のうち checkbox の絵にするのは項目の最初の子の段落だけ
                 let first_in_item = in_item && node.previous_sibling().is_none();
                 let mut comments = Vec::new();
                 let html = self
@@ -274,15 +277,16 @@ impl<'a, 's> Tokens<'a, 's> {
                 let index = self.push(tok);
                 self.ranges.insert(key_of(node), (index, index));
             }
+            // 項目の直下の印だけの HTML のブロックは、印を項目のものとして取り出し、書き出しは改行 1 つにする。
+            // ほかの所の印は取り出さない (見出しの印は見出しの行の中に書く)
             NodeValue::HtmlBlock(block) => {
                 let mut tok = Tok::new(Kind::HtmlBlock, "");
-                tok.content = block.literal.clone();
-                // 項目の直下のコメントだけの HTML ブロックは、li の内容の最上位のコメントになる (extractMagicComments が取り出す)。
-                // DOM ではコメントのあとの改行が文字のノードとして残る
-                // コメントとほかの要素が混ざった HTML ブロック (`<div></div><!-- markmap: fold -->`) のコメントは取り出さない (A-112。accepted.md の 16)
-                if in_item && let Some(comment) = magic_comment(&block.literal) {
-                    tok.comments.push(comment);
-                    tok.content = "\n".to_string();
+                match magic_comment(&block.literal).filter(|_| in_item) {
+                    Some(mark) => {
+                        tok.content = "\n".to_string();
+                        tok.comments.push(mark);
+                    }
+                    None => tok.content = block.literal,
                 }
                 let index = self.push(tok);
                 self.ranges.insert(key_of(node), (index, index));
@@ -469,12 +473,12 @@ impl<'a, 's> Tokens<'a, 's> {
         )
     }
 
+    // 要素固有の属性のあとに、行の範囲を持つトークンなら data-lines を書く (表のセルは範囲を持たない)
     fn render_attrs(tok: &Tok) -> String {
         let mut out = String::new();
         for (name, value) in &tok.attrs {
             out.push_str(&format!(" {name}=\"{}\"", escape_html(value)));
         }
-        // sourceLines プラグインの renderAttrs の包み: block で map のあるトークンに data-lines を足す (要素固有の属性のあと)
         if let Some((start, end)) = tok.map {
             out.push_str(&format!(" data-lines=\"{start},{end}\""));
         }
@@ -523,30 +527,19 @@ impl<'a, 's> Tokens<'a, 's> {
                 Self::render_attrs(tok),
                 escape_html(&tok.content)
             ),
-            // markdown-it の fence の規則と sourceLines の包み: 言語がなければ code に属性 (data-lines) を付け、pre にも data-lines を挿す。
-            // 言語があれば code は class だけ (tmpToken は map を持たないので data-lines が付かない)
+            // pre には行の範囲を付ける。code は、言語 (info の最初の語) があればその class だけを持ち、なければ pre と同じ行の範囲を持つ
             Kind::Fence => {
-                let data_lines = tok
-                    .map
-                    .map(|(start, end)| format!(" data-lines=\"{start},{end}\""))
-                    .unwrap_or_default();
-                let info = js_trim(&tok.info);
-                // `info.split(/(\s+)/g)[0]`
-                let lang = info
-                    .split_once(|c: char| JS_WHITESPACE.contains(&c))
-                    .map_or(info, |(lang, _)| lang);
-                if lang.is_empty() {
-                    format!(
-                        "<pre{data_lines}><code{data_lines}>{}</code></pre>\n",
-                        escape_html(&tok.content)
-                    )
+                let language = js_trim(&tok.info).split(JS_WHITESPACE).next().unwrap_or("");
+                let code_attrs = if language.is_empty() {
+                    Self::render_attrs(tok)
                 } else {
-                    format!(
-                        "<pre{data_lines}><code class=\"language-{}\">{}</code></pre>\n",
-                        escape_html(lang),
-                        escape_html(&tok.content)
-                    )
-                }
+                    format!(" class=\"language-{}\"", escape_html(language))
+                };
+                format!(
+                    "<pre{}><code{code_attrs}>{}</code></pre>\n",
+                    Self::render_attrs(tok),
+                    escape_html(&tok.content)
+                )
             }
             Kind::Open | Kind::Close | Kind::Hr => self.render_token(index, tok),
         }
@@ -563,7 +556,7 @@ impl<'a, 's> Tokens<'a, 's> {
             .collect()
     }
 
-    /// 区間 [from, to) の中の、この段で取り出した magic comment
+    /// トークンの区間 [from, to) で取り出した本文の折りたたみの印 (トークンの順)
     pub(super) fn comments_in(&self, from: usize, to: usize) -> Vec<String> {
         self.toks
             .iter()
@@ -580,32 +573,35 @@ impl<'a, 's> Tokens<'a, 's> {
         out
     }
 
-    /// DOM で要素になるインラインの子 (文字とコメントは要素でない)。リンクにならない (validateLink が拒む) リンクと画像は、
-    /// 文字に戻るので、その子の要素を代わりに数える。html-parser の `p>img:only-child` の判定に使う
-    pub(super) fn element_children(&self, node: &'a AstNode<'a>) -> Vec<&'a AstNode<'a>> {
+    /// 段落の直下のインラインのうち、書き出すと HTML の要素になるもの (文書の順)。文字と、開きのタグでない生の HTML
+    /// (コメント、閉じのタグ、宣言、処理命令) は数えない。URL が通らないリンクと画像は要素にならないので、代わりにその子を
+    /// 同じ規則で数える。画像だけの段落を見分けるのに使う
+    pub(super) fn element_children(&self, paragraph: &'a AstNode<'a>) -> Vec<&'a AstNode<'a>> {
         let mut elements = Vec::new();
-        for child in node.children() {
-            let value = child.data().value.clone();
-            match value {
-                NodeValue::Text(_) => {}
+        // 文書の順に取り出せるよう、子を逆に積む
+        let mut pending: Vec<&'a AstNode<'a>> = paragraph.reverse_children().collect();
+        while let Some(node) = pending.pop() {
+            let rejected = match &node.data().value {
+                NodeValue::Text(_) => continue,
                 NodeValue::HtmlInline(literal) => {
-                    // 開きのタグだけが要素を作る (閉じのタグ、コメント、`<?`、`<!` の宣言は作らない)
-                    if literal.starts_with('<')
-                        && !literal.starts_with("</")
-                        && !literal.starts_with("<!")
-                        && !literal.starts_with("<?")
+                    if !literal.starts_with('<')
+                        || ["</", "<!", "<?"]
+                            .iter()
+                            .any(|prefix| literal.starts_with(prefix))
                     {
-                        elements.push(child);
+                        continue;
                     }
+                    false
                 }
                 NodeValue::Link(link) | NodeValue::Image(link) => {
-                    if validate_link(&normalize_link(&link.url)) {
-                        elements.push(child);
-                    } else {
-                        elements.extend(self.element_children(child));
-                    }
+                    !validate_link(&normalize_link(&link.url))
                 }
-                _ => elements.push(child),
+                _ => false,
+            };
+            if rejected {
+                pending.extend(node.reverse_children());
+            } else {
+                elements.push(node);
             }
         }
         elements
@@ -753,8 +749,8 @@ impl<'l, 's> Writer<'l, 's> {
         out
     }
 
-    /// 段落、見出し、表のセルのインラインを書く。strip なら、この段の magic comment を取り除いて comments に集める
-    /// (DOM の最上位のコメント。見出しと、詰まったリストの項目の隠れた段落がそう)。checkbox なら markmap の checkbox プラグインを当てる
+    /// 段落と見出しのインラインを書く。strip なら、直下の子 (強調などの中は見ない) の本文の折りたたみの印を書き出しから除き、
+    /// 値を書いた順に comments に入れる。checkbox なら、原文の先頭の `[ ] ` と `[x] ` を絵にする
     fn block_inline<'a>(
         &self,
         node: &'a AstNode<'a>,
@@ -762,73 +758,53 @@ impl<'l, 's> Writer<'l, 's> {
         checkbox: bool,
         comments: &mut Vec<String>,
     ) -> String {
-        let children: Vec<&'a AstNode<'a>> = node.children().collect();
-        let mut parts = Vec::with_capacity(children.len());
-        for child in &children {
+        // 子ごとの書き出し。取り除いた印は空の文字
+        let mut pieces: Vec<String> = Vec::new();
+        for child in node.children() {
             if strip
                 && let NodeValue::HtmlInline(literal) = &child.data().value
-                && let Some(comment) = magic_comment(literal)
+                && let Some(mark) = magic_comment(literal)
             {
-                comments.push(comment);
-                parts.push(String::new());
+                comments.push(mark);
+                pieces.push(String::new());
                 continue;
             }
-            let mut out = String::new();
-            self.inline(child, &mut out);
-            parts.push(out);
+            let mut piece = String::new();
+            self.inline(child, &mut piece);
+            pieces.push(piece);
         }
-        let html: String = parts.concat();
-        let icon = if checkbox {
-            self.checkbox_icon(node)
-        } else {
-            None
-        };
-        let Some(icon) = icon else {
+        let html = pieces.concat();
+        let Some(icon) = checkbox.then(|| self.checkbox_icon(node)).flatten() else {
             return html;
         };
-        // 原文の `[ ] ` `[x] ` は markdown-it のインラインの解析の前に絵に置き換わる。書き出した HTML でも同じ 4 字で始まる
-        if let Some(rest) = html
-            .strip_prefix("[ ] ")
-            .or_else(|| html.strip_prefix("[x] "))
-        {
-            return format!("{icon} {rest}");
-        }
-        // `[x] ` の直後が改行なら comrak は空白を落とすので `[x]<br>` で始まる。markdown-it も改行の前の空白を落とすので、絵のあとに `<br>` が続く
-        if let Some(rest) = html
-            .strip_prefix("[ ]")
-            .or_else(|| html.strip_prefix("[x]"))
-            .filter(|rest| rest.starts_with("<br>"))
-        {
+        // 書き出しの頭の `[ ]` か `[x]` のすぐ後が空白か改行なら、記号を絵に替える
+        let after_mark = ["[ ]", "[x]"]
+            .iter()
+            .find_map(|mark| html.strip_prefix(mark))
+            .filter(|rest| rest.starts_with(' ') || rest.starts_with("<br>"));
+        if let Some(rest) = after_mark {
             return format!("{icon}{rest}");
         }
-        // `[x]: url` の定義があると comrak は `[x]` をリンクにするが、markmap では置き換えのあとなのでリンクにならない。
-        // 置き換えた原文 (`[x] `) のあとは、リンクの後ろの文字 (先頭の空白を含む) と同じ
-        if children
-            .first()
+        // 同じ名前の参照の定義があると、記号は最初の子のリンクになる。リンクごと絵に替える
+        if node
+            .first_child()
             .is_some_and(|first| matches!(first.data().value, NodeValue::Link(_)))
         {
-            return format!(
-                "{icon}{}",
-                parts.iter().skip(1).map(String::as_str).collect::<String>()
-            );
+            return format!("{icon}{}", pieces.get(1..).unwrap_or_default().concat());
         }
-        // TODO(port): 原文は `[ ] ` `[x] ` で始まるが書き出しが上の 3 つの形 (`[x] `、`[x]<br>`、先頭のリンク) にならない場合 (知られた形はない)。置き換えない
         html
     }
 
-    // markmap の checkbox プラグイン: インラインの原文 (token.content。先頭の空白を除いた 1 行目) が `[ ] ` か `[x] ` で始まれば絵にする。
-    // 書き出した HTML でなく原文で見る (`\[ ] a` はエスケープなので絵にならない)。
-    // markmap は文書の最初のブロックの見出しを飛ばす (`for (let i = 2; ...)`) が、その記号は旧実装の drawLeadingMark が結局絵にするので写さない (DESIGN (a))
+    // ブロックの原文の始まりから、行頭の空白と ATX の見出しの `#` を除いた先が `[ ] ` なら未完了、`[x] ` なら完了の絵。
+    // 書き出した HTML でなく原文を見るので、エスケープした `\[ ]` は絵にならない。大文字の `[X]` は前処理が小文字に直してから来る
     fn checkbox_icon<'a>(&self, node: &'a AstNode<'a>) -> Option<&'static str> {
         let data = node.data();
-        let from_start = self.line_from(data.sourcepos.start);
-        let head = match &data.value {
-            NodeValue::Heading(heading) if !heading.setext => from_start
-                .trim_start_matches([' ', '\t'])
-                .trim_start_matches('#')
-                .trim_start_matches([' ', '\t']),
-            _ => from_start.trim_start_matches([' ', '\t']),
-        };
+        let mut head = self
+            .line_from(data.sourcepos.start)
+            .trim_start_matches([' ', '\t']);
+        if matches!(&data.value, NodeValue::Heading(heading) if !heading.setext) {
+            head = head.trim_start_matches('#').trim_start_matches([' ', '\t']);
+        }
         if head.starts_with("[ ] ") {
             Some(UNMARKED)
         } else if head.starts_with("[x] ") {
@@ -1451,16 +1427,17 @@ mod tests {
     }
 
     #[test]
-    fn outline_html_magic_comment_reads_markmap_prefix() {
+    fn outline_html_magic_comment_reads_markdag_prefix() {
         assert_eq!(
-            magic_comment("<!-- markmap: fold -->"),
+            magic_comment("<!-- markdag: fold -->"),
             Some("fold".to_string())
         );
         assert_eq!(
-            magic_comment("<!--markmap: foldAll-->"),
+            magic_comment("<!--markdag: foldAll-->"),
             Some("foldAll".to_string())
         );
         assert_eq!(magic_comment("<!-- note -->"), None);
+        assert_eq!(magic_comment("<!-- other: fold -->"), None);
     }
 }
 

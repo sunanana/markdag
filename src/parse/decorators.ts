@@ -1,7 +1,7 @@
 // 数式とコードの飾りのライブラリ (KaTeX と highlight.js) を CDN から読む。既定の入口 (markdag) の render だけが使い (import するのもその入口だけ)、
 // markdag/core の入口と単体 HTML のランタイムは読まない (外部と通信しない)。
-// URL は旧実装の変換器 (markmap-lib のブラウザ版の katex と hljs のプラグイン) が読んでいた preloadScripts と同じ版。
-// 旧実装は読み終えるのを待つだけだったが、ここでは読めたら呼び出し側が描き直す (A-194 (2))。
+// 版は、解析の結果の styleUrls が指すスタイルシートと同じ版に固定する (下の SRI もこの版のファイルから取った値)。
+// 読めたら呼び出し側が描き直す (A-194 (2))。
 import { missingDecorators, type ParsedDocument } from './document';
 
 export const MATH_SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/katex@0.16.18/dist/katex.min.js';

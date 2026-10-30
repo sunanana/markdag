@@ -1,0 +1,11 @@
+kind: 正常
+checks: >-
+    frontmatter がない文書では、文書を検査するスクリプト (npm run check) が info の not-extracted を出す
+command: >-
+    npm run --silent check -- testdata/acceptance/own-names/script/not-extracted-no-frontmatter/input.md
+how: >-
+    リポジトリの根で打つ。先に npm run build (scripts/check.ts は dist の配布物を読む)
+expect:
+    exit: 0
+    stdout: |
+        info not-extracted frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません

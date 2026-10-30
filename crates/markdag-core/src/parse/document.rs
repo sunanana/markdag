@@ -1,4 +1,4 @@
-// 原文: src/parse/document.ts (2026-09-24) と sample/markmap/packages/markmap-lib/src/plugins/frontmatter/index.ts (frontmatter の切り出し。markmap のオプションの正規化は A-221 で外した)
+// 原文: src/parse/document.ts (2026-09-24)
 // markdag の前処理と組み立て。原文の行を書き換える前処理 (大文字の [X]、行末の %グループ #タグ $id) を行ってから
 // 本文を AST にし、アウトラインの木を先行順にたどって OutlineNode の列にする。タスクの状態、記号の絵、詳細 (引用ブロック)、
 // 参照用の 1 行目の文字とマイルストーンもここで決める。行数と桁は前処理で変えないので、行番号は原文のものとして使える。
@@ -18,7 +18,7 @@ use super::html::{MARKED, UNMARKED};
 use super::icon_marks::{ICON_ATTRIBUTE, IconMark};
 use super::outline::{BlockTag, ContentPart, OutlineTree, build_outline};
 use super::task::{TaskLineKind, task_mark_at, task_mark_of, task_state_of};
-use crate::model::locator::SaphyrInput;
+use crate::model::locator::{FRONTMATTER_CLOSE, FRONTMATTER_OPEN, SaphyrInput};
 use crate::model::util::{
     JS_WHITESPACE, JsValue, js_json_stringify, js_number_to_string, js_slice, js_to_number,
     js_to_string, js_trim, js_trim_end, scalar_value, to_u32,
@@ -27,7 +27,7 @@ use crate::types::{
     NodeTag, OutlineNode, ParsedDocument, SourcePosition, TaskIcons, TaskInfo, TaskMark, TaskState,
 };
 
-// ==== 本番の前半: 前処理と注釈 (document.ts:89-176) と frontmatter (document.ts:272-277、markmap-lib の frontmatter プラグイン) ====
+// ==== 本番の前半: 前処理と注釈 (document.ts:89-176) と frontmatter (document.ts:272-277) ====
 
 // 規則 2.4: JS の \s は JS_WHITESPACE の文字クラス、\S はその否定 (Rust の \s は U+FEFF を含まず U+0085 を含む)
 fn js_whitespace_class() -> String {
@@ -82,11 +82,6 @@ static TRAILING_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 // 規則 2.4: JS の \d は ASCII の数字だけ (全角数字や ① は印になる)
 static DIGITS_ONLY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9]+$").expect("固定の正規表現"));
-// markmap-lib の frontmatter プラグインの切り出し (開きは文書の先頭、閉じは文書の先頭から探した最初のもの)
-static FRONTMATTER_OPEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^---\r?\n").expect("固定の正規表現"));
-static FRONTMATTER_CLOSE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\n---\r?\n").expect("固定の正規表現"));
 static LINE_BREAK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\r?\n|\r").expect("固定の正規表現"));
 
@@ -375,7 +370,7 @@ pub(crate) fn trailing_marks(line: &str) -> Vec<TrailingMark> {
     marks
 }
 
-/// markmap-lib の frontmatter プラグインが context に残すもの (context.frontmatter と context.frontmatterInfo)
+/// 文書の頭の frontmatter を読んだ結果。本文は offset バイト目から後ろで、本文の行の番号に lines を足すと文書の全体での行になる
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct FrontmatterInfo {
     /// 読めた値。空の YAML は null (原文の parse の戻り値)
@@ -386,21 +381,23 @@ pub(super) struct FrontmatterInfo {
     pub(super) offset: usize,
 }
 
-/// 原文: markmap-lib の frontmatter プラグインの beforeParse (名前のない関数)
-/// `---` で始まる文書の、最初の `\n---` の行までを YAML として読む。読めなければ None で、本文から切り取らない
-/// (frontmatter の文字が本文に残る)。最上位の markmap は読まないので、読めた値をそのまま返す (A-221)
+// YAML として読む文字の始まり。開きの `---` と 1 字のあと (CRLF の文書では開きの行の LF からになるが、YAML では空行なので値は同じ)
+const FRONTMATTER_YAML_START: usize = "---\n".len();
+
+/// 文書の頭の frontmatter (開きの `---` の行から、最初の閉じの `---` の行まで) を切り出し、YAML として読む。
+/// 最上位のキーは直さず書いたままの値を返す (値の診断は model 層)。開きか閉じがないときと、YAML として読めないときは None で、
+/// 呼ぶ側は frontmatter がないものとして文書の全体を本文にする (YAML の誤りの診断も model 層が別に出す)
 pub(super) fn read_frontmatter(content: &str) -> Option<FrontmatterInfo> {
-    if !FRONTMATTER_OPEN.is_match(content) {
-        return None;
-    }
+    FRONTMATTER_OPEN.find(content)?;
     let close = FRONTMATTER_CLOSE.find(content)?;
-    // 規則 2.2: `content.slice(4, match.index)` は a > b なら空 (`---\n---\n` では閉じが 3 から始まる)
-    let raw = js_trim_end(js_slice(content, 4, close.start()));
-    // 規則 2.5: yaml の parse が throw する入力は、markmap が catch して frontmatter なしにする
-    let value = yaml_parse(&LINE_BREAK.replace_all(raw, "\n")).ok()?;
+    // 空の frontmatter では閉じの頭の LF が始まりより前にあり、読む文字は空
+    let yaml = js_slice(content, FRONTMATTER_YAML_START, close.start());
+    let value = yaml_parse(&LINE_BREAK.replace_all(js_trim_end(yaml), "\n")).ok()?;
+    // 閉じの頭の LF がある行の番号 (前にある LF の数) の 2 行あとが本文の 1 行目 (間は閉じの `---` の行)
+    let lines = content[..close.start()].matches('\n').count() + 2;
     Some(FrontmatterInfo {
         value,
-        lines: js_slice(content, 0, close.start()).split('\n').count() + 1,
+        lines,
         offset: close.end(),
     })
 }
@@ -429,9 +426,9 @@ pub(super) fn probe_frontmatter(source: &str) -> ProbeFrontmatterResult {
     }
 }
 
-// ---- YAML の読み取り (eemeli/yaml の parse。markmap-lib の frontmatter プラグインが呼ぶ) ----
+// ---- YAML の読み取り (eemeli/yaml の parse。frontmatter の読み取りと parse_yaml が呼ぶ) ----
 
-/// eemeli/yaml の parse が throw する理由 (規則 2.5 の YAML の読み込みの失敗の行)。markmap は文面を使わないので種類だけを持つ
+/// eemeli/yaml の parse が throw する理由 (規則 2.5 の YAML の読み込みの失敗の行)。呼ぶ側は文面を使わないので種類だけを持つ
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum YamlParseError {
     /// 構文の誤り (saphyr-parser の最初の Err)
@@ -2214,9 +2211,8 @@ fn inside(frame: &str, shape: &str) -> String {
 }
 
 /// 原文: markIconsOf
-/// 状態の記号の代わりに描く絵。未完了と完了は HTML の層の checkbox の絵 (自前で描いたもの。A-151)、
-/// 作業中と中止は未完了の枠に印を足して作る。原文は変換器ごとに小さな文書を変換して絵を取り出し WeakMap に記憶したが、
-/// 変換器はなくなったので固定の絵を返す (台帳 100 行。記号を絵にしない構成はないので null にならない)
+/// タスクの状態ごとの記号の絵。未完了と完了は、HTML の層が `[ ] ` と `[x] ` を置き換える checkbox の絵と同じ文字。
+/// 作業中と中止は、未完了の絵の枠の内側に印を重ねたもの。解析の結果にも入れ、単体の HTML がタスクの状態を進めるときに内容の頭の絵を差し替えるのに使う
 fn mark_icons_of() -> TaskIcons {
     TaskIcons {
         todo: UNMARKED.to_string(),
@@ -2237,8 +2233,9 @@ fn icon_of(icons: &TaskIcons, state: TaskState) -> &str {
 }
 
 /// 原文: drawLeadingMark
-/// 変換器が絵にせず文字のまま残した状態の記号を、ほかのタスクと見た目も参照用のテキストもそろうよう、同じ絵に置き換える。
-/// HTML の層は `[ ]` と `[x]` を絵にするので、残るのは `[/]` と `[-]` (原文の変換器では文書の最初のブロックの見出しの記号も残った)
+/// タスクのノードの内容の頭にある状態の記号 (`[ ]`、`[x]`、`[/]`、`[-]` のどれかと空白 1 つ) を、その状態の絵と空白 1 つに置き換える。
+/// 未完了と完了の記号は HTML の層が先に checkbox の絵にしているので、ここで絵になるのはおもに作業中と中止。
+/// 頭が記号でない内容 (番号付きの項目の「番号. 」や、ゆるいリストの段落の開きのタグで始まるもの) はそのまま返す
 fn draw_leading_mark(html: &str, icons: &TaskIcons) -> String {
     let Some(mark) = LEADING_MARK
         .captures(html)
@@ -2373,7 +2370,7 @@ fn visit(
 }
 
 /// 原文: parseDocument
-/// 原文を前処理 (大文字の記号、注釈) してから木にし、先行順にノードの列にする。原文の変換器の引数はない (DESIGN (c))。
+/// 原文を前処理 (大文字の記号、注釈) してから木にし、先行順にノードの列にする。
 /// styleUrls は返さず、数式とコードの有無 (features) を返す。URL は TS の包みが作る (決定 12 (a))
 pub fn parse_document(original: &str) -> ParsedDocument {
     parse_with_icon_marks(original).0
@@ -2440,8 +2437,8 @@ fn parse_with_icon_marks(original: &str) -> (ParsedDocument, Vec<IconMark>, Bloc
             annotations: IndexMap::new(),
         }
     };
-    // 原文の `extracted ? transformer.transform(text) : probe`。注釈を落としても frontmatter の行は変わらないので、
-    // どちらも本文の切り出しと木の組み立ては同じ手順
+    // frontmatter を切り取った残りを本文としてツリーを組む。ノードの行の範囲には frontmatter の行数を足すので、原文の行の番号のまま
+    // 注釈とタスクの記号を引ける。YAML として読めない frontmatter は切り取らず、本文として読む
     let read = read_frontmatter(&text);
     let (body, frontmatter_lines) = match &read {
         Some(info) => (js_slice(&text, info.offset, text.len()), info.lines),
@@ -3281,7 +3278,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    // 期待値は原文 (src/parse/document.ts の関数に export を足した写しと、markmap-lib の Transformer) を
+    // 期待値は原文 (src/parse/document.ts の関数に export を足した写し) を
     // vite-node で動かして取った (2026-09-24)。YAML の値は JS の JSON.stringify の形 (undefined は "<undefined>"、有限でない数は $number の印)
 
     fn tag(key: &str, values: &[&str], line: u32, column: u32, length: u32) -> NodeTag {
@@ -3709,22 +3706,22 @@ mod tests {
                 None,
             ),
             (
-                "---\nmarkmap:\n  color: red\n  extraJs: [\"\", 1, \"a.js\"]\n  extraCss: []\n  duration: \"500\"\n  maxWidth: abc\n  initialExpandLevel: [3]\n  other: 1\n---\n",
+                "---\nviewer:\n  color: red\n  extraJs: [\"\", 1, \"a.js\"]\n  extraCss: []\n  duration: \"500\"\n  maxWidth: abc\n  initialExpandLevel: [3]\n  other: 1\n---\n",
                 Some((
-                    "{\"markmap\":{\"color\":\"red\",\"extraJs\":[\"\",1,\"a.js\"],\"extraCss\":[],\"duration\":\"500\",\"maxWidth\":\"abc\",\"initialExpandLevel\":[3],\"other\":1}}",
+                    "{\"viewer\":{\"color\":\"red\",\"extraJs\":[\"\",1,\"a.js\"],\"extraCss\":[],\"duration\":\"500\",\"maxWidth\":\"abc\",\"initialExpandLevel\":[3],\"other\":1}}",
                     10,
                     "",
                 )),
             ),
             (
-                "---\nmarkmap:\n  color: null\n  duration: true\n  maxWidth: {}\n  initialExpandLevel: [true]\n---\n",
+                "---\nviewer:\n  color: null\n  duration: true\n  maxWidth: {}\n  initialExpandLevel: [true]\n---\n",
                 Some((
-                    "{\"markmap\":{\"color\":null,\"duration\":true,\"maxWidth\":{},\"initialExpandLevel\":[true]}}",
+                    "{\"viewer\":{\"color\":null,\"duration\":true,\"maxWidth\":{},\"initialExpandLevel\":[true]}}",
                     7,
                     "",
                 )),
             ),
-            ("---\nmarkmap: 5\n---\n", Some(("{\"markmap\":5}", 3, ""))),
+            ("---\nviewer: 5\n---\n", Some(("{\"viewer\":5}", 3, ""))),
             ("---\n- a\n- b\n---\n", Some(("[\"a\",\"b\"]", 4, ""))),
             (
                 "---\njust a string\n---\n",
@@ -3810,23 +3807,23 @@ mod tests {
     }
 
     #[test]
-    fn annotations_frontmatter_markmap_values_are_kept_as_written() {
-        // 最上位の markmap は読まないので、値を直さず書いたままにする (A-221。model 層では最上位の知らないキーとして扱う)
+    fn annotations_frontmatter_unknown_top_level_values_are_kept_as_written() {
+        // 最上位の知らないキーは読まないので、値を直さず書いたままにする (A-221。model 層では最上位の知らないキーとして扱う)
         let info =
-            read_frontmatter("---\nmarkmap:\n  color: 5\n  duration: abc\n  maxWidth: null\n---\n")
+            read_frontmatter("---\nviewer:\n  color: 5\n  duration: abc\n  maxWidth: null\n---\n")
                 .expect("読める");
         let JsValue::Object(map) = &info.value else {
             panic!("写像")
         };
-        let Some(JsValue::Object(markmap)) = map.get("markmap") else {
-            panic!("markmap は写像")
+        let Some(JsValue::Object(viewer)) = map.get("viewer") else {
+            panic!("最上位の知らないキーの値は写像")
         };
-        assert_eq!(markmap.get("color"), Some(&JsValue::Number(5.0)));
+        assert_eq!(viewer.get("color"), Some(&JsValue::Number(5.0)));
         assert_eq!(
-            markmap.get("duration"),
+            viewer.get("duration"),
             Some(&JsValue::String("abc".to_string()))
         );
-        assert_eq!(markmap.get("maxWidth"), Some(&JsValue::Null));
+        assert_eq!(viewer.get("maxWidth"), Some(&JsValue::Null));
     }
 
     #[test]
@@ -3870,16 +3867,16 @@ mod tests {
                 false,
             ),
             (
-                "---\nmarkmap:\n  color: red\n  extraJs: [\"\", 1, \"a.js\"]\n  extraCss: []\n  duration: \"500\"\n  maxWidth: abc\n  initialExpandLevel: [3]\n  other: 1\n---\n",
-                "{\"markmap\":{\"color\":\"red\",\"extraJs\":[\"\",1,\"a.js\"],\"extraCss\":[],\"duration\":\"500\",\"maxWidth\":\"abc\",\"initialExpandLevel\":[3],\"other\":1}}",
+                "---\nviewer:\n  color: red\n  extraJs: [\"\", 1, \"a.js\"]\n  extraCss: []\n  duration: \"500\"\n  maxWidth: abc\n  initialExpandLevel: [3]\n  other: 1\n---\n",
+                "{\"viewer\":{\"color\":\"red\",\"extraJs\":[\"\",1,\"a.js\"],\"extraCss\":[],\"duration\":\"500\",\"maxWidth\":\"abc\",\"initialExpandLevel\":[3],\"other\":1}}",
                 false,
             ),
             (
-                "---\nmarkmap:\n  color: null\n  duration: true\n  maxWidth: {}\n  initialExpandLevel: [true]\n---\n",
-                "{\"markmap\":{\"color\":null,\"duration\":true,\"maxWidth\":{},\"initialExpandLevel\":[true]}}",
+                "---\nviewer:\n  color: null\n  duration: true\n  maxWidth: {}\n  initialExpandLevel: [true]\n---\n",
+                "{\"viewer\":{\"color\":null,\"duration\":true,\"maxWidth\":{},\"initialExpandLevel\":[true]}}",
                 false,
             ),
-            ("---\nmarkmap: 5\n---\n", "{\"markmap\":5}", false),
+            ("---\nviewer: 5\n---\n", "{\"viewer\":5}", false),
             ("---\n- a\n- b\n---\n", "[\"a\",\"b\"]", false),
             ("---\njust a string\n---\n", "\"just a string\"", false),
             ("---\nmarkdag:\n---\n", "{\"markdag\":null}", true),
@@ -5020,7 +5017,7 @@ mod tests {
             "- <b>重要</b> 作業\n",
             "- > quoted\n",
             "- **飾り** と `code` と [リンク](https://example.com)\n",
-            "- 行末のコメント <!-- markmap: fold -->\n",
+            "- 行末のコメント <!-- markdag: fold -->\n",
             "- a<br>b\n",
             "-\n  | c |\n  |---|\n  | 3 |\n",
         );
@@ -5073,7 +5070,7 @@ mod tests {
             "- a<br>b\n",
             "- <b>重要</b> 作業\n",
             "- ラベル\n  <b>2 行目</b>\n",
-            "- 折りたたむ <!-- markmap: fold -->\n  - 子\n",
+            "- 折りたたむ <!-- markdag: fold -->\n  - 子\n",
         ));
         let shape: Vec<(&str, &str)> = parsed
             .nodes
@@ -5095,9 +5092,14 @@ mod tests {
         let heading = parse_document("---\nmarkdag: {}\n---\n# R\n## <span>見出し</span>\n");
         assert_eq!(heading.nodes[1].ref_text, "<span>見出し</span>");
         assert_eq!(heading.nodes[1].html, "&lt;span&gt;見出し&lt;/span&gt;");
-        // markmap の magic comment は折りたたみの印のまま (表示にも名前にも出ない)
+        // magic comment は折りたたみの印のまま (表示にも名前にも出ない)
         assert_eq!(parsed.nodes[5].fold_hint, 1.0);
-        // markdag の記法を読まない文書は markmap と同じく生の HTML を読む
+        // markdag: のほかの接頭辞のコメントは印にならず、ほかのコメントと同じく書いたままの文字になる
+        let other_prefix =
+            parse_document("---\nmarkdag: {}\n---\n# R\n- 畳む <!-- other: fold -->\n  - 子\n");
+        assert_eq!(other_prefix.nodes[1].ref_text, "畳む <!-- other: fold -->");
+        assert_eq!(other_prefix.nodes[1].fold_hint, 0.0);
+        // markdag の記法を読まない文書は、生の HTML を文字にせず HTML として読む
         let plain = parse_document("# R\n- <b>重要</b> 作業\n");
         assert_eq!(plain.nodes[1].html, "<b>重要</b> 作業");
     }
@@ -5645,7 +5647,7 @@ mod tests {
             parse_document("# r\n- a &#13; b &#x0C; c\n").nodes[1].ref_text,
             "a b \u{c} c"
         );
-        // markdag の記法を読まない文書は 1 行目の規則 (A-219) を当てず、markmap と同じく生の HTML を読む (旧実装と同じ "a b")
+        // markdag の記法を読まない文書は 1 行目の規則 (A-219) を当てず、生の HTML を HTML として読む (旧実装と同じ "a b")
         assert_eq!(
             parse_document("# r\n- a <span>&#13;</span> b\n").nodes[1].ref_text,
             "a b"
@@ -5712,7 +5714,7 @@ mod tests {
 
     #[test]
     fn document_mark_icons_are_own_drawings() {
-        // 自前で描いた絵 (A-151)。旧実装の taskIcons (markmap の絵) とは違う (accepted.md の A-151 の行)
+        // 自前で描いた絵 (A-151)。旧実装の taskIcons の絵とは違う (accepted.md の A-151 の行)
         let icons = mark_icons_of();
         assert_eq!(icons.todo, UNMARKED);
         assert_eq!(icons.done, MARKED);

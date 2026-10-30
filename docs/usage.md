@@ -1,6 +1,6 @@
 # Using the markdag library
 
-markdag takes a Markdown string and draws the diagram inside an element you give it. It is used like markmap: `render(element, markdown)`. It does not return an SVG string. The diagram is built from absolutely positioned HTML (the nodes) and SVG layers (lines, frames, fold circles), because nodes can contain arbitrary HTML such as video, iframes and CSS animations.
+markdag takes a Markdown string and draws the diagram inside an element you give it, with one call: `render(element, markdown)`. It does not return an SVG string. The diagram is built from absolutely positioned HTML (the nodes) and SVG layers (lines, frames, fold circles), because nodes can contain arbitrary HTML such as video, iframes and CSS animations.
 
 markdag is a prototype (0.x). The API may change until v1. Parsing, building the model and the layout run in a WebAssembly module (`markdag.wasm`, compiled from Rust); the view is TypeScript. Load the module once with `await init()` before the first call that parses or draws (see [Initialize](#initialize)). Parsing and building the model need no DOM and run in Node; drawing needs a browser.
 
@@ -151,9 +151,36 @@ Options:
 | `onDiagnostic` | `(diagnostic: Diagnostic) => void` | none | A diagnostic raised while a hook ran (`hook-rejected`, `hook-failed`). Diagnostics of the document itself are in `diagnostics` |
 | `onHookError` | `(error: unknown, info: { event, ref }) => void` | none | A hook threw. The hook is skipped and the rest keep running |
 
-The `transformer` option of versions up to 0.7 is deprecated and ignored (the same goes for `ParseOptions.transformer` and `MountOptions.transformer`): parsing is done in `markdag.wasm`. The `TransformerLike` type is still exported so that existing code compiles.
+### CSS variables
 
-Colors are CSS custom properties on `.markdag` (`--markdag-bg`, `--markdag-accent`, `--markdag-border`, `--markdag-edge-tree`, and markmap's `--markmap-*`). Override them on the container or an ancestor.
+Colors, fonts and the node width are CSS custom properties that the stylesheet sets on the container (the element with the class `markdag`). The `dark` theme adds the class `markdag-dark` to the container, which sets the values in the `dark` column.
+
+| Variable | Default | `dark` | Used for |
+| --- | --- | --- | --- |
+| `--markdag-bg` | `#ffffff` | `#27272a` | Background of the diagram and of the details popover |
+| `--markdag-panel` | `#ffffff` | `#232428` | Background of the legend and of the panels of the editing layer |
+| `--markdag-border` | `#d5dbe3` | `#3a3c42` | Borders of the legend and the popover, and the bar beside details |
+| `--markdag-text` | `#1f2933` | `#e6e8eb` | Text of the legend and the editing layer. Node text uses `--markdag-text-color` |
+| `--markdag-muted` | `#5b6875` | `#9aa4b2` | Group labels and tags beside a node |
+| `--markdag-accent` | `#3b7dd8` | `#6fa3ee` | The milestone mark, the `i` button and the selection outline |
+| `--markdag-edge-tree` | `#9aa0a6` | same | Nodes under no branch start when the document has `markdag.branches`, and their lines |
+| `--markdag-edge-excluded` | `#d64545` | `#ff7b7b` | A line that would make a cycle once closed branches are merged: it is drawn, but not used to place nodes |
+| `--markdag-max-width` | `9999px` | same | Width of the element each node is placed in |
+| `--markdag-font` | `300 16px/20px sans-serif` | same | Font of the node text |
+| `--markdag-text-color` | `#333` | `#eee` | Node text, and the default color of table borders and task boxes in nodes |
+| `--markdag-a-color` | `#0097e6` | same | Links in nodes |
+| `--markdag-a-hover-color` | `#00a8ff` | same | A link in a node under the pointer |
+| `--markdag-code-bg` | `#f0f0f0` | `#1a1b26` | Background of inline code and code blocks in nodes |
+| `--markdag-code-color` | `#555` | `#ddd` | Text of inline code and code blocks in nodes |
+| `--markdag-highlight-bg` | `#ffeaa7` | same | Background of highlighted text (`==text==`) in nodes |
+| `--markdag-table-border` | `1px solid currentColor` | same | Borders of tables in nodes |
+
+Override a variable on the container itself. The stylesheet sets them with the selector `.markdag`: a rule with the same selector takes effect only when it is loaded after the stylesheet (`render` adds it at the end of `<head>` on its first call; with `injectStyle: false`, it is where you load `markdag/style.css`), and a more specific selector, such as `.app .markdag`, takes effect wherever it is. The `dark` values are set with `.markdag.markdag-dark`, so override them with a selector more specific than that, such as `.app .markdag.markdag-dark`. A value set on an ancestor of the container has no effect, because the container sets every variable itself.
+
+```css
+.app .markdag { --markdag-a-color: #d0367a; --markdag-max-width: 360px; }
+.app .markdag.markdag-dark { --markdag-bg: #101418; }
+```
 
 ## `markdag` and `markdag/core`
 
@@ -344,7 +371,7 @@ The editor adds these to the container, for stylesheets and tests. Their rules a
 | `.mdag-editor-selection-bounds`, `.mdag-editor-marquee` | The outline around a multiple selection, and the rectangle of a drag selection |
 | `.mdag-editor-hint`, `.mdag-editor-snackbar[data-kind="info"\|"error"]` | The hint for the current tool, and the notices |
 
-Colors: the editing layer uses the public color variables `--markdag-bg`, `--markdag-panel`, `--markdag-border`, `--markdag-text`, `--markdag-muted` and `--markdag-accent` (the selection outline, the pressed tool, the handles, the task check). Override them on the container or an ancestor, as for the diagram; the `dark` theme (`.markdag-dark`) switches them. The `--mdag-editor-*` variables in the stylesheet are internal to the editing layer and not part of the API.
+Colors: the editing layer uses the public color variables `--markdag-bg`, `--markdag-panel`, `--markdag-border`, `--markdag-text`, `--markdag-muted` and `--markdag-accent` (the selection outline, the pressed tool, the handles, the task check). Override them as for the diagram (see [CSS variables](#css-variables)); the `dark` theme (`.markdag-dark`) switches them. The `--mdag-editor-*` variables in the stylesheet are internal to the editing layer and not part of the API.
 
 ## Parse, model and view separately
 
@@ -898,7 +925,7 @@ const html = buildStandaloneHtml({
     types, // the same object you pass to buildModel or render
     view: { theme: 'dark' },
     state: { folded: diagram.view.getFolded() },
-    css: ['.markdag { --markdag-bg: #101418; }'],
+    css: ['.markdag.markdag-dark { --markdag-bg: #101418; }'],
 });
 ```
 
@@ -931,9 +958,9 @@ What the page does:
 - Diagnostics go to the developer console (`console.warn`), and the diagram handle is `window.markdagStandalone`.
 - Size: the core runtime is about 3.8 MB (1.4 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 11 KB, plus the embedded data. `docs/examples/notation.md` exports to 3.85 MB (1.40 MB gzipped), about 30 times the size of the same export in 0.7.
 
-The page calls `mountStandalone(container, data, options?)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`. It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
+The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`. It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
 
-The types are exported: `StandaloneOptions`, `StandaloneData`, `StandaloneState`, `StandaloneViewOptions`, `StandaloneRuntime` from `markdag/standalone`, and `StandaloneData`, `StandaloneDiagram`, `MountOptions` from the two entries.
+The types are exported: `StandaloneOptions`, `StandaloneData`, `StandaloneState`, `StandaloneViewOptions`, `StandaloneRuntime` from `markdag/standalone`, and `StandaloneData`, `StandaloneDiagram` from the two entries.
 
 ### Logos in standalone HTML
 

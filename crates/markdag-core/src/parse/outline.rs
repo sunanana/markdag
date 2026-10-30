@@ -1,11 +1,11 @@
-// 原文: sample/markmap/packages/markmap-html-parser/src/index.ts (parseHtml / convertNode / buildTree) と sample/markmap/packages/markmap-lib/src/transform.ts (cleanNode、root.content の補い) (2026-09-24)
-// Markdown の本文からアウトラインの木を組む (旧実装が markmap-lib の Transformer から受け取っていた木)。
-// markmap-html-parser は markdown-it の HTML を DOM にして selector の規則で木を組んでいた。ここではその規則を comrak の AST の上で写す:
-// 見出しは headingStack で親を決め、ul / ol は中身のない容器のノード、li はノード (内容は入れ子のリストより前)、
-// 表とコードブロックと画像だけの段落は Block のノード。親の children の level は最初に来た子で決まり、より小さい level が来たら作り直し、
-// より大きい level は捨てる (addChild)。そのあと markmap-lib の cleanNode で空の包みを畳み、ルートの内容が空なら frontmatter の title で補う。
+// Markdown の本文からアウトラインの木を組む。
+// 最上位のブロックのうち見出し、リスト、表、コード、画像だけの段落をノードにする。見出しは直近の自分より浅い見出しの子に、
+// ほかは最後に開いた見出しの子になり、項目の直下のリストはその項目の子になる。1 つの親の子は段 (見出しの深さ、ブロック、リスト、
+// 項目の順) をそろえ、上位の段の子が来たらそれまでの子を捨てる。組んだあと内容の空の包みを子で置き換え、ルートの内容が空なら
+// frontmatter の title で補う。
 // ノードの内容の HTML は HTML の層が markdown-it と同じ形で書き、行の範囲 (data-lines) もその層のトークンの map から取る。
-// markmap にない規則として、見出しの行のあと空行だけをはさんで続く引用ブロックを、見出しの詳細の候補として見出しの parts に足す (2026-10-04)。
+// 見出しの行のあと空行だけをはさんで続く引用ブロックは、見出しの詳細の候補として見出しの parts に足す (2026-10-04)。
+use std::cmp::Ordering;
 use std::sync::LazyLock;
 
 use comrak::arena_tree::NodeEdge;
@@ -13,20 +13,31 @@ use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, parse_document};
 use regex::Regex;
 
-use super::html::{Tokens, magic_comment};
+use super::html::{Kind, Tokens, magic_comment};
 use super::icon_marks::{IconMark, icons_declared};
 use super::inline_marks::comrak_options;
 use crate::limits::MAX_NESTING;
 use crate::model::util::{JsValue, js_to_string, to_u32};
 use crate::types::{LineRange, ParsedFeatures};
 
-// html-parser の Levels。見出しは 1〜6 (h1〜h6 の数)
-const LEVEL_NONE: u8 = 0;
-const LEVEL_BLOCK: u8 = 7;
-const LEVEL_LIST: u8 = 8;
-const LEVEL_LIST_ITEM: u8 = 9;
+// 組み立てのはじめに置くルートの包み (内容の空のノード) の添字
+const ROOT: usize = 0;
 
-/// ノードになった要素 (原文の payload.tag。`h1`〜`h6`、`ul`、`ol`、`li`、`table`、`pre`、`img`)
+// 折りたたみの印 (`<!-- markdag: fold -->` の中身)。両方あれば foldAll をとる
+const FOLD: &str = "fold";
+const FOLD_ALL: &str = "foldAll";
+
+// 子の段。上位から見出しの深さ 1〜6、ブロック (表、コード、画像)、リスト、項目の順で、派生した順序で比べる
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Heading(u8),
+    Block,
+    List,
+    Item,
+}
+
+/// ツリーのノードになったブロックの種類。Heading は見出しの深さ (1〜6)、Ul と Ol はリスト (番号付きなら区切りが `.` でも `)` でも Ol)、
+/// Li は項目、Table は表、Pre はコード (フェンスと字下げ)、Img は画像だけの段落 (要素になる子が画像か生の img のタグ 1 つだけ)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BlockTag {
     Heading(u8),
@@ -38,17 +49,25 @@ pub(crate) enum BlockTag {
     Img,
 }
 
-/// markmap の IPureNode にあたる木のノード。payload のうち旧実装が読む欄 (tag、lines、fold) を持つ
+/// アウトラインの木のノード。内容と子のほかに、ノードの列にするときに読む欄 (tag、lines、fold) を持つ
 #[derive(Debug, Clone)]
 pub(super) struct OutlineTree {
-    /// ノードの内容の HTML (DOM の要素の outerHTML / 中身を trimEnd したもの)
+    /// ノードの内容の HTML。末尾の ASCII の空白だけを削る (NBSP や全角空白、項目の頭の改行は残る)。
+    /// 見出しはその文字、項目は最初の入れ子のリストより前のブロック (番号付きの項目は頭に「番号. 」。入れ子のリストより後ろのブロックは入らない)、
+    /// 表、コード、画像はその要素。リストとルートの包みは空で、畳んだあとのルートが空なら frontmatter の title を入れる。
+    /// 見出しと項目の最初の段落の頭の `[ ] ` と `[x] ` は checkbox の絵にしてあり、見出しと詰まったリストの項目の直下の段落の magic comment は取り除いてある
     pub(super) content: String,
     pub(super) children: Vec<OutlineTree>,
-    /// payload.tag。payload のないノード (ルート) は None
+    /// ノードになったブロックの種類。行の範囲も番号も持たないノードは None で、今の入力では、畳んだあとも残ったルートの包み
+    /// (子が 0 か 2 つ以上) だけがそうなる
     pub(super) tag: Option<BlockTag>,
-    /// payload.lines (data-lines の「開始,終了」)。0 始まり、終了は含まない、frontmatter の行数を足したもの
+    /// 文書の全体での行の範囲 (本文の行に frontmatter の行数を足したもの)。項目は次の項目の手前まで (最後の項目は後ろに続く空行を含む)、
+    /// リストは最初の項目の始まりから最後の項目の終わりまで、字下げのコードは最後の空でない行まで。ほかはブロックの原文の行のまま
+    /// (下線の見出しは下線の行まで、画像は段落の範囲)。範囲を持たないルートの包みは None
     pub(super) lines: Option<LineRange>,
-    /// payload.fold (magic comment の `fold` が 1、`foldAll` が 2)。なければ 0 (旧実装の `?? 0`)
+    /// 本文の magic comment (`<!-- markdag: fold -->` か `<!-- markdag: foldAll -->`) で書いた折りたたみの指定。
+    /// foldAll があれば 2、fold があれば 1、どちらもなければ 0。印を持つのは見出し (見出しの行) と項目 (最初の入れ子のリストより前。
+    /// ゆるいリストの段落の中の印は読まない) だけで、ほかのノードは 0
     pub(super) fold: u8,
     /// 内容を、項目の直下の Markdown の引用ブロック (詳細の候補。AST の BlockQuote) の前後で分けたもの。
     /// 項目 (li) で引用ブロックがあるときだけ持ち、つなげると trimEnd の前の内容になる。
@@ -85,10 +104,10 @@ pub(super) struct Outline {
     pub(super) icon_marks: Vec<IconMark>,
 }
 
-/// markmap-lib の Transformer.transform のうち、本文 (frontmatter を切り取ったもの) から木を作る部分。
-/// frontmatter_lines は data-lines に足す行数 (frontmatterInfo.lines)、frontmatter は読めた値 (読めなければ None。title の補いに使う)。
-/// first_line_rule は、ノードの 1 行目を文字とインラインだけで読む規則 (A-219) を当てるか (markdag の記法を読む文書だけ)。
-/// 原文: Transformer.transform (markdown-it の render、buildTree、cleanNode、root.content の補い)
+/// frontmatter を除いた本文を読み、アウトラインのツリーと、数式とコードの有無と、印にした `:alias:` を返す。
+/// frontmatter_lines はノードの行の範囲をずらす数、frontmatter は読めた値 (読めなければ None。title でルートの空の内容を補い、
+/// icons の宣言を見る)。first_line_rule は文書が markdag キーを持つかで、真のときだけ、ノードの 1 行目を文字として読み、
+/// 1 行目が空の項目を名前なしにし、`:alias:` を印にする
 pub(super) fn build_outline<'a>(
     arena: &'a Arena<'a>,
     body: &str,
@@ -97,34 +116,24 @@ pub(super) fn build_outline<'a>(
     first_line_rule: bool,
 ) -> Outline {
     let body = normalize_source(body);
-    let (document, body, _) = parse_outline_body(arena, &body, first_line_rule);
-    // 上限より深い入れ子は、HTML の層とアウトラインの再帰がスタックを溢れさせるので木から外す (A-105)。
-    // 外したことの診断は、model 層が原文から同じ判定で出す (parse の結果は診断を持たない)
+    let (document, text, _) = parse_outline_body(arena, &body, first_line_rule);
+    // トークンにする前に、上限を越える入れ子の節を AST から切り離す (トークンの組み立ては入れ子をたどって再帰する)。
+    // 切り離した節はツリーにも features にも出ない。診断は model 層が原文から出す
     for node in too_deep_nodes(document) {
         node.detach();
     }
-    // 印の規則は markdag の記法を読む文書 (first_line_rule) のうち、markdag.icons を書いたものだけに当てる
     let icons = first_line_rule && icons_declared(frontmatter);
-    let tokens = Tokens::build(document, &body, frontmatter_lines, icons);
+    let tokens = Tokens::build(document, &text, frontmatter_lines, icons);
     let mut builder = Builder {
         tokens: &tokens,
-        nodes: vec![HtmlNode {
-            tag: None,
-            html: String::new(),
-            children: Some(Vec::new()),
-            children_level: LEVEL_NONE,
-            lines: None,
-            list_index: None,
-            comments: Vec::new(),
-            parts: Vec::new(),
+        nodes: vec![Draft {
             named: true,
+            ..Draft::default()
         }],
-        heading_stack: Vec::new(),
         first_line_rule,
     };
-    builder.check_nodes(document.children().collect(), None);
-    let mut root = clean_node(builder.convert_node(0));
-    // `root.content ||= \`${context.frontmatter?.title || ''}\``
+    builder.read_blocks(document);
+    let mut root = builder.finish();
     if root.content.is_empty() {
         root.content = title_of(frontmatter);
     }
@@ -230,246 +239,189 @@ pub(super) fn normalize_source(body: &str) -> String {
     normalized
 }
 
-// html-parser の `$.html(...).trimEnd()`。cheerio は非 ASCII の字を数値の文字参照にしてから trimEnd するので、
-// 削られるのは ASCII の空白 (`\t \n \v \f \r` と空白) だけ (全角空白や NBSP は残る)
+// ノードの内容の末尾の ASCII の空白 (空白、タブ、LF、VT、FF、CR) を削る。NBSP や全角空白は残し、先頭は削らない
 fn trim_end_ascii(html: &str) -> &str {
-    html.trim_end_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r'])
+    html.trim_end_matches([' ', '\t', '\n', '\u{0B}', '\u{0C}', '\r'])
 }
 
-// 数式 (math_dollars) とフェンスの有無。飾りと styleUrls は TS の包みがこれを見て作る (決定 12)。
-// markmap の hljs プラグインが印を立てるのは markdown-it の highlight が呼ばれたとき (フェンスの書き出し) だけで、字下げのコードでは立たない
+// ノードの印の並びの折りたたみの値: foldAll があれば 2、fold があれば 1、どちらもなければ 0 (大文字と小文字は区別する)
+fn fold_of(marks: &[String]) -> u8 {
+    if marks.iter().any(|mark| mark == FOLD_ALL) {
+        2
+    } else if marks.iter().any(|mark| mark == FOLD) {
+        1
+    } else {
+        0
+    }
+}
+
+// 文書が数式とフェンスのコードを含むか。包みがこれを見て、数式とコードの色付けのスタイルシートを足す。
+// ノードにならない所 (引用の中、段落の中など) も数える。字下げのコードは数えない。
+// 渡された木の中だけを見るので、木から外したノード (深すぎる入れ子) の中は数えない
 fn features_of<'a>(document: &'a AstNode<'a>) -> ParsedFeatures {
     let mut features = ParsedFeatures::default();
     for node in document.descendants() {
         match &node.data().value {
             NodeValue::Math(_) => features.math = true,
-            NodeValue::CodeBlock(code) if code.fenced => features.code = true,
+            NodeValue::CodeBlock(block) if block.fenced => features.code = true,
             _ => {}
+        }
+        if features.math && features.code {
+            break;
         }
     }
     features
 }
 
-// `${frontmatter?.title || ''}`: 写像の title が truthy なら JS の文字列化、そうでなければ空。
-// 規則 2.1 の `a || b` の行 (falsy は undefined、null、false、0、NaN、空文字)
+/// 畳んだあとのルートの内容が空のときに入れる文字。frontmatter が写像で title の値が JS の真なら、その値を JS の文字列にしたもの。
+/// それ以外 (title がない、偽の値、写像でない frontmatter、読めない frontmatter) は空
 fn title_of(frontmatter: Option<&JsValue>) -> String {
-    let title = match frontmatter {
-        Some(JsValue::Object(map)) => map.get("title"),
-        _ => None,
+    let Some(JsValue::Object(entries)) = frontmatter else {
+        return String::new();
     };
-    let truthy = match title {
-        None | Some(JsValue::Null | JsValue::Undefined) => false,
-        Some(JsValue::Bool(value)) => *value,
-        Some(JsValue::Number(value)) => *value != 0.0 && !value.is_nan(),
-        Some(JsValue::String(value)) => !value.is_empty(),
-        Some(JsValue::Array(_) | JsValue::Object(_)) => true,
-    };
-    match title {
-        Some(value) if truthy => js_to_string(value),
-        _ => String::new(),
+    entries
+        .get("title")
+        .filter(|value| is_js_truthy(value))
+        .map(js_to_string)
+        .unwrap_or_default()
+}
+
+// JS の真偽。null、undefined、false、0、NaN、"" が偽で、配列と写像は空でも真
+fn is_js_truthy(value: &JsValue) -> bool {
+    match value {
+        JsValue::Null | JsValue::Undefined => false,
+        JsValue::Bool(flag) => *flag,
+        JsValue::Number(number) => *number != 0.0 && !number.is_nan(),
+        JsValue::String(text) => !text.is_empty(),
+        JsValue::Array(_) | JsValue::Object(_) => true,
     }
 }
 
-// html-parser の IHtmlNode。children は nesting のときだけ Some (見出し、ul / ol、li)
-struct HtmlNode {
+// 組み立て中のノード。子は Builder の nodes の添字で持ち、畳んでから OutlineTree にする
+#[derive(Debug, Default)]
+struct Draft {
+    // ノードの内容の HTML (末尾の空白を削ったもの)。OutlineTree の content になる
+    html: String,
     tag: Option<BlockTag>,
-    html: String,
-    children: Option<Vec<usize>>,
-    children_level: u8,
-    lines: Option<(usize, usize)>,
-    /// `ol > li` の番号 (data の listIndex)
-    list_index: Option<usize>,
-    comments: Vec<String>,
+    lines: Option<LineRange>,
+    fold: u8,
     parts: Vec<ContentPart>,
     named: bool,
+    list_number: Option<u64>,
+    children: Vec<usize>,
+    // 子の段。最初に足した子で決まり、上位の段の子が来たら変わる
+    child_rank: Option<Rank>,
 }
 
-// addChild の引数 (原文の props)
-struct ChildProps {
-    nesting: bool,
-    tag: BlockTag,
-    level: u8,
-    html: String,
-    comments: Vec<String>,
-    lines: Option<(usize, usize)>,
-    list_index: Option<usize>,
-    parts: Vec<ContentPart>,
-    named: bool,
-}
-
-// parseHtml の中の状態 (rootNode は nodes の 0 番、headingStack)。
-// skippingHeading は、規則を持たない見出しの要素でだけ立つので、既定の規則 (h1〜h6 はすべて規則を持つ) では立たない。写さない
+// 見出しとリストからツリーを組む状態。nodes の ROOT 番はルートの包み。
+// 段の規則で捨てたノードも nodes には残る (親の子の並びから外れ、ツリーからたどれなくなるだけ)
 struct Builder<'t, 'a, 's> {
     tokens: &'t Tokens<'a, 's>,
-    nodes: Vec<HtmlNode>,
-    /// 見出しのノードの添字と level
-    heading_stack: Vec<(usize, u8)>,
-    /// ノードの 1 行目の規則 (A-219) を当てるか。当てない文書 (markmap と同じ読み方) では、項目は 1 行目が空でも名前を持てる
+    nodes: Vec<Draft>,
+    // ノードの 1 行目の規則で読む文書か (項目が名前を持てるかに効く)
     first_line_rule: bool,
 }
 
+// リストを読む残りの仕事。深い入れ子でも再帰しないよう積んでおき、文書の順に取り出す
+enum Pending<'a> {
+    List {
+        parent: usize,
+        list: &'a AstNode<'a>,
+    },
+    Item {
+        list: usize,
+        item: &'a AstNode<'a>,
+        number: Option<u64>,
+    },
+}
+
 impl<'a> Builder<'_, 'a, '_> {
-    // 原文: addChild。親の children の level は最初に来た子で決まり、より小さい level の子が来たら children を捨てて作り直す
-    fn add_child(&mut self, parent: usize, props: ChildProps) -> usize {
-        let id = self.nodes.len();
-        let level = props.level;
-        self.nodes.push(HtmlNode {
-            tag: Some(props.tag),
-            html: props.html,
-            children: props.nesting.then(Vec::new),
-            children_level: LEVEL_NONE,
-            lines: props.lines,
-            list_index: props.list_index,
-            comments: props.comments,
-            parts: props.parts,
-            named: props.named,
-        });
-        // TODO(port): Rust 側の不到達 (parent は nodes の添字なので get_mut は必ず Some)
-        if let Some(parent) = self.nodes.get_mut(parent)
-            && let Some(children) = parent.children.as_mut()
-        {
-            if parent.children_level == LEVEL_NONE || parent.children_level > level {
-                children.clear();
-                parent.children_level = level;
+    // 最上位のブロックを上から読む。見出しは開いている見出しのうち自分より浅い最後のものの子に、表、コード、画像、リストは
+    // 最後に開いた見出しの子にする (なければルートの包み)。ほかのブロックはノードにせず、中も読まない。
+    // 見出しのあと空行だけをはさんで続く引用ブロックは、その見出しの詳細にする (ノードにはしない)
+    fn read_blocks(&mut self, document: &'a AstNode<'a>) {
+        // 開いている見出しの (深さ, ノード)。後ろほど新しい
+        let mut open: Vec<(u8, usize)> = Vec::new();
+        // 詳細を受ける見出しのノードと、その見出しか直前の詳細の最後の行 (sourcepos の行)
+        let mut details: Option<(usize, usize)> = None;
+        for block in document.children() {
+            let position = block.data().sourcepos;
+            let quote = matches!(block.data().value, NodeValue::BlockQuote);
+            if quote
+                && let Some((heading, after)) = details
+                && self.tokens.blank_between(after, position.start.line)
+            {
+                self.add_heading_details(heading, block);
+                details = Some((heading, position.end.line));
+                continue;
             }
-            if parent.children_level == level {
-                children.push(id);
+            details = None;
+            let heading_level = match &block.data().value {
+                NodeValue::Heading(heading) => Some(heading.level),
+                _ => None,
+            };
+            if let Some(level) = heading_level {
+                let Some(node) = self.heading(block, level) else {
+                    continue;
+                };
+                while open.last().is_some_and(|&(depth, _)| depth >= level) {
+                    open.pop();
+                }
+                let parent = open.last().map_or(ROOT, |&(_, parent)| parent);
+                self.attach(parent, node, Rank::Heading(level));
+                open.push((level, node));
+                details = Some((node, position.end.line));
+                continue;
+            }
+            let parent = open.last().map_or(ROOT, |&(_, parent)| parent);
+            let node = match &block.data().value {
+                NodeValue::List(_) => {
+                    self.add_list(parent, block);
+                    None
+                }
+                NodeValue::Table(_) => self.whole_block(block, BlockTag::Table),
+                NodeValue::CodeBlock(_) => self.whole_block(block, BlockTag::Pre),
+                NodeValue::Paragraph => self.image(block),
+                _ => None,
+            };
+            if let Some(node) = node {
+                self.attach(parent, node, Rank::Block);
             }
         }
-        id
     }
 
-    // 原文: getCurrentHeading。自分より level が小さい直近の見出し、なければルート
-    fn current_heading(&mut self, level: u8) -> usize {
-        while let Some(&(top, top_level)) = self.heading_stack.last() {
-            if top_level >= level {
-                self.heading_stack.pop();
-            } else {
-                return top;
-            }
-        }
-        0
+    // 見出しのノード。内容と印は、見出しの開きのトークンの次のインラインのトークンから取る
+    fn heading(&mut self, heading: &'a AstNode<'a>, level: u8) -> Option<usize> {
+        let (open, _) = self.tokens.range_of(heading)?;
+        let inline = self
+            .tokens
+            .toks
+            .get(open + 1)
+            .filter(|tok| tok.kind == Kind::Inline);
+        let draft = Draft {
+            html: inline
+                .map_or("", |tok| trim_end_ascii(&tok.content))
+                .to_string(),
+            tag: Some(BlockTag::Heading(level)),
+            lines: self.lines_of(heading),
+            fold: inline.map_or(0, |tok| fold_of(&tok.comments)),
+            named: true,
+            ..Draft::default()
+        };
+        Some(self.push(draft))
     }
 
-    // 原文: checkNodes。DOM の要素の並びの代わりに AST のブロックの並びを見る。node は入れ子のリストを読むときの親の li
-    fn check_nodes(&mut self, children: Vec<&'a AstNode<'a>>, node: Option<usize>) {
-        // 見出しの詳細を受けるもの: 直前のブロックが見出しか、見出しの詳細にした引用ブロックなら、その見出しのノードと直前のブロックの終わりの行
-        let mut details_heading: Option<(usize, usize)> = None;
-        for child in children {
-            let value = child.data().value.clone();
-            let receiver = details_heading.take();
-            match value {
-                // 'div,p' の規則: 包み。子の要素のうち `p>img:only-child` だけがノードになる (ほかの要素は規則を持たず捨てられる)。
-                // data は最も近い p のもの (`$child.closest('p').data()`)
-                NodeValue::Paragraph => {
-                    let Some(image) = self.image_only(child) else {
-                        continue;
-                    };
-                    let parent = self.parent_of(node, LEVEL_BLOCK);
-                    let props = ChildProps {
-                        nesting: false,
-                        tag: BlockTag::Img,
-                        level: LEVEL_BLOCK,
-                        html: trim_end_ascii(&self.tokens.render_inline(image)).to_string(),
-                        comments: Vec::new(),
-                        lines: self.tokens.map_of_node(child),
-                        list_index: None,
-                        parts: Vec::new(),
-                        named: true,
-                    };
-                    self.add_child(parent, props);
-                }
-                // 'h1,...,h6' の規則: getContent($node.contents())
-                NodeValue::Heading(heading) => {
-                    // TODO(port): Rust 側の不到達 (トークンの列は見出しの区間を必ず持つ)
-                    let Some((open, _)) = self.tokens.range_of(child) else {
-                        continue;
-                    };
-                    let inline = self.tokens.toks.get(open + 1);
-                    let html = inline
-                        .map(|tok| trim_end_ascii(&tok.content).to_string())
-                        .unwrap_or_default();
-                    let comments = inline.map(|tok| tok.comments.clone()).unwrap_or_default();
-                    let level = heading.level;
-                    let parent = self.parent_of(node, level);
-                    let props = ChildProps {
-                        nesting: true,
-                        tag: BlockTag::Heading(level),
-                        level,
-                        html,
-                        comments,
-                        lines: self.tokens.map_of_node(child),
-                        list_index: None,
-                        parts: Vec::new(),
-                        named: true,
-                    };
-                    let id = self.add_child(parent, props);
-                    self.heading_stack.push((id, level));
-                    details_heading = Some((id, child.data().sourcepos.end.line));
-                }
-                // 見出しの詳細: 見出しの行のあと、空行だけをはさんで続く引用ブロック (2 つ以上なら続くものを全部)。
-                // ほかのブロック (段落、リスト、表、コード、HTML のブロック、区切り線、見出し) や空でない行が先に来たら詳細にしない (捨てる)
-                NodeValue::BlockQuote => {
-                    if let Some((heading, end_line)) = receiver
-                        && self
-                            .tokens
-                            .blank_between(end_line, child.data().sourcepos.start.line)
-                    {
-                        self.add_heading_details(heading, child);
-                        details_heading = Some((heading, child.data().sourcepos.end.line));
-                    }
-                }
-                // 'ul,ol' の規則: 中身のない容器のノードで、子の li を読む
-                NodeValue::List(list) => {
-                    let parent = self.parent_of(node, LEVEL_LIST);
-                    let ordered = list.list_type == ListType::Ordered;
-                    let props = ChildProps {
-                        nesting: true,
-                        tag: if ordered { BlockTag::Ol } else { BlockTag::Ul },
-                        level: LEVEL_LIST,
-                        html: String::new(),
-                        comments: Vec::new(),
-                        lines: self.tokens.map_of_node(child),
-                        list_index: None,
-                        parts: Vec::new(),
-                        named: true,
-                    };
-                    let id = self.add_child(parent, props);
-                    for item in child.children() {
-                        self.check_item(item, id, ordered, list.start);
-                    }
-                }
-                // 'table,pre' の規則: getContent($node) (要素そのものの HTML)
-                NodeValue::Table(_) | NodeValue::CodeBlock(_) => {
-                    // TODO(port): Rust 側の不到達 (トークンの列は表とコードの区間を必ず持つ)
-                    let Some((open, close)) = self.tokens.range_of(child) else {
-                        continue;
-                    };
-                    let tag = if matches!(value, NodeValue::Table(_)) {
-                        BlockTag::Table
-                    } else {
-                        BlockTag::Pre
-                    };
-                    let parent = self.parent_of(node, LEVEL_BLOCK);
-                    let props = ChildProps {
-                        nesting: false,
-                        tag,
-                        level: LEVEL_BLOCK,
-                        html: trim_end_ascii(&self.tokens.render_range(open, close + 1))
-                            .to_string(),
-                        comments: Vec::new(),
-                        lines: self.tokens.map_of_node(child),
-                        list_index: None,
-                        parts: Vec::new(),
-                        named: false,
-                    };
-                    self.add_child(parent, props);
-                }
-                // 見出しの詳細でない blockquote と hr は規則を持たないので捨てる (中も読まない)。
-                // 生の HTML ブロックの中の要素 (`<h2>`、`<ul>`、`<table>` など) は DOM ではノードになるが、AST では 1 つの HtmlBlock なので拾わない。見出しを含むときは html-heading-ignored の警告を出す (A-112。accepted.md の 16、28 (1))
-                _ => {}
-            }
-        }
+    // 表とコードのノード。内容は要素のトークン (開きから閉じまで。コードは 1 つ) を書き出したもの。子と名前は持たない
+    fn whole_block(&mut self, block: &'a AstNode<'a>, tag: BlockTag) -> Option<usize> {
+        let (open, close) = self.tokens.range_of(block)?;
+        let html = self.tokens.render_range(open, close + 1);
+        let draft = Draft {
+            html: trim_end_ascii(&html).to_string(),
+            tag: Some(tag),
+            lines: self.lines_of(block),
+            ..Draft::default()
+        };
+        Some(self.push(draft))
     }
 
     // 見出しのノードの parts に、詳細にする引用ブロックを足す (最初の 1 つの前に見出しの内容を置く)。split_details が項目と同じく切り分ける
@@ -495,85 +447,159 @@ impl<'a> Builder<'_, 'a, '_> {
         node.parts.push(ContentPart::Html(String::new()));
     }
 
-    fn parent_of(&mut self, node: Option<usize>, level: u8) -> usize {
-        match node {
-            Some(node) => node,
-            None => self.current_heading(level),
+    // ノードを nodes に足して添字を返す。行の範囲も番号も持たないノードは要素の種類を持たない
+    fn push(&mut self, mut draft: Draft) -> usize {
+        if draft.lines.is_none() && draft.list_number.is_none() {
+            draft.tag = None;
+        }
+        self.nodes.push(draft);
+        self.nodes.len() - 1
+    }
+
+    fn lines_of(&self, block: &'a AstNode<'a>) -> Option<LineRange> {
+        self.tokens
+            .map_of_node(block)
+            .map(|(start, end)| LineRange {
+                start: to_u32(start),
+                end: to_u32(end),
+            })
+    }
+
+    // 親に子を足す。1 つの親の子は同じ段にそろえる: 最初の子の段がその親の子の段になり、上位の段の子が来たら
+    // それまでの子を捨ててその子から並べ直し、下位の段の子は足さない
+    fn attach(&mut self, parent: usize, child: usize, rank: Rank) {
+        let Some(node) = self.nodes.get_mut(parent) else {
+            return;
+        };
+        match node.child_rank.map(|current| rank.cmp(&current)) {
+            Some(Ordering::Greater) => {}
+            Some(Ordering::Equal) => node.children.push(child),
+            Some(Ordering::Less) | None => {
+                node.child_rank = Some(rank);
+                node.children = vec![child];
+            }
         }
     }
 
-    // `p>img:only-child`: 段落の子の要素が画像 1 つだけ (文字とコメントは要素でない)。生の HTML で書いた `<img ...>` も img の要素
-    fn image_only(&self, paragraph: &'a AstNode<'a>) -> Option<&'a AstNode<'a>> {
+    // 画像だけの段落 (要素になる子がちょうど 1 つで、それが画像か生の img のタグ) を画像のノードにする。
+    // 内容はその画像だけを書き出したもので、段落の中の文字とコメントは入らない
+    fn image(&mut self, paragraph: &'a AstNode<'a>) -> Option<usize> {
+        self.tokens.range_of(paragraph)?;
         let elements = self.tokens.element_children(paragraph);
-        let [only] = elements.as_slice() else {
+        let [image] = elements.as_slice() else {
             return None;
         };
-        let is_img = match &only.data().value {
+        let is_image = match &image.data().value {
             NodeValue::Image(_) => true,
             NodeValue::HtmlInline(literal) => is_img_tag(literal),
             _ => false,
         };
-        is_img.then_some(*only)
+        if !is_image {
+            return None;
+        }
+        let html = self.tokens.render_inline(image);
+        let draft = Draft {
+            html: trim_end_ascii(&html).to_string(),
+            tag: Some(BlockTag::Img),
+            lines: self.lines_of(paragraph),
+            named: true,
+            ..Draft::default()
+        };
+        Some(self.push(draft))
     }
 
-    // li の規則: 内容は入れ子の ul / ol より前の contents (最初の子が div / p なら最初の子。markdown-it の出力では `<li>` の直後に
-    // 改行か文字が来るので、この分岐には入らない)。子は入れ子の ul / ol すべて。`ol > li` は内容の前に番号を付ける
-    fn check_item(&mut self, item: &'a AstNode<'a>, list: usize, ordered: bool, start: usize) {
-        // TODO(port): Rust 側の不到達 (トークンの列は項目の区間を必ず持つ)
-        let Some((open, close)) = self.tokens.range_of(item) else {
-            return;
+    // リストと、その項目と、項目の直下の入れ子のリストを文書の順に足す。入れ子のリストはすべてリストの段なので、項目の子に全部残る
+    fn add_list(&mut self, parent: usize, list: &'a AstNode<'a>) {
+        let mut pending = vec![Pending::List { parent, list }];
+        while let Some(work) = pending.pop() {
+            match work {
+                Pending::List { parent, list } => {
+                    let NodeValue::List(info) = list.data().value else {
+                        continue;
+                    };
+                    let Some(node) = self.list(list, info.list_type) else {
+                        continue;
+                    };
+                    self.attach(parent, node, Rank::List);
+                    // 番号は開始の番号 (最初の項目に書いた数) + リストの中での項目の順。2 つ目からの項目に書いた数は見ない
+                    let numbered = info.list_type == ListType::Ordered;
+                    let items: Vec<Pending<'a>> = list
+                        .children()
+                        .enumerate()
+                        .map(|(order, item)| Pending::Item {
+                            list: node,
+                            item,
+                            number: numbered.then(|| info.start as u64 + order as u64),
+                        })
+                        .collect();
+                    pending.extend(items.into_iter().rev());
+                }
+                Pending::Item { list, item, number } => {
+                    let Some(node) = self.item(item, number) else {
+                        continue;
+                    };
+                    self.attach(list, node, Rank::Item);
+                    let nested: Vec<Pending<'a>> = item
+                        .children()
+                        .filter(|child| matches!(child.data().value, NodeValue::List(_)))
+                        .map(|nested| Pending::List {
+                            parent: node,
+                            list: nested,
+                        })
+                        .collect();
+                    pending.extend(nested.into_iter().rev());
+                }
+            }
+        }
+    }
+
+    // リストのノード。内容は空で、子は項目
+    fn list(&mut self, list: &'a AstNode<'a>, list_type: ListType) -> Option<usize> {
+        self.tokens.range_of(list)?;
+        let tag = if list_type == ListType::Ordered {
+            BlockTag::Ol
+        } else {
+            BlockTag::Ul
         };
-        let nested: Vec<&'a AstNode<'a>> = item
+        let draft = Draft {
+            tag: Some(tag),
+            lines: self.lines_of(list),
+            named: true,
+            ..Draft::default()
+        };
+        Some(self.push(draft))
+    }
+
+    // 項目のノード。内容は、開きのトークンの直後に改行を書くならその改行と、開きの次から最初の入れ子のリストの手前
+    // (なければ閉じの手前) までの書き出し。番号付きの項目は、末尾の空白を削ったあとで前に「番号. 」を付ける
+    fn item(&mut self, item: &'a AstNode<'a>, number: Option<u64>) -> Option<usize> {
+        let (open, close) = self.tokens.range_of(item)?;
+        let from = open + 1;
+        let stop = item
             .children()
-            .filter(|child| matches!(child.data().value, NodeValue::List(_)))
-            .collect();
-        let stop = nested
-            .first()
-            .and_then(|first| self.tokens.range_of(first))
-            .map(|(first_open, _)| first_open)
-            .unwrap_or(close);
-        // `<li>` の直後の改行 (renderToken の needLf) は、DOM では li の最初の文字のノードになる
+            .find(|child| matches!(child.data().value, NodeValue::List(_)))
+            .and_then(|nested| self.tokens.range_of(nested))
+            .map_or(close, |(nested_open, _)| nested_open);
         let lead = if self.tokens.open_needs_lf(open) {
             "\n"
         } else {
             ""
         };
-        let mut html = trim_end_ascii(&format!(
-            "{lead}{}",
-            self.tokens.render_range(open + 1, stop)
-        ))
-        .to_string();
-        let comments = self.tokens.comments_in(open + 1, stop);
-        let mut list_index = None;
-        let mut number = String::new();
-        if ordered {
-            // TODO(port): Rust 側の不到達 (list は nodes の添字で、ul / ol は children を持つ)
-            let count = self
-                .nodes
-                .get(list)
-                .and_then(|node| node.children.as_ref())
-                .map(Vec::len)
-                .unwrap_or(0);
-            // `+($child.parent().attr('start') || 1)`: start 属性は 1 でないときだけ付くので、comrak の start と同じ
-            let index = start + count;
-            number = format!("{index}. ");
-            html = format!("{number}{html}");
-            list_index = Some(index);
-        }
-        let parts = self.content_parts(item, open + 1, stop, &format!("{number}{lead}"));
-        let props = ChildProps {
-            nesting: true,
-            tag: BlockTag::Li,
-            level: LEVEL_LIST_ITEM,
-            html,
-            comments,
-            lines: self.tokens.map_of_node(item),
-            list_index,
-            parts,
+        let prefix = number
+            .map(|number| format!("{number}. "))
+            .unwrap_or_default();
+        let body = format!("{lead}{}", self.tokens.render_range(from, stop));
+        let draft = Draft {
+            html: format!("{prefix}{}", trim_end_ascii(&body)),
+            tag: Some(BlockTag::Li),
+            lines: self.lines_of(item),
+            fold: fold_of(&self.tokens.comments_in(from, stop)),
+            parts: self.content_parts(item, from, stop, &format!("{prefix}{lead}")),
             named: !self.first_line_rule || item_first_line_filled(item),
+            list_number: number,
+            ..Draft::default()
         };
-        let id = self.add_child(list, props);
-        self.check_nodes(nested, Some(id));
+        Some(self.push(draft))
     }
 
     // 項目の内容 (トークンの区間 [from, stop)) を、項目の直下の引用ブロックの前後で分ける。引用ブロックは入れ子のリストより前のものだけが内容に入る。
@@ -614,11 +640,47 @@ impl<'a> Builder<'_, 'a, '_> {
         parts
     }
 
-    // 原文: convertNode。payload は data (data-lines と listIndex) があるときだけ付き、tag はその中。fold は comments から
-    fn convert_node(&self, id: usize) -> OutlineTree {
-        let Some(node) = self.nodes.get(id) else {
-            // TODO(port): Rust 側の不到達 (children の添字は nodes に必ずある)
-            return OutlineTree {
+    // 内容の空の包みを畳んでから、添字で持った子をたどって OutlineTree にする。子を親より先に作るので再帰しない
+    fn finish(self) -> OutlineTree {
+        let mut nodes = self.nodes;
+        let root = collapse_wrappers(&mut nodes, ROOT);
+        // 先行順 (親が子より前) に並べ、逆から作る
+        let mut order = Vec::new();
+        let mut stack = vec![root];
+        while let Some(index) = stack.pop() {
+            order.push(index);
+            if let Some(node) = nodes.get(index) {
+                stack.extend(node.children.iter().copied());
+            }
+        }
+        let mut built: Vec<Option<OutlineTree>> = nodes.iter().map(|_| None).collect();
+        for index in order.into_iter().rev() {
+            let Some(draft) = nodes.get_mut(index).map(std::mem::take) else {
+                continue;
+            };
+            let children = draft
+                .children
+                .iter()
+                .filter_map(|&child| built.get_mut(child).and_then(Option::take))
+                .collect();
+            if let Some(slot) = built.get_mut(index) {
+                *slot = Some(OutlineTree {
+                    content: draft.html,
+                    children,
+                    tag: draft.tag,
+                    lines: draft.lines,
+                    fold: draft.fold,
+                    parts: draft.parts,
+                    named: draft.named,
+                    list_number: draft.list_number,
+                });
+            }
+        }
+        // ルートの添字はいつも nodes の中にあるので、else には来ない
+        built
+            .get_mut(root)
+            .and_then(Option::take)
+            .unwrap_or_else(|| OutlineTree {
                 content: String::new(),
                 children: Vec::new(),
                 tag: None,
@@ -627,39 +689,7 @@ impl<'a> Builder<'_, 'a, '_> {
                 parts: Vec::new(),
                 named: true,
                 list_number: None,
-            };
-        };
-        let children = node
-            .children
-            .as_ref()
-            .map(|children| {
-                children
-                    .iter()
-                    .map(|&child| self.convert_node(child))
-                    .collect()
             })
-            .unwrap_or_default();
-        let has_data = node.lines.is_some() || node.list_index.is_some();
-        let fold = if node.comments.iter().any(|comment| comment == "foldAll") {
-            2
-        } else if node.comments.iter().any(|comment| comment == "fold") {
-            1
-        } else {
-            0
-        };
-        OutlineTree {
-            content: node.html.clone(),
-            children,
-            tag: if has_data { node.tag } else { None },
-            lines: node.lines.map(|(start, end)| LineRange {
-                start: to_u32(start),
-                end: to_u32(end),
-            }),
-            fold,
-            parts: node.parts.clone(),
-            named: node.named,
-            list_number: node.list_index.and_then(|index| u64::try_from(index).ok()),
-        }
     }
 }
 
@@ -702,7 +732,7 @@ pub(super) static FIRST_LINE_BLOCK_CANDIDATE: LazyLock<Regex> = LazyLock::new(||
 /// 本文 (normalize_source を当てたもの) を読む。ノードの項目の 1 行目がブロックの書き始めなら、その行を文字として読むよう
 /// 書き換えて読み直す (A-219。2 行目以降はそれだけでブロックになるかで決まる)。読んだあと、ノードの 1 行目の生の HTML を文字にする。
 /// 戻り値は AST、読んだ本文 (書き換えたもの)、書き換えた項目の 1 行目 (block-on-first-line の診断に使う)。
-/// rule が偽 (markdag の記法を読まない文書) なら、markmap と同じく読んだまま返す
+/// rule が偽 (markdag の記法を読まない文書) なら、書き換えずに読んだまま返す
 pub(super) fn parse_outline_body<'a>(
     arena: &'a Arena<'a>,
     body: &str,
@@ -875,7 +905,7 @@ fn escape_block_start(rest: &str) -> String {
 }
 
 // ノードの 1 行目 (見出しと、項目の 1 行目の段落か見出し) の生の HTML を、書いたままの文字にする (A-219)。
-// 1 行目は最初の改行まで。markmap の magic comment (`<!-- markmap: fold -->`) は折りたたみの印なので残す
+// 1 行目は最初の改行まで。magic comment (`<!-- markdag: fold -->`) は折りたたみの印なので残す
 fn literal_first_lines<'a>(document: &'a AstNode<'a>) {
     let mut blocks: Vec<&'a AstNode<'a>> = document
         .children()
@@ -912,33 +942,55 @@ fn literal_first_lines<'a>(document: &'a AstNode<'a>) {
     }
 }
 
-// 生の HTML の開きのタグが img か (DOM の tagName は大文字と小文字を区別しない)
+// 生の HTML のインラインが img の開きのタグか。`<` のすぐ後の ASCII の英数字の並び (要素名) を、大文字と小文字を区別せずに見る
 fn is_img_tag(literal: &str) -> bool {
-    let Some(rest) = literal.strip_prefix('<') else {
-        return false;
-    };
-    let name: String = rest
-        .chars()
-        .take_while(char::is_ascii_alphanumeric)
-        .collect();
-    name.eq_ignore_ascii_case("img")
+    literal.strip_prefix('<').is_some_and(|rest| {
+        rest.split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("img"))
+    })
 }
 
-// 原文: markmap-lib の cleanNode。内容が空で子が 1 つなら子に置き換え、子が 1 つでその内容が空なら孫を子にする (子が 2 つ以上の空の包みは残る)
-fn clean_node(mut node: OutlineTree) -> OutlineTree {
-    while node.content.is_empty()
-        && node.children.len() == 1
-        && let Some(child) = node.children.pop()
-    {
-        node = child;
+// 内容の空の包みを畳む。root から、(a) 内容が空で子がちょうど 1 つのノードをその子で置き換え、(b) 子がちょうど 1 つで
+// その子の内容が空なら孫の並びを子にし、(c) 子のそれぞれにも (a) から同じことをする。子が 2 つ以上の空のノードは残る。
+// 置き換えでは子の値をそのまま使い、外したノードの値 (行の範囲、印など) は捨てる。畳んだあとのルートの添字を返す
+fn collapse_wrappers(nodes: &mut [Draft], root: usize) -> usize {
+    let root = through_wrappers(nodes, root);
+    let mut stack = vec![root];
+    while let Some(index) = stack.pop() {
+        while let Some(&[only]) = nodes.get(index).map(|node| node.children.as_slice())
+            && let Some(child) = nodes.get_mut(only)
+            && child.html.is_empty()
+        {
+            let grandchildren = std::mem::take(&mut child.children);
+            if let Some(node) = nodes.get_mut(index) {
+                node.children = grandchildren;
+            }
+        }
+        let Some(node) = nodes.get_mut(index) else {
+            continue;
+        };
+        let children: Vec<usize> = std::mem::take(&mut node.children)
+            .into_iter()
+            .map(|child| through_wrappers(nodes, child))
+            .collect();
+        stack.extend(children.iter().copied());
+        if let Some(node) = nodes.get_mut(index) {
+            node.children = children;
+        }
     }
-    while node.children.len() == 1
-        && let Some(child) = node.children.pop_if(|child| child.content.is_empty())
+    root
+}
+
+// 内容が空で子がちょうど 1 つのノードを、その子で置き換えていった先の添字
+fn through_wrappers(nodes: &[Draft], mut index: usize) -> usize {
+    while let Some(node) = nodes.get(index)
+        && node.html.is_empty()
+        && let [only] = node.children[..]
     {
-        node.children = child.children;
+        index = only;
     }
-    node.children = node.children.into_iter().map(clean_node).collect();
-    node
+    index
 }
 
 #[cfg(test)]
@@ -959,7 +1011,7 @@ mod tests {
         }
     }
 
-    // 旧実装の木 (markmap-lib の transform の root) と同じ形の JSON: content、tag、lines (「開始,終了」の文字)、fold、children
+    // 木を比べる JSON: content、tag、lines (「開始,終了」の文字)、fold、children
     fn shape(node: &OutlineTree) -> Value {
         json!({
             "content": node.content,
@@ -994,9 +1046,6 @@ mod tests {
         serde_json::from_str(expected).unwrap()
     }
 
-    // 以下の expected は、同じ原文を node の markmap-lib 0.18.12 の Transformer (数式とコードの色付けのプラグインを除いたもの) に通した root を
-    // 同じ形に直して取った。cheerio が非 ASCII を数値の文字参照にする差 (決定済みの差) だけは戻してある
-
     // 見出しは自分より浅い直近の見出しの子になる (h1 の下の h3 と h2 は兄弟)
     #[test]
     fn outline_nests_by_heading_depth() {
@@ -1004,7 +1053,7 @@ mod tests {
         assert_eq!(outline_of("# A\n\n### C\n\n## B\n\n# D\n"), parse(expected));
     }
 
-    // 内容の空のルートは、子が 1 つならその子に置き換わる (cleanNode)
+    // 内容の空のルートは、子が 1 つならその子に置き換わる
     #[test]
     fn outline_single_root_heading_replaces_empty_root() {
         let expected = r##"{"content": "R", "tag": "h1", "lines": "0,1", "fold": 0, "children": [{"content": "a", "tag": "h2", "lines": "2,3", "fold": 0, "children": [{"content": "b", "tag": "h3", "lines": "4,5", "fold": 0, "children": []}]}]}"##;
@@ -1088,10 +1137,10 @@ mod tests {
     // magic comment は見出しと詰まった項目の最上位のコメントだけ。ゆるい項目の段落の中のコメントは取り出さない
     #[test]
     fn outline_fold_magic_comment_on_heading_and_items() {
-        let expected = r##"{"content": "R", "tag": "h1", "lines": "0,1", "fold": 0, "children": [{"content": "a", "tag": "h2", "lines": "2,3", "fold": 1, "children": [{"content": "\n<p data-lines=\"4,5\">b <!-- markmap: foldAll --></p>", "tag": "li", "lines": "4,5", "fold": 0, "children": []}, {"content": "\n<p data-lines=\"5,6\">c</p>", "tag": "li", "lines": "5,7", "fold": 1, "children": []}, {"content": "\n<p data-lines=\"7,8\">d</p>\n<p data-lines=\"9,10\">e <!-- markmap: fold --></p>", "tag": "li", "lines": "7,10", "fold": 0, "children": []}]}]}"##;
+        let expected = r##"{"content": "R", "tag": "h1", "lines": "0,1", "fold": 0, "children": [{"content": "a", "tag": "h2", "lines": "2,3", "fold": 1, "children": [{"content": "\n<p data-lines=\"4,5\">b <!-- markdag: foldAll --></p>", "tag": "li", "lines": "4,5", "fold": 0, "children": []}, {"content": "\n<p data-lines=\"5,6\">c</p>", "tag": "li", "lines": "5,7", "fold": 1, "children": []}, {"content": "\n<p data-lines=\"7,8\">d</p>\n<p data-lines=\"9,10\">e <!-- markdag: fold --></p>", "tag": "li", "lines": "7,10", "fold": 0, "children": []}]}]}"##;
         assert_eq!(
             outline_of(
-                "# R\n\n## a <!-- markmap: fold -->\n\n- b <!-- markmap: foldAll -->\n- c\n  <!-- markmap: fold -->\n- d\n\n  e <!-- markmap: fold -->\n"
+                "# R\n\n## a <!-- markdag: fold -->\n\n- b <!-- markdag: foldAll -->\n- c\n  <!-- markdag: fold -->\n- d\n\n  e <!-- markdag: fold -->\n"
             ),
             parse(expected)
         );
@@ -1277,7 +1326,7 @@ mod tests {
                 code: true
             }
         );
-        // 字下げのコードは highlight を通らないので、コードの印は立たない (node の Transformer の features は {})
+        // 字下げのコードは色付けしないので、コードの印は立たない
         let arena = Arena::new();
         let outline = build_outline(&arena, "# R\n\n    x\n", 0, None, false);
         assert_eq!(

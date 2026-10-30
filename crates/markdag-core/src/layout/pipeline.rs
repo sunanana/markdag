@@ -14,7 +14,7 @@ use crate::layout::frames::{
     frame_spacing,
 };
 use crate::layout::layout::{
-    ExtraSpacing, LayoutOptions, LayoutResult, MARKMAP_DEFAULTS, PlacedEdge, SpacingCall,
+    ExtraSpacing, LAYOUT_DEFAULTS, LayoutOptions, LayoutResult, PlacedEdge, SpacingCall,
     check_layout_options, layout_children_of, layout_graph, layout_graph_framed,
 };
 use crate::layout::project::{VisibleGraph, project};
@@ -69,7 +69,7 @@ pub struct FrameBoxCounts {
 }
 
 /// 原文: view.ts の update のうち layoutOverride が null の経路 (944-978 行)。layout_document_with_counts の前半を返す。
-/// options が None なら MARKMAP_DEFAULTS、max_passes が None なら MAX_LAYOUT_PASSES (規則 2.6 の既定の引数)
+/// options が None なら LAYOUT_DEFAULTS、max_passes が None なら MAX_LAYOUT_PASSES (規則 2.6 の既定の引数)
 pub fn layout_document(
     input: &LayoutInput,
     groups: &[GroupDef],
@@ -82,7 +82,7 @@ pub fn layout_document(
 }
 
 /// 原文なし (layout_document の本体)。配置の結果と、箱にした枠の数、loose の枠の数を返す。
-/// options の extra_spacing は使わず、枠から作り直す (view の `{ ...MARKMAP_DEFAULTS, extraSpacing }` と同じく上書き)。
+/// options の extra_spacing は使わず、枠から作り直す (view の `{ ...LAYOUT_DEFAULTS, extraSpacing }` と同じく上書き)。
 /// max_passes は繰り返しの上限で、0 は 1 と同じ (境界から 0 が来ても 1 回は配置する。A-170)
 pub fn layout_document_with_counts(
     input: &LayoutInput,
@@ -91,7 +91,7 @@ pub fn layout_document_with_counts(
     options: Option<LayoutOptions>,
     max_passes: Option<usize>,
 ) -> Result<(LayoutDocumentResult, FrameBoxCounts), LayoutError> {
-    let mut options = options.unwrap_or(MARKMAP_DEFAULTS);
+    let mut options = options.unwrap_or(LAYOUT_DEFAULTS);
     options.extra_spacing = None;
     let max_passes = max_passes.unwrap_or(MAX_LAYOUT_PASSES).max(1);
     // 入口の検査 (A-156 の (b))。大きさは project が、指定の数はここで、枠の余白より前に弾く
@@ -474,7 +474,7 @@ mod tests {
                     },
                 )])),
             }),
-            ..MARKMAP_DEFAULTS
+            ..LAYOUT_DEFAULTS
         };
         let with =
             layout_document(&input(), &[group("g")], &groups_of(), Some(given), None).unwrap();
@@ -549,7 +549,7 @@ mod tests {
             frame_spacing,
         };
         use crate::layout::layout::{
-            ExtraSpacing, LayoutOptions, MARKMAP_DEFAULTS, layout_children_of, layout_graph,
+            ExtraSpacing, LAYOUT_DEFAULTS, LayoutOptions, layout_children_of, layout_graph,
             layout_graph_framed,
         };
         use crate::layout::project::{VisibleEdgeKind, project};
@@ -1163,7 +1163,7 @@ mod tests {
                 spacing_horizontal: 10.0,
                 spacing_vertical: 3.0,
                 padding_x: 0.0,
-                ..MARKMAP_DEFAULTS
+                ..LAYOUT_DEFAULTS
             };
             let notation = document(NOTATION);
             let no_boundary: Vec<GroupDef> = notation
@@ -1198,7 +1198,7 @@ mod tests {
                 ("小さな木", &small, Vec::new(), IndexMap::new()),
             ];
             for (name, input, groups, groups_of) in cases {
-                for options in [MARKMAP_DEFAULTS, narrow.clone()] {
+                for options in [LAYOUT_DEFAULTS, narrow.clone()] {
                     let (result, counts) = layout_document_with_counts(
                         input,
                         &groups,
@@ -1256,14 +1256,14 @@ mod tests {
             assert_eq!(counts, FrameBoxCounts { boxed: 1, loose: 0 });
             assert_eq!(result.passes, 1);
             assert_eq!(count_intruders(&frames_of(&result), &result.rects), 0);
-            let report = check_invariants("例 1", &result, &MARKMAP_DEFAULTS);
+            let report = check_invariants("例 1", &result, &LAYOUT_DEFAULTS);
             assert_eq!(report.boxed, vec![0]);
             // 告知 (出口の子) は copy の枠の右の外 (I6 の形。Q2-c)
             let notice = result.rects[&id_of(&doc, "告知")];
             let outline = result.frames[0].outline.unwrap();
             assert!(
                 notice.x
-                    >= outline.x + outline.width + MARKMAP_DEFAULTS.spacing_horizontal - TOLERANCE
+                    >= outline.x + outline.width + LAYOUT_DEFAULTS.spacing_horizontal - TOLERANCE
             );
         }
 
@@ -1275,13 +1275,13 @@ mod tests {
             assert_eq!(counts, FrameBoxCounts { boxed: 1, loose: 0 });
             assert_eq!(result.passes, 1);
             assert_eq!(count_intruders(&frames_of(&result), &result.rects), 0);
-            let report = check_invariants("例 2", &result, &MARKMAP_DEFAULTS);
+            let report = check_invariants("例 2", &result, &LAYOUT_DEFAULTS);
             assert_eq!(report.boxed, vec![0]);
             let release = result.rects[&id_of(&doc, "本番反映")];
             let outline = result.frames[0].outline.unwrap();
             assert!(
                 release.x
-                    >= outline.x + outline.width + MARKMAP_DEFAULTS.spacing_horizontal - TOLERANCE
+                    >= outline.x + outline.width + LAYOUT_DEFAULTS.spacing_horizontal - TOLERANCE
             );
         }
 
@@ -1294,7 +1294,7 @@ mod tests {
             assert_eq!(counts, FrameBoxCounts { boxed: 2, loose: 0 });
             assert_eq!(result.passes, 1);
             assert_eq!(count_intruders(&frames_of(&result), &result.rects), 0);
-            let report = check_invariants("notation", &result, &MARKMAP_DEFAULTS);
+            let report = check_invariants("notation", &result, &LAYOUT_DEFAULTS);
             assert_eq!((report.loose_intruders, report.loose_overlaps), (0, 0));
             // design と build はメンバーが交わらないので、枠 (ラベルの行を含む) どうしも重ならない
             let (a, b) = (
@@ -1308,7 +1308,7 @@ mod tests {
                 let outline = result.frames[frame].outline.unwrap();
                 assert!(
                     rect.x
-                        >= outline.x + outline.width + MARKMAP_DEFAULTS.spacing_horizontal
+                        >= outline.x + outline.width + LAYOUT_DEFAULTS.spacing_horizontal
                             - TOLERANCE,
                     "{label}"
                 );
@@ -1325,7 +1325,7 @@ mod tests {
             assert_eq!(counts, FrameBoxCounts { boxed: 2, loose: 0 });
             assert_eq!(result.passes, 1);
             assert_eq!(count_intruders(&frames_of(&result), &result.rects), 0);
-            let report = check_invariants("notation_like", &result, &MARKMAP_DEFAULTS);
+            let report = check_invariants("notation_like", &result, &LAYOUT_DEFAULTS);
             assert_eq!(report.boxed, vec![0, 1]);
         }
 
@@ -1334,7 +1334,7 @@ mod tests {
             // 小さな木の枠 g を、spacing_horizontal を枠の横の余白より狭くして回す (枠の左の辺が親に食い込まない。I1)
             let narrow = LayoutOptions {
                 spacing_horizontal: 10.0,
-                ..MARKMAP_DEFAULTS
+                ..LAYOUT_DEFAULTS
             };
             for doc in [notation_like(), document(NOTATION), document(EXAMPLE1)] {
                 let (result, counts) = layout_document_with_counts(
@@ -1392,13 +1392,13 @@ mod tests {
             let (result, counts) = run(&doc);
             assert_eq!(group_ids(&result), ["p", "q"]);
             assert_eq!(counts, FrameBoxCounts { boxed: 1, loose: 1 });
-            let report = check_invariants("例 4", &result, &MARKMAP_DEFAULTS);
+            let report = check_invariants("例 4", &result, &LAYOUT_DEFAULTS);
             assert_eq!(
                 (report.boxed.clone(), report.loose.clone()),
                 (vec![0], vec![1])
             );
 
-            let passes = reference_passes(&doc, &MARKMAP_DEFAULTS, MAX_LAYOUT_PASSES);
+            let passes = reference_passes(&doc, &LAYOUT_DEFAULTS, MAX_LAYOUT_PASSES);
             let adopted = reference_adopted(&passes);
             assert!(result.passes >= 1 && result.passes <= MAX_LAYOUT_PASSES);
             assert_eq!(result.passes, adopted, "Q4-b の規則で採る回");
@@ -1441,12 +1441,12 @@ mod tests {
             let (result, counts) = run(&doc);
             assert_eq!(group_ids(&result), ["q", "p"]);
             assert_eq!(counts, FrameBoxCounts { boxed: 1, loose: 1 });
-            let report = check_invariants("例 4 (q が先)", &result, &MARKMAP_DEFAULTS);
+            let report = check_invariants("例 4 (q が先)", &result, &LAYOUT_DEFAULTS);
             assert_eq!(
                 (report.boxed.clone(), report.loose.clone()),
                 (vec![0], vec![1])
             );
-            let passes = reference_passes(&doc, &MARKMAP_DEFAULTS, MAX_LAYOUT_PASSES);
+            let passes = reference_passes(&doc, &LAYOUT_DEFAULTS, MAX_LAYOUT_PASSES);
             assert_eq!(result.passes, reference_adopted(&passes));
             eprintln!(
                 "例 4 (q が先): passes {}、loose の入り込み {}",
@@ -1463,7 +1463,7 @@ mod tests {
             let (result, counts) = run(&doc);
             assert_eq!(group_ids(&result), ["p", "q"]);
             assert_eq!(counts, FrameBoxCounts { boxed: 1, loose: 1 });
-            let passes = reference_passes(&doc, &MARKMAP_DEFAULTS, MAX_LAYOUT_PASSES);
+            let passes = reference_passes(&doc, &LAYOUT_DEFAULTS, MAX_LAYOUT_PASSES);
             let counted: Vec<usize> = passes.iter().map(|pass| pass.intruders).collect();
             // 1 回目は要件が q のラベルの行に入る。この入力で「減らせる入り込み」が残ることの前提
             assert!(counted[0] > 0, "1 回目の入り込み {counted:?}");
@@ -1481,7 +1481,7 @@ mod tests {
                 same_bits(&result.rects, &passes[first_zero].rects),
                 "採った回の矩形"
             );
-            let report = check_invariants("B-1", &result, &MARKMAP_DEFAULTS);
+            let report = check_invariants("B-1", &result, &LAYOUT_DEFAULTS);
             assert_eq!(
                 (report.loose_intruders, report.loose_overlaps),
                 (0, 0),
@@ -1504,7 +1504,7 @@ mod tests {
                     Some(max_passes),
                 )
                 .unwrap();
-                let passes = reference_passes(&doc, &MARKMAP_DEFAULTS, max_passes);
+                let passes = reference_passes(&doc, &LAYOUT_DEFAULTS, max_passes);
                 let adopted = reference_adopted(&passes);
                 assert!(
                     result.passes >= 1 && result.passes <= max_passes.max(1),
@@ -1694,7 +1694,7 @@ mod tests {
         use crate::layout::frames::{
             Frame, LABEL_HEIGHT, frame_blocks, frame_outline, frame_padding,
         };
-        use crate::layout::layout::{LayoutOptions, MARKMAP_DEFAULTS, layout_children_of};
+        use crate::layout::layout::{LAYOUT_DEFAULTS, LayoutOptions, layout_children_of};
         use crate::model::model::{ModelOptions, build_model};
         use crate::parse::parse_document;
         use crate::types::{
@@ -2398,7 +2398,7 @@ mod tests {
                 .collect();
             let options = LayoutOptions {
                 spacing_horizontal,
-                ..MARKMAP_DEFAULTS
+                ..LAYOUT_DEFAULTS
             };
             layout_document_with_counts(
                 &input,
@@ -2506,7 +2506,7 @@ mod tests {
         use super::flow::check_invariants;
         use super::share::{Document, document};
         use crate::layout::frames::{LABEL_HEIGHT, count_intruders, frame_rect};
-        use crate::layout::layout::MARKMAP_DEFAULTS;
+        use crate::layout::layout::LAYOUT_DEFAULTS;
         use crate::types::Rect;
 
         // 3 章の許容 (接するだけは数えない)
@@ -2621,7 +2621,7 @@ mod tests {
             "# 離れている、枠の中を閉じる\n",
             "\n",
             "## 設計 %a\n",
-            "- 画面 <!-- markmap: fold -->\n",
+            "- 画面 <!-- markdag: fold -->\n",
             "    - 一覧\n",
             "    - 詳細\n",
             "- API\n",
@@ -2846,7 +2846,7 @@ mod tests {
             "# 枠の中を閉じる、中から外\n",
             "\n",
             "## 設計 %a\n",
-            "- 画面 <!-- markmap: fold -->\n",
+            "- 画面 <!-- markdag: fold -->\n",
             "    - 一覧\n",
             "    - 詳細\n",
             "- API\n",
@@ -2870,7 +2870,7 @@ mod tests {
             "\n",
             "# 枠の根を閉じる、中から外\n",
             "\n",
-            "## 設計 <!-- markmap: fold --> %a\n",
+            "## 設計 <!-- markdag: fold --> %a\n",
             "- 画面\n",
             "- API\n",
             "\n",
@@ -2891,7 +2891,7 @@ mod tests {
                 0,
                 "{name}: 入り込み"
             );
-            let report = check_invariants(name, &result, &MARKMAP_DEFAULTS);
+            let report = check_invariants(name, &result, &LAYOUT_DEFAULTS);
             assert_eq!(
                 (report.loose_intruders, report.loose_overlaps),
                 (0, 0),
@@ -3137,7 +3137,7 @@ mod tests {
             let source = area(&result, "a", id_at(&doc, &["設計", "画面"]));
             let other = area(&result, "a", id_at(&doc, &["実装", "画面"]));
             assert!(
-                notice.x >= right(&source) + MARKMAP_DEFAULTS.spacing_horizontal - TOLERANCE,
+                notice.x >= right(&source) + LAYOUT_DEFAULTS.spacing_horizontal - TOLERANCE,
                 "告知が出口の枠の右に spacing_horizontal 以上離れない"
             );
             assert!(is_right_of(&notice, &other));
@@ -3233,7 +3233,7 @@ mod tests {
             );
             let frame = area(&result, "a", id_at(&doc, &["設計"]));
             let notice = result.rects[&id_at(&doc, &["告知"])];
-            assert!(notice.x >= right(&frame) + MARKMAP_DEFAULTS.spacing_horizontal - TOLERANCE);
+            assert!(notice.x >= right(&frame) + LAYOUT_DEFAULTS.spacing_horizontal - TOLERANCE);
         }
 
         #[test]
@@ -3257,7 +3257,7 @@ mod tests {
             let frame = area(&result, "a", design);
             assert!(
                 result.rects[&notice].x
-                    >= right(&frame) + MARKMAP_DEFAULTS.spacing_horizontal - TOLERANCE
+                    >= right(&frame) + LAYOUT_DEFAULTS.spacing_horizontal - TOLERANCE
             );
         }
     }

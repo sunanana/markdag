@@ -1,0 +1,16 @@
+kind: 境界
+checks: >-
+    markdag: のほかの接頭辞のコメントは印にならないので、どの枝も閉じない。コメントは書いたままの文字としてノードに出る
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描く。ノードの文字は .mdag-content の textContent
+    theme: light
+steps:
+    - measure: 初め
+expect:
+    diagnostics: []
+    初め:
+        折りたたみ:
+            閉じた: []
+            見える: [ ほかの接頭辞では閉じない, "設計 <!-- other: fold -->", "画面 <!-- other: foldAll -->", 一覧 ]
+        ノードの文字: { ほかの接頭辞では閉じない: ほかの接頭辞では閉じない, "設計 <!-- other: fold -->": "設計 <!-- other: fold -->", "画面 <!-- other: foldAll -->": "画面 <!-- other: foldAll -->", 一覧: 一覧 }

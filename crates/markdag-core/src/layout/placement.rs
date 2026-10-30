@@ -576,7 +576,7 @@ mod tests {
 
     use super::*;
     use crate::layout::frames::{Frame, FrameBlocks, compute_frames, frame_blocks};
-    use crate::layout::layout::{MARKMAP_DEFAULTS, layout_children_of, layout_predecessors};
+    use crate::layout::layout::{LAYOUT_DEFAULTS, layout_children_of, layout_predecessors};
     use crate::layout::project::{VisibleGraph, project};
     use crate::types::{
         GroupDef, LayoutInput, LayoutInputEdge, LayoutInputNode, LayoutInputRelation, RelationKind,
@@ -929,7 +929,7 @@ mod tests {
     fn place_timed(graph: &VisibleGraph, frames: Vec<Frame>) -> (Placed, Duration) {
         let children_of = layout_children_of(graph);
         let blocks = frame_blocks(graph, &frames, &children_of);
-        let predecessors = layout_predecessors(graph, &MARKMAP_DEFAULTS);
+        let predecessors = layout_predecessors(graph, &LAYOUT_DEFAULTS);
         let start = Instant::now();
         let tree = placement_tree(graph, &children_of, &frames, &blocks, &predecessors);
         let elapsed = start.elapsed();
@@ -2120,7 +2120,7 @@ mod tests {
         use crate::layout::flextree::{FlexTree, Placed};
         use crate::layout::frames::{Frame, FrameBlocks, compute_frames, frame_blocks};
         use crate::layout::layout::{
-            DepthPlan, MARKMAP_DEFAULTS, block_depths, layout_children_of, layout_predecessors,
+            DepthPlan, LAYOUT_DEFAULTS, block_depths, layout_children_of, layout_predecessors,
         };
         use crate::layout::placement::{PlacementTree, Slot, layout_placement, placement_tree};
         use crate::layout::project::{VisibleGraph, project};
@@ -2142,10 +2142,10 @@ mod tests {
 
         // 段 1〜3 の本物の関数で段 4 の入力を作る (既定の options)
         fn input(graph: VisibleGraph, frames: Vec<Frame>) -> Input {
-            let options = MARKMAP_DEFAULTS;
+            let options = LAYOUT_DEFAULTS;
             let children_of = layout_children_of(&graph);
             let blocks = frame_blocks(&graph, &frames, &children_of);
-            let predecessors = layout_predecessors(&graph, &MARKMAP_DEFAULTS);
+            let predecessors = layout_predecessors(&graph, &LAYOUT_DEFAULTS);
             let tree = placement_tree(&graph, &children_of, &frames, &blocks, &predecessors);
             let depths =
                 match block_depths(&graph, &options, &tree, &blocks, &frames, &predecessors) {

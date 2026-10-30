@@ -1,0 +1,11 @@
+kind: 境界
+checks: >-
+    markdag のキーがあれば、値が空 (null) でも抽出を行う文書なので、markdag check (Rust の CLI) は not-extracted を出さない
+command: >-
+    markdag check input.md
+how: >-
+    リポジトリの根から打つときは target/debug/markdag check testdata/acceptance/own-names/cli/not-extracted-markdag-key-without-value/input.md
+expect:
+    exit: 0
+    stdout: |
+        no diagnostics

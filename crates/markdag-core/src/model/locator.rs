@@ -18,11 +18,14 @@ use crate::model::util::{
 };
 use crate::types::{PathStep, SourcePosition};
 
-// frontmatter の切り出しは、実際に値を読む側 (markmap) と同じ判定にそろえる
-// 規則 1 章 (A-021): 定数の正規表現は LazyLock と expect
-static FRONTMATTER_OPEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^---\r?\n").expect("固定の正規表現"));
-static FRONTMATTER_CLOSE: LazyLock<Regex> =
+// frontmatter の囲いの判定。値の読み取り (解析の層) と位置付きの解析がずれると、診断の位置と読んだ値が食い違うので、
+// ここに 1 つだけ置いて両方で使う。
+// 開きは文書の 0 バイト目からの `---` と改行 (LF か CRLF)。BOM、空行、`----`、`--- `、CR だけの改行は開きにしない
+pub(crate) static FRONTMATTER_OPEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A---\r?\n").expect("固定の正規表現"));
+// 閉じは文書の先頭から探して最初の「LF、`---`、改行」。開きの後ろからは探さないので、空の frontmatter (`---\n---\n`) では
+// 開きの行の LF が閉じの頭の LF を兼ねる。改行で終わらない `---`、字下げした `---`、CR だけの改行は閉じにしない
+pub(crate) static FRONTMATTER_CLOSE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\n---\r?\n").expect("固定の正規表現"));
 
 // eemeli/yaml が doc.errors に積む文面 (2.5 の YAML の失敗の行。A-023)
@@ -331,7 +334,7 @@ impl FrontmatterLocator {
     }
 
     /// 原文: syntaxErrors
-    /// YAML として読めなかった誤り。markmap は読めない frontmatter を丸ごと捨てるので、ここでしか気づけない
+    /// YAML として読めなかった誤り。値の読み取り (解析の層) は読めない frontmatter を丸ごと捨てるので、ここでしか気づけない
     pub fn syntax_errors(&self) -> Vec<SyntaxErrorsResult> {
         let errors = self
             .doc

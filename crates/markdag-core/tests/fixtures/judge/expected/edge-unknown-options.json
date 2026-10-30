@@ -294,7 +294,7 @@
       {
         "severity": "warning",
         "code": "option-unknown",
-        "message": "frontmatter のキー「Markdag」は、markdag が読むキー (markdag, markmap, title) のどれでもありません",
+        "message": "frontmatter のキー「Markdag」は、markdag が読むキー (markdag, title) のどれでもありません",
         "at": {
           "line": 22,
           "column": 1,

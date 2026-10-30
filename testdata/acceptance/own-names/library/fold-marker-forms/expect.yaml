@@ -1,0 +1,23 @@
+kind: 誤り
+checks: >-
+    書き間違えた印は閉じない。markdag: のコロンのあとに空白がないもの、閉じていないコメントは印にならず、書いたままの文字として名前に入る
+    (foldHint 0)。値の大文字 (FoldAll) と知らない値 (fold extra) は印として行から取り除くが foldHint は 0。<!-- と --> の内側の空白の数は
+    問わない (詰めても 2 つ以上でも foldAll の印で 2)
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, foldHint]
+expect:
+    nodes:
+        - { name: 印の書き方, foldHint: 0 }
+        - { name: 詰めて書く, foldHint: 2 }
+        - { name: a, foldHint: 0 }
+        - { name: 空白を多く, foldHint: 2 }
+        - { name: b, foldHint: 0 }
+        - { name: コロンのあとに空白なし <!-- markdag:fold -->, foldHint: 0 }
+        - { name: c, foldHint: 0 }
+        - { name: 大文字の値, foldHint: 0 }
+        - { name: d, foldHint: 0 }
+        - { name: 知らない値, foldHint: 0 }
+        - { name: e, foldHint: 0 }
+        - { name: "閉じていない <!-- markdag: fold", foldHint: 0 }
+        - { name: f, foldHint: 0 }

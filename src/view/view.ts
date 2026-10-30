@@ -7,7 +7,7 @@
 import { select } from 'd3-selection';
 import { zoom, zoomIdentity, zoomTransform, type D3ZoomEvent, type ZoomBehavior } from 'd3-zoom';
 import type { LayoutInput } from '../layout/input-types';
-import { boundsOf, layoutDocument, MARKMAP_DEFAULTS, type PlacedEdge, type Rect } from '../layout/layout';
+import { boundsOf, layoutDocument, LAYOUT_DEFAULTS, type PlacedEdge, type Rect } from '../layout/layout';
 import { project, type VisibleGraph } from '../layout/project';
 import type { OutlineNode, ParsedDocument } from '../parse/document';
 import { DEFAULT_TASK_CYCLE, taskMarkOf, type TaskMark } from '../parse/task';
@@ -206,15 +206,17 @@ export function callAddedToggleTask(view: MarkdagView, node: OutlineNode, cycle:
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const { paddingX } = MARKMAP_DEFAULTS;
+const { paddingX } = LAYOUT_DEFAULTS;
 
-// 最初に開いておく深さ (frontmatter の markdag.initialExpandLevel)。整数でない値はスキーマが警告にしているので、指定なしと同じくすべて開く
+// 最初に開いておく深さ (frontmatter の markdag.initialExpandLevel)。整数でなければ -1 (すべて開く)。
+// 型の違う値の警告はスキーマ (model 層) が出すので、ここでは黙って -1 にする
 function initialExpandLevelOf(frontmatter: Record<string, unknown>): number {
-    const options = frontmatter.markdag;
-    const level = typeof options === 'object' && options !== null ? (options as Record<string, unknown>).initialExpandLevel : undefined;
+    const options: unknown = typeof frontmatter === 'object' && frontmatter !== null ? frontmatter.markdag : undefined;
+    const level: unknown = typeof options === 'object' && options !== null ? (options as Record<string, unknown>).initialExpandLevel : undefined;
     return typeof level === 'number' && Number.isInteger(level) ? level : -1;
 }
 
+// 枝の色の一覧。枝の起点 (指定がなければノード) に、この順で割り当て、尽きたら頭に戻る
 const BRANCH_COLORS = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
 // 枝の指定がある文書で、どの枝にも入らないノードの色。線の色は出発ノードの色なので、その線もこの色になる
 const NO_BRANCH_COLOR = 'var(--markdag-edge-tree)';
@@ -894,19 +896,19 @@ export class MarkdagView {
         return boundsOf([...[...this.targets].map(([id, rect]) => this.withGap(id, rect)), ...framed]);
     }
 
-    // 図の内容の全体を図の領域に収める。inset を渡すと、図の領域の辺からその幅を除いた所に収める (収める所が残らなければ図の領域の全体)
+    // 図の内容の範囲を、図の領域から inset を除いた所の中央に収める (動きなしで替える)。少し余白を残し、
+    // 小さい図は 2 倍までしか拡大しない。inset を除くと何も残らないときは、図の領域の全体に収める
     fit(inset: FitInset = {}): void {
         const bounds = this.contentBounds();
         if (!bounds) return;
         const { clientWidth, clientHeight } = this.viewport;
         const left = finiteOrZero(inset.left);
         const top = finiteOrZero(inset.top);
-        const width = clientWidth - left - finiteOrZero(inset.right);
-        const height = clientHeight - top - finiteOrZero(inset.bottom);
-        const room = width > 0 && height > 0 ? { left, top, width, height } : { left: 0, top: 0, width: clientWidth, height: clientHeight };
-        const k = Math.min(2, (room.width * 0.94) / Math.max(bounds.width, 1), (room.height * 0.92) / Math.max(bounds.height, 1));
-        const x = room.left + (room.width - bounds.width * k) / 2 - bounds.x * k;
-        const y = room.top + (room.height - bounds.height * k) / 2 - bounds.y * k;
+        let area: Rect = { x: left, y: top, width: clientWidth - left - finiteOrZero(inset.right), height: clientHeight - top - finiteOrZero(inset.bottom) };
+        if (area.width <= 0 || area.height <= 0) area = { x: 0, y: 0, width: clientWidth, height: clientHeight };
+        const k = Math.min(2, (area.width * 0.94) / Math.max(bounds.width, 1), (area.height * 0.92) / Math.max(bounds.height, 1));
+        const x = area.x + (area.width - bounds.width * k) / 2 - bounds.x * k;
+        const y = area.y + (area.height - bounds.height * k) / 2 - bounds.y * k;
         select(this.viewport).call(this.behavior.transform, zoomIdentity.translate(x, y).scale(k));
     }
 
@@ -1191,31 +1193,33 @@ export class MarkdagView {
         if (list.childElementCount > 0) this.legend.append(list);
     }
 
-    // 文書が枝の起点を指定していれば、起点ごとに色を割り当てて配下に引き継ぐ (起点の中の起点は、そこから別の色になる)。
-    // 指定がなければ、ノードごとに出てきた順で色を割り当てる
+    // ノードごとの色 (開閉によらず、閉じた枝の中のノードにも付ける)。枝の指定がなければ、文書順にノードごとに一覧の色を順に割り当てる。
+    // 指定があれば起点に指定の順で割り当て、ほかのノードは親の色を継ぐ (起点の中の起点は自分の色)。どの起点の配下でもなければ NO_BRANCH_COLOR
     private assignColors(): void {
-        this.colorOf.clear();
+        const colorAt = (index: number): string => BRANCH_COLORS[index % BRANCH_COLORS.length] ?? NO_BRANCH_COLOR;
         const branches = this.model?.branches ?? [];
-        if (branches.length > 0) {
-            const ofBranch = new Map(branches.map((id, index) => [id, BRANCH_COLORS[index % BRANCH_COLORS.length] ?? NO_BRANCH_COLOR]));
-            // ノードは文書順 (親が先) に並んでいるので、親の色をそのまま引き継げる
-            for (const node of this.nodes) {
-                const inherited = node.parent === null ? NO_BRANCH_COLOR : (this.colorOf.get(node.parent) ?? NO_BRANCH_COLOR);
-                this.colorOf.set(node.id, ofBranch.get(node.id) ?? inherited);
-            }
+        this.colorOf = new Map();
+        if (branches.length === 0) {
+            for (const [index, node] of this.nodes.entries()) this.colorOf.set(node.id, colorAt(index));
             return;
         }
-        this.nodes.forEach((node, index) => this.colorOf.set(node.id, BRANCH_COLORS[index % BRANCH_COLORS.length] ?? '#888'));
+        const startColor = new Map(branches.map((id, index) => [id, colorAt(index)]));
+        for (const node of this.nodes) {
+            const inherited = node.parent === null ? undefined : this.colorOf.get(node.parent);
+            this.colorOf.set(node.id, startColor.get(node.id) ?? inherited ?? NO_BRANCH_COLOR);
+        }
     }
 
+    // 最初に閉じるノード (文書順)。子のあるノードのうち、本文の折りたたみの印 (foldHint が 0 より大きい) があるか、
+    // 配下まで閉じる印 (foldHint 2) の配下にあるか、深さが expandLevel (0 以上のとき) 以上のものを閉じる
     private computeInitialFold(expandLevel: number): Set<number> {
         const folded = new Set<number>();
-        const foldAllUnder = new Set<number>();
+        const foldAll = new Set<number>();
         for (const node of this.nodes) {
-            const hasChildren = (this.childrenOf.get(node.id) ?? []).length > 0;
-            const inherited = node.parent !== null && foldAllUnder.has(node.parent);
-            if (node.foldHint === 2 || inherited) foldAllUnder.add(node.id);
-            if (hasChildren && (node.foldHint > 0 || inherited || (expandLevel >= 0 && node.depth >= expandLevel))) folded.add(node.id);
+            const inherited = node.parent !== null && foldAll.has(node.parent);
+            if (node.foldHint === 2 || inherited) foldAll.add(node.id);
+            const byLevel = expandLevel >= 0 && node.depth >= expandLevel;
+            if ((this.childrenOf.get(node.id) ?? []).length > 0 && (node.foldHint > 0 || inherited || byLevel)) folded.add(node.id);
         }
         return folded;
     }
@@ -1255,9 +1259,8 @@ export class MarkdagView {
         return boxes;
     }
 
-    // 計測は markmap と同じく、はみ出した内容を含む scrollWidth と scrollHeight (祖先の transform の影響を受けない)。
-    // ただし、中の要素が動いているノードは、transform で回転する要素などのはみ出しが読む時刻で変わり、
-    // 配置のやり直しのたびに大きさが変わってしまうので、はみ出しを含まない箱そのものの大きさを使う
+    // ノードの箱の大きさ (はみ出した中身を含み、図の拡大縮小の影響を受けない整数の px)。中で CSS の動きが続く箱は、
+    // 読む時刻ではみ出しが変わって配置のやり直しのたびに大きさが変わるので、はみ出しを含まない箱そのものの大きさを使う
     private sizeOf(box: HTMLElement, animated: Set<Element>): [number, number] {
         return animated.has(box) ? [box.offsetWidth, box.offsetHeight] : [box.scrollWidth, box.scrollHeight];
     }
@@ -1813,10 +1816,12 @@ export class MarkdagView {
             }
             path.dataset.kind = edge.excludedFromLayout ? 'excluded' : edge.kind;
             path.classList.toggle('mdag-layout-link', placed.isLayoutLink);
-            // 線の色は出発ノードの色 (枝の色)。木の線だけは、markmap と同じく子ノードの色で描く
-            const color = edge.excludedFromLayout ? 'var(--markdag-edge-excluded)' :(this.colorOf.get(isTree ? edge.target : edge.source) ?? NO_BRANCH_COLOR);
+            // 木の線は行き先 (子) の色、関係の線は出発のノードの色。配置の計算から外した線は専用の色
+            const color = edge.excludedFromLayout
+                ? 'var(--markdag-edge-excluded)'
+                : (this.colorOf.get(isTree ? edge.target : edge.source) ?? NO_BRANCH_COLOR);
             path.style.stroke = color;
-            path.style.strokeWidth = isTree ? String(MARKMAP_DEFAULTS.lineWidth(this.nodes[edge.target - 1]?.depth ?? 1)) : '';
+            path.style.strokeWidth = isTree ? String(LAYOUT_DEFAULTS.lineWidth(this.nodes[edge.target - 1]?.depth ?? 1)) : '';
             if (!isTree) path.setAttribute('marker-end', this.markerFor(color));
 
             const members = edge.memberRelationIndexes.length;
@@ -1995,7 +2000,7 @@ export class MarkdagView {
             const level = this.edgeLevels.get(key);
             const isTree = placed.edge.kind === 'tree';
             // 木の線の太さは深さで決まっているので、強調のときだけ下限を上げる
-            const base = isTree ? MARKMAP_DEFAULTS.lineWidth(this.nodes[placed.edge.target - 1]?.depth ?? 1) : 1.6;
+            const base = isTree ? LAYOUT_DEFAULTS.lineWidth(this.nodes[placed.edge.target - 1]?.depth ?? 1) : 1.6;
             const hovered = key === this.hoveredEdge;
             const strong = level === 1 || level === 2;
             // グループを選んだときは、線の太さは変えずに、ほかを薄くするだけにする
@@ -2076,7 +2081,7 @@ export class MarkdagView {
         };
         for (const underline of this.edgeLayer.querySelectorAll<SVGLineElement>('.mdag-underline')) {
             const id = Number(underline.dataset.id);
-            const base = MARKMAP_DEFAULTS.lineWidth(this.nodes[id - 1]?.depth ?? 1);
+            const base = LAYOUT_DEFAULTS.lineWidth(this.nodes[id - 1]?.depth ?? 1);
             underline.style.strokeWidth = String(bold(id) ? Math.max(HIGHLIGHT_WIDTH, base) : base);
             underline.style.opacity = shade(id);
         }
@@ -2162,7 +2167,7 @@ export class MarkdagView {
             underline.setAttribute('y1', String(rect.y + rect.height));
             underline.setAttribute('y2', String(rect.y + rect.height));
             underline.style.stroke = this.colorOf.get(id) ?? '';
-            underline.style.strokeWidth = String(MARKMAP_DEFAULTS.lineWidth(node.depth));
+            underline.style.strokeWidth = String(LAYOUT_DEFAULTS.lineWidth(node.depth));
             this.edgeLayer.prepend(underline);
         }
 

@@ -497,7 +497,7 @@ describe('診断が指す frontmatter での位置', () => {
         expect(places(buildModel(nodes, frontmatter, lines.join('\r\n')))).toEqual(expected);
     });
 
-    // 値を読む側 (markmap) は、YAML として読めない frontmatter を丸ごと捨てて何も知らせない。
+    // 値の読み取り (解析の層) は、YAML として読めない frontmatter を丸ごと捨てて何も知らせない。
     // 位置付きの解析はその誤りを見ているので、位置付きのエラーにして気づけるようにする
     it('frontmatter が壊れていたら、位置付きのエラーにして、例外にせず続ける', () => {
         const nodes = outline([['root', null], ['リリース', 0]]);
@@ -649,17 +649,17 @@ describe('黙って無視されていた書き方を、スキーマが警告に�
         ['relations のキーを最上位に置いた', { fork: 'A --> B' }, ['option-misplaced']],
         ['relations のキーを markdag の直下に置いた', { markdag: { fork: ['A --> B'] } }, ['option-misplaced']],
         ['legend のキーを markdag の直下に置いた', { markdag: { position: 'top-left' } }, ['option-misplaced']],
-        ['markdag のキーを markmap の下に置いた (最上位の markmap は知らないキー)', { markmap: { markdag: { details: { display: 'always' } } } }, ['option-unknown']],
+        ['markdag のキーを makrdag の下に置いた (書き間違えた最上位のキーは知らないキー)', { makrdag: { markdag: { details: { display: 'always' } } } }, ['option-unknown']],
         ['最初に開く深さに数字の文字列を書いた', { markdag: { initialExpandLevel: '2' } }, ['option-invalid']],
         ['真偽値に文字列を書いた (逆の意味になる)', { markdag: { edgeHighlight: 'no' } }, ['option-invalid']],
         ['最初に開く深さに数でない文字列を書いた', { markdag: { initialExpandLevel: 'abc' } }, ['option-invalid']],
-        ['markmap の下のキーは値によらず検べない (最上位の markmap は知らないキー)', { markmap: { colorFreeze: 2 } }, ['option-unknown']],
+        ['makrdag の下のキーは値によらず検べない (書き間違えた最上位のキーは知らないキー)', { makrdag: { colorFreeze: 2 } }, ['option-unknown']],
         // JS から渡された undefined の値は、原文の値を診断に書き添えられない
         ['最初に開く深さが undefined', { markdag: { initialExpandLevel: undefined } }, ['option-invalid']],
-        ['markmap の下の undefined も読まない', { markmap: { color: undefined } }, ['option-unknown']],
+        ['makrdag の下の undefined も読まない', { makrdag: { color: undefined } }, ['option-unknown']],
         ['title など markdag の外のキーは、最上位にあってもよい', { title: 'x', author: 'y' }, []],
         // CSS の色として読める書き方は、弾かない
-        ['markmap.htmlParser も読まない', { markmap: { htmlParser: { selector: 'h1,h2' } } }, ['option-unknown']],
+        ['makrdag.htmlParser も読まない', { makrdag: { htmlParser: { selector: 'h1,h2' } } }, ['option-unknown']],
         ['frontmatter がキーと値の組でない', 'abc' as unknown as Record<string, unknown>, ['option-invalid']],
         ['グループの色に 8 桁の 16 進', { markdag: { groups: { a: { color: '#3B7DD880' } } } }, []],
         ['グループの色に色の名前', { markdag: { groups: { a: { color: 'steelblue' } } } }, []],
@@ -703,7 +703,7 @@ describe('黙って無視されていた書き方を、スキーマが警告に�
     });
 });
 
-describe('最初に開いておく深さと、読まなくなった最上位の markmap (A-221)', () => {
+describe('最初に開いておく深さは markdag.initialExpandLevel だけを読む (A-221)', () => {
     it('markdag.initialExpandLevel は整数だけを受け付ける', () => {
         for (const level of [-1, 0, 3]) expect(checkFrontmatter({ markdag: { initialExpandLevel: level } })).toEqual([]);
         for (const wrong of ['2', 1.5, true, [2], null]) {
@@ -721,20 +721,20 @@ describe('最初に開いておく深さと、読まなくなった最上位の 
         ]);
     });
 
-    it('最上位に残った markmap は、ほかの知らないキーと同じに扱い、値は検べない', () => {
-        const source = '---\nmarkmap:\n    initialExpandLevel: 3\n    colorFreezeLevel: 2\nmarkdag:\n---\n\n# root\n';
+    it('最上位の markdag の書き間違いは、ほかの知らないキーと同じに扱い、下の値は検べない', () => {
+        const source = '---\nmakrdag:\n    initialExpandLevel: 3\n    colorFreezeLevel: 2\nmarkdag:\n---\n\n# root\n';
         const parsed = parseDocument(source);
-        expect(parsed.frontmatter.markmap).toEqual({ initialExpandLevel: 3, colorFreezeLevel: 2 });
+        expect(parsed.frontmatter.makrdag).toEqual({ initialExpandLevel: 3, colorFreezeLevel: 2 });
         expect(buildModel(parsed.nodes, parsed.frontmatter, source).diagnostics).toEqual([
             {
                 severity: 'warning',
                 code: 'option-unknown',
-                message: 'frontmatter のキー「markmap」は、markdag が読むキー (markdag, title) のどれでもありません',
+                message: 'frontmatter のキー「makrdag」は、markdag が読むキー (markdag, title) のどれでもありません',
                 at: { line: 2, column: 1, length: 7 },
                 hint: 'もしかして「markdag」',
             },
         ]);
-        expect(checkFrontmatter({ title: 'T', markmap: { colorFreezeLevel: 'abc', autoFit: 'no' } }).map((item) => item.code)).toEqual(['option-unknown']);
+        expect(checkFrontmatter({ title: 'T', makrdag: { colorFreezeLevel: 'abc', autoFit: 'no' } }).map((item) => item.code)).toEqual(['option-unknown']);
     });
 });
 

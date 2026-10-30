@@ -58,14 +58,6 @@ The examples are written in Japanese. `docs/writing-guide.md` has an English one
 
 The core is the Rust crate `crates/markdag-core` (parsing, the model and diagnostics, the layout, the standalone page), compiled to WebAssembly by `crates/markdag-wasm`, to the `markdag` command by `crates/markdag-cli`, and to the MCP server by `crates/markdag-mcp`. Building needs a Rust toolchain with the `wasm32-unknown-unknown` target. The TypeScript under `src/` wraps it: `parse/`, `model/` and `layout/` call the WebAssembly module, `wasm/` loads it, `view/` does the rendering and interaction, plus `style.css`, `index.ts` (the public entry) and `core.ts` (the entry that loads nothing from a CDN). The frontmatter JSON Schema is `src/model/frontmatter.schema.json`.
 
-## Relation to markmap
-
-This is not a fork.
-
-The DAG construction, layout, rendering, and frontmatter validation are our own implementation. The Markdown-to-tree rules follow markmap (markmap-lib and markmap-html-parser) and are ported to Rust; markmap is not a dependency.
-
-What was copied, and the list of dependencies, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
 ## License
 
 MIT. See [LICENSE](LICENSE).

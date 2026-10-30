@@ -1,0 +1,12 @@
+kind: 誤り
+checks: >-
+    markdag のキーを書き間違えた文書 (makrdag) を render で描くと、図の診断は書き間違いの warning (option-unknown) のあとに info の not-extracted
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、diagram.diagnostics を読む
+    theme: light
+steps: []
+expect:
+    diagnostics:
+        - { severity: warning, code: option-unknown, message: "frontmatter のキー「makrdag」は、markdag が読むキー (markdag, title) のどれでもありません" }
+        - { severity: info, code: not-extracted, message: frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません }

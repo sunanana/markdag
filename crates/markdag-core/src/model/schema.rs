@@ -1081,8 +1081,8 @@ mod tests {
                 &["option-misplaced"],
             ),
             (
-                "markdag のキーを markmap の下に置いた (最上位の markmap は知らないキー)",
-                r#"{"markmap":{"markdag":{"details":{"display":"always"}}}}"#,
+                "markdag のキーを makrdag の下に置いた (書き間違えた最上位のキーは知らないキー)",
+                r#"{"makrdag":{"markdag":{"details":{"display":"always"}}}}"#,
                 &["option-unknown"],
             ),
             (
@@ -1101,8 +1101,8 @@ mod tests {
                 &["option-invalid"],
             ),
             (
-                "markmap の下のキーは値によらず検べない (最上位の markmap は知らないキー)",
-                r#"{"markmap":{"colorFreeze":2}}"#,
+                "makrdag の下のキーは値によらず検べない (書き間違えた最上位のキーは知らないキー)",
+                r#"{"makrdag":{"colorFreeze":2}}"#,
                 &["option-unknown"],
             ),
             (
@@ -1111,8 +1111,8 @@ mod tests {
                 &[],
             ),
             (
-                "markmap.htmlParser も読まない",
-                r#"{"markmap":{"htmlParser":{"selector":"h1,h2"}}}"#,
+                "makrdag.htmlParser も読まない",
+                r#"{"makrdag":{"htmlParser":{"selector":"h1,h2"}}}"#,
                 &["option-unknown"],
             ),
             (
@@ -1139,7 +1139,7 @@ mod tests {
         for (label, json, expected) in cases {
             assert_eq!(codes(json), expected.to_vec(), "{label}");
         }
-        // JS から渡された undefined の値は JSON で書けないので組み立てる。markmap の下は値によらず読まない
+        // JS から渡された undefined の値は JSON で書けないので組み立てる。最上位の知らないキー (makrdag) の下は値によらず読まない
         let undefined_in = |parent: &str, key: &str| {
             JsValue::Object(IndexMap::from([(
                 parent.to_string(),
@@ -1149,8 +1149,8 @@ mod tests {
         for (parent, key, expected) in [
             ("markdag", "initialExpandLevel", "option-invalid"),
             ("markdag", "branches", "option-invalid"),
-            ("markmap", "initialExpandLevel", "option-unknown"),
-            ("markmap", "color", "option-unknown"),
+            ("makrdag", "initialExpandLevel", "option-unknown"),
+            ("makrdag", "color", "option-unknown"),
         ] {
             let got: Vec<String> = check_frontmatter(&undefined_in(parent, key), None)
                 .into_iter()
@@ -1303,12 +1303,12 @@ mod tests {
             r###"[{"severity":"warning","code":"option-unknown","message":"markdag のキー「zzzzzzzz」は使えません (relations, groups, types, tags, rules, hooks ほか)","at":null,"hint":"markdag: の下に relations, groups, tags, rules, hooks, tasks, details, legend, branches, edgeHighlight, groupHighlight, initialExpandLevel, editor を字下げして書きます"}]"###,
         ),
         (
-            "leftover_markmap_is_unknown",
-            r###"{"markmap":{"initialExpandLevel":2,"colorFreezeLevel":2,"color":"red"},"markdag":null}"###,
+            "misspelled_markdag_is_unknown",
+            r###"{"makrdag":{"initialExpandLevel":2,"colorFreezeLevel":2,"color":"red"},"markdag":null}"###,
             Some(
-                "---\nmarkmap:\n    initialExpandLevel: 2\n    colorFreezeLevel: 2\n    color: red\nmarkdag:\n---\n\n# root",
+                "---\nmakrdag:\n    initialExpandLevel: 2\n    colorFreezeLevel: 2\n    color: red\nmarkdag:\n---\n\n# root",
             ),
-            r###"[{"severity":"warning","code":"option-unknown","message":"frontmatter のキー「markmap」は、markdag が読むキー (markdag, title) のどれでもありません","at":{"line":2,"column":1,"length":7},"hint":"もしかして「markdag」"}]"###,
+            r###"[{"severity":"warning","code":"option-unknown","message":"frontmatter のキー「makrdag」は、markdag が読むキー (markdag, title) のどれでもありません","at":{"line":2,"column":1,"length":7},"hint":"もしかして「markdag」"}]"###,
         ),
         (
             "unknown_root_near",

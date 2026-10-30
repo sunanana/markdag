@@ -1,8 +1,9 @@
-// 公開の入口の呼び出しの形 (省略できる引数) が Rust 化の前と同じであることを見る。
+// 公開の入口の呼び出しの形 (省略できる引数) が Rust 化の前と同じであること、指定を取らない関数に余分な引数を渡せないことを見る。
 // 単体テストは DOM のない node の環境で回すので、render は描画の手前 (スタイルシートを差し込む所) まで進むことを確かめる
 import { afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import * as core from '../src/core';
-import { render } from '../src/index';
+import type { StandaloneData } from '../src/core';
+import { mountStandalone, parseDocument, render } from '../src/index';
 import type { LayoutInput } from '../src/layout/input-types';
 import { project } from '../src/layout/project';
 import { initFromFile } from '../src/wasm/node';
@@ -35,6 +36,27 @@ describe('既定の入口の render', () => {
             },
         });
         expect(() => render({} as HTMLElement, '# a\n\n- b\n')).toThrow(ReachedDom);
+    });
+});
+
+describe('指定を取らない入口', () => {
+    it('parseDocument は原文だけを取り、2 つ目の引数は型の誤り', () => {
+        expectTypeOf(parseDocument).parameters.toEqualTypeOf<[string]>();
+        expectTypeOf(core.parseDocument).parameters.toEqualTypeOf<[string]>();
+        // @ts-expect-error 2 つ目の引数は取らない
+        expectTypeOf(core.parseDocument).toBeCallableWith('# a', {});
+    });
+
+    it('mountStandalone は要素と素材だけを取り、3 つ目の引数は型の誤り', () => {
+        expectTypeOf(mountStandalone).parameters.toEqualTypeOf<[HTMLElement, StandaloneData]>();
+        expectTypeOf(core.mountStandalone).parameters.toEqualTypeOf<[HTMLElement, StandaloneData]>();
+        // @ts-expect-error 3 つ目の引数は取らない
+        expectTypeOf(core.mountStandalone).toBeCallableWith({} as HTMLElement, { source: '# a' }, {});
+    });
+
+    it('引数の数は parseDocument が 1 つ、mountStandalone が 2 つ', () => {
+        expect(parseDocument.length).toBe(1);
+        expect(mountStandalone.length).toBe(2);
     });
 });
 

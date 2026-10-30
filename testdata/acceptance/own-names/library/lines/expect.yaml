@@ -1,0 +1,17 @@
+kind: 境界
+checks: >-
+    ノードの行の範囲 (0 始まり、終わりの行を含まない)。frontmatter の行の数を足す。下線の見出しは下線の行まで。項目の終わりは次の項目の
+    始まりで、最後の項目は後ろの空行を含む。字下げのコードは後ろの空行を含まない
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む。lines は「開始,終了」
+    fields: [name, lines]
+expect:
+    nodes:
+        - { name: 行の範囲, lines: "7,8" }
+        - { name: 下線の見出し, lines: "9,11" }
+        - { name: a, lines: "11,12" }
+        - { name: b, lines: "12,16" }
+        - { name: c, lines: "13,16" }
+        - { name: 字下げのコード, lines: "16,17" }
+        - { name: "", lines: "18,19" }
+        - { name: 最後, lines: "22,23" }

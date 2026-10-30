@@ -23,7 +23,7 @@ markdag:
 - API
   > 認証つき
 
-## 実装 <!-- markmap: fold -->
+## 実装 <!-- markdag: fold -->
 - フロント
 - バック
 

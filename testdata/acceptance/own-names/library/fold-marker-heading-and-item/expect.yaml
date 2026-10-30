@@ -1,0 +1,17 @@
+kind: 正常
+checks: >-
+    見出しの行の終わりの <!-- markdag: fold --> はそのノードの foldHint 1、詰まったリストの項目の行の終わりの <!-- markdag: foldAll --> は 2、
+    項目の直下に印だけの行 (HTML のブロック) を置いても 1。印は名前 (refText) に入らない。印のないノードは 0
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む。parent は親のノードの名前
+    fields: [name, parent, foldHint]
+expect:
+    nodes:
+        - { name: 本文の折りたたみの印, parent: null, foldHint: 0 }
+        - { name: 設計, parent: 本文の折りたたみの印, foldHint: 1 }
+        - { name: 画面, parent: 設計, foldHint: 2 }
+        - { name: 一覧, parent: 画面, foldHint: 0 }
+        - { name: API, parent: 設計, foldHint: 1 }
+        - { name: 認証, parent: API, foldHint: 0 }
+        - { name: 実装, parent: 本文の折りたたみの印, foldHint: 0 }
+        - { name: 画面の実装, parent: 実装, foldHint: 0 }

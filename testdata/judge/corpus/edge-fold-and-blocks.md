@@ -4,7 +4,7 @@ markdag:
 
 # ブロック
 
-## 表 <!-- markmap: fold -->
+## 表 <!-- markdag: fold -->
 
 | 列 1 | 列 2 |
 |---|---|

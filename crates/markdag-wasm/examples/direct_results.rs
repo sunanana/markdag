@@ -11,7 +11,7 @@ use std::path::Path;
 use indexmap::IndexMap;
 use markdag_core::edit::{edit_source, inspect_node};
 use markdag_core::layout::frames::compute_frames;
-use markdag_core::layout::layout::{MARKMAP_DEFAULTS, layout_children_of};
+use markdag_core::layout::layout::{LAYOUT_DEFAULTS, layout_children_of};
 use markdag_core::layout::pipeline::layout_document;
 use markdag_core::layout::project::project;
 use markdag_core::model::model::{ModelOptions, build_model};
@@ -289,7 +289,7 @@ fn main() {
             expected,
         ));
     }
-    let options = MARKMAP_DEFAULTS;
+    let options = LAYOUT_DEFAULTS;
     let with_options = layout_document(
         &open_input,
         &model.groups,

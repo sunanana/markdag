@@ -1,0 +1,25 @@
+kind: 境界
+checks: >-
+    使う側のリセットの CSS (要素名だけの規則。em、strong、del、p) を、図を描いたあとの頁に足しても、ノードの中の em は斜体、
+    strong は 700、del は打ち消し線、段落の余白は 4 辺とも 0 のまま (図の規則が要素名だけの規則に勝つ。ブラウザの既定と同じ値でも規則を書く理由)
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、
+        ノードの中の要素の getComputedStyle を読む。リセットの CSS は、render が自分のスタイルシートを頁に足したあとに head の末尾に足す
+    theme: light
+steps:
+    - measure: 初め
+    - css: "em { font-style: normal } strong { font-weight: normal } del { text-decoration: none } p { margin: 1em }"
+    - measure: リセットのあと
+expect:
+    diagnostics: []
+    初め:
+        em: { font-style: italic }
+        strong: { font-weight: "700" }
+        del: { text-decoration-line: line-through }
+        段落: { margin-top: 0px, margin-right: 0px, margin-bottom: 0px, margin-left: 0px }
+    リセットのあと:
+        em: { font-style: italic }
+        strong: { font-weight: "700" }
+        del: { text-decoration-line: line-through }
+        段落: { margin-top: 0px, margin-right: 0px, margin-bottom: 0px, margin-left: 0px }

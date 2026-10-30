@@ -1,0 +1,11 @@
+kind: 境界
+checks: >-
+    markdag のキーがあれば、値が空 (null) でも抽出を行う文書なので、文書を検査するスクリプト (npm run check) は not-extracted を出さない
+command: >-
+    npm run --silent check -- testdata/acceptance/own-names/script/not-extracted-markdag-key-without-value/input.md
+how: >-
+    リポジトリの根で打つ。先に npm run build (scripts/check.ts は dist の配布物を読む)
+expect:
+    exit: 0
+    stdout: |
+        no diagnostics

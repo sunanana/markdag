@@ -14,7 +14,7 @@ markdag:
 
 ## 開発 %dev
 ### 画面 %fe
-- 一覧 <!-- markmap: fold -->
+- 一覧 <!-- markdag: fold -->
     - 表
     - 絞り込み
 - 詳細

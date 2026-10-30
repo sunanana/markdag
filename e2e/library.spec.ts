@@ -79,22 +79,22 @@ test.describe('解析', () => {
         expect(crlf).toEqual(lf);
     });
 
-    test('変換器を渡す入口は、渡された変換器で既定の入口と同じ結果を返す', async ({ page }) => {
+    test('core の入口は、既定の入口と同じ解析の結果を返す', async ({ page }) => {
         await open(page);
         const [viaDefault, viaCore] = await page.evaluate((markdown) => {
-            const { markdag, core, createTransformer } = (window as unknown as TestWindow).harness;
-            return [markdag.parseDocument(markdown), core.parseDocument(markdown, { transformer: createTransformer() })];
+            const { markdag, core } = (window as unknown as TestWindow).harness;
+            return [markdag.parseDocument(markdown), core.parseDocument(markdown)];
         }, DOC);
         expect(viaCore).toEqual(viaDefault);
     });
 
-    test('変換器を渡す入口で、プラグインを必要なものだけにした変換器を使って図を描ける', async ({ page }) => {
+    test('core の入口の render で図を描ける', async ({ page }) => {
         await open(page);
         const diagnostics = await page.evaluate((markdown) => {
-            const { core, createTransformer } = (window as unknown as TestWindow).harness;
+            const { core } = (window as unknown as TestWindow).harness;
             const container = document.getElementById('a');
             if (!container) throw new Error('container is missing');
-            return core.render(container, markdown, { transformer: createTransformer(), animate: false }).diagnostics;
+            return core.render(container, markdown, { animate: false }).diagnostics;
         }, DOC);
         expect(diagnostics).toEqual([]);
         await expect(page.locator('#a .mdag-node')).toHaveCount(7);
@@ -479,7 +479,7 @@ test.describe('図の操作', () => {
         expect(result.callsAfterSame).toBe(result.calls);
     });
 
-    test('最初に閉じる深さは markdag.initialExpandLevel が決め、最上位の markmap は知らないキーとして読まない', async ({ page }) => {
+    test('最初に閉じる深さは markdag.initialExpandLevel が決め、最上位の markdag の書き間違いの下の深さは知らないキーとして読まない', async ({ page }) => {
         await open(page);
         const result = await page.evaluate((markdown) => {
             const target = window as unknown as TestWindow;
@@ -491,7 +491,7 @@ test.describe('図の操作', () => {
             const underMarkdag = { folded: diagram.view.getFolded(), codes: diagram.diagnostics.map((item) => item.code) };
             diagram.update(markdown);
             const plain = strokes();
-            const leftoverDiagnostics = diagram.update(markdown.replace('---\nmarkdag:\n', '---\nmarkmap:\n    initialExpandLevel: 2\n    colorFreezeLevel: 2\nmarkdag:\n'));
+            const leftoverDiagnostics = diagram.update(markdown.replace('---\nmarkdag:\n', '---\nmakrdag:\n    initialExpandLevel: 2\n    colorFreezeLevel: 2\nmarkdag:\n'));
             const leftover = { folded: diagram.view.getFolded(), codes: leftoverDiagnostics.map((item) => item.code), strokes: strokes() };
             diagram.destroy();
             return { underMarkdag, plain, leftover };
@@ -499,7 +499,7 @@ test.describe('図の操作', () => {
         expect(result.underMarkdag).toEqual({ folded: [2, 5, 6], codes: [] });
         expect(result.leftover.folded).toEqual([]);
         expect(result.leftover.codes).toEqual(['option-unknown']);
-        // 枝の起点がない文書は、ノードごとに色が分かれる (colorFreezeLevel で祖先の色にそろえない)
+        // 枝の起点 (markdag.branches) のない文書は、文書順にノードごとの色になる。書き間違いのキーの下の設定は色に効かない
         expect(result.leftover.strokes).toEqual(result.plain);
         expect(new Set(['2', '3', '4'].map((id) => result.plain[id])).size).toBe(3);
     });
@@ -889,11 +889,10 @@ test.describe('フック', () => {
             target.changes = [];
             target.notes = [];
             const { core } = target.harness;
-            const transformer = target.harness.createTransformer();
             // 本文はアプリ (このテスト) が持つ
             let text = source;
             const draw = (fit: boolean): void => {
-                const parsed = core.parseDocument(text, { transformer });
+                const parsed = core.parseDocument(text);
                 const model = core.buildModel(parsed.nodes, parsed.frontmatter, text);
                 bridge.setDocument(parsed, model, fit);
             };

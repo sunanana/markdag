@@ -9,7 +9,7 @@ export interface VisibleNode {
     width: number;
     height: number;
     groups: string[];
-    // Markdown のツリーでの深さ。ルートが 1 (markmap の数え方に合わせる)
+    // Markdown のツリーでの深さ。ルートが 1
     depth: number;
     treeParent: number | null;
     // 閉じていて、隠れた配下を持つ

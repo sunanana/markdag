@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>own-names の受け入れの例</title>
+<style>
+    html, body { margin: 0; height: 100%; font: 13px/1.5 system-ui, sans-serif; color: #1f2933; background: #f4f5f7; }
+    body { display: grid; grid-template-columns: 520px 1fr; }
+    #panel { overflow: auto; padding: 12px 16px; border-right: 1px solid #d5dbe3; background: #ffffff; }
+    #panel h1 { font-size: 15px; margin: 0 0 6px; }
+    #panel h2 { font-size: 13px; margin: 14px 0 4px; }
+    #panel pre { margin: 0; padding: 6px 8px; background: #f4f5f7; border: 1px solid #e1e4e8; white-space: pre-wrap; word-break: break-all; font-size: 12px; }
+    #panel .ok { color: #2f7d32; font-weight: 600; }
+    #panel .ng { color: #c62828; font-weight: 600; }
+    #panel .wait { padding: 6px 8px; background: #fff4ce; border: 1px solid #e0c060; }
+    #panel button { margin: 2px 4px 2px 0; }
+    #panel ul { margin: 4px 0; padding-left: 18px; }
+    #stage { position: relative; overflow: hidden; }
+    #stage.dark { background: #27272a; }
+    .app { position: absolute; left: 16px; top: 16px; width: 1000px; height: 700px; }
+    #diagram { width: 100%; height: 100%; }
+    .wait-target { outline: 2px dashed #e0a000; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div id="panel"></div>
+<div id="stage"><div class="app"><div id="diagram"></div></div></div>
+<script type="module" src="./probe.ts"></script>
+</body>
+</html>

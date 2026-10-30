@@ -15,14 +15,14 @@ export type { Diagnostic, DimDisplayMode, DisplayMode, EditorModeSetting, Editor
 export { formatTag, PRIMITIVES, suggestTagKeys, suggestTagValues } from './model/tags';
 export type { Primitive, TagKeyDef, TagValueType } from './model/tags';
 export { DEFAULT_TASK_CYCLE, isTaskMark, nextTaskMark, parseDocument, replaceLeadingMark, TASK_MARKS, TASK_STATES, taskMarkOf, taskStateOf, toggleTask } from './parse/document';
-export type { NodeTag, OutlineNode, ParsedDocument, ParseOptions, TaskIcons, TaskMark, TaskState, TransformerLike } from './parse/document';
+export type { NodeTag, OutlineNode, ParsedDocument, TaskIcons, TaskMark, TaskState } from './parse/document';
 export { formatDiagnostics } from './render';
 export type { MarkdagDiagram, RenderOptions } from './render';
 export type { RelationKind } from './layout/input-types';
 export type { PlacedEdge, Rect } from './layout/layout';
 export type { VisibleEdge } from './layout/project';
 export { mountStandalone } from './standalone/mount';
-export type { MountOptions, StandaloneData, StandaloneDiagram, StandaloneState, StandaloneTasks, StandaloneViewOptions } from './standalone/mount';
+export type { StandaloneData, StandaloneDiagram, StandaloneState, StandaloneTasks, StandaloneViewOptions } from './standalone/mount';
 export type { IconResolver } from './view/icon-resolver';
 export { MarkdagView } from './view/view';
 export type { BranchColor, CanvasTarget, DragToPan, FitInset, LayoutOverride, LayoutSnapshot, NodeRectsOptions, OverlayAnchor, OverlayPlacement, OverlaySpan, OverlayTarget, ViewDocument, ViewHooks, ViewInteraction, ViewListeners, ViewOptions, ViewTransform } from './view/view';

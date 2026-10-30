@@ -1,0 +1,19 @@
+kind: 境界
+checks: >-
+    入れ子の中の要素の計算した値。ノードの中に開いた詳細 (13px) の段落の余白は 0 (詳細の段落の規則より、段落の余白を 0 にする規則が勝つ)、
+    詳細の中のインラインコードの字は 11px、余白は 2.75px。項目の中の見出し (h1) はブラウザの既定の大きさと余白のままで、その中のコードの字は
+    32px − 2px。pre の直下でない code (孫) は block にならない
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描く
+    theme: light
+steps:
+    - measure: 初め
+expect:
+    diagnostics: []
+    初め:
+        詳細の段落: { font-size: 13px, margin-top: 0px, margin-bottom: 0px }
+        詳細の code: { font-size: 11px, padding-top: 2.75px }
+        h1: { font-size: 32px, margin-top: 21.44px }
+        見出しの code: { font-size: 30px }
+        pre の孫の code: { display: inline }

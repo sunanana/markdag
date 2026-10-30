@@ -1,6 +1,6 @@
 # Writing a markdag document
 
-A markdag document is a [markmap](https://markmap.js.org/)-style Markdown outline plus a YAML frontmatter. The outline is the tree. The frontmatter has one key, `markdag`, that holds lines between nodes (`relations`), groups of nodes (`groups`), tag keys (`tags`), and display options.
+A markdag document is a Markdown outline of headings and list items plus a YAML frontmatter. The outline is the tree. The frontmatter has one key, `markdag`, that holds lines between nodes (`relations`), groups of nodes (`groups`), tag keys (`tags`), and display options.
 
 markdag is a prototype (0.x). The notation may change until v1. Everything on this page was checked against the current implementation.
 
@@ -73,7 +73,7 @@ markdag:
 
 ## 2. The frontmatter turns the notation on
 
-Groups, tags, `$id`, details and milestones are extracted only when the frontmatter has the key `markdag`. A document whose frontmatter has only `title` (or no frontmatter) is shown exactly as markmap shows it, and `%group`, `#tag` and `$id` stay in the node as plain text. A `markdag:` key with no value is enough to turn extraction on, and it is not reported as a wrong type. The first-line rule of section 3 (only text and inline Markdown on the first line) also applies only then: without the key, the first line is read as markmap reads it.
+Groups, tags, `$id`, details and milestones are extracted only when the frontmatter has the key `markdag`. A document whose frontmatter has only `title` (or no frontmatter) is drawn as a plain tree of its headings and list items, and `%group`, `#tag` and `$id` stay in the node as plain text. A `markdag:` key with no value is enough to turn extraction on, and it is not reported as a wrong type. The first-line rule of section 3 (only text and inline Markdown on the first line) also applies only then: without the key, the first line is read as ordinary Markdown, so raw HTML on it is interpreted and a block that starts on it (a heading, a blockquote) is read as a block.
 
 The frontmatter must start on the first line of the file with `---` and end with a line that is only `---`. Save the file without a byte order mark (U+FEFF): after one, the frontmatter is not recognized. In a document without frontmatter, a byte order mark is skipped and the first line is read as usual.
 
@@ -424,6 +424,23 @@ The other keys under `markdag`:
 - When `branches` is present, a node under no branch start is drawn in gray, and so are the lines that start from it.
 - Without `branches`, each node takes the next color of the palette in document order. A tree line takes the color of its child node, a relation line the color of its source node.
 - `initialExpandLevel` sets only the first view: a reader can still open and close branches. Like every option, it works only in a document that has the `markdag` key.
+- A comment in the body can also close a node in the first view. `<!-- markdag: fold -->` closes the node it is written on, and `<!-- markdag: foldAll -->` closes it and every node with children under it. A node without children is not closed. A node starts closed when either `initialExpandLevel` or a comment closes it.
+
+    ```markdown
+    ## Design <!-- markdag: fold -->
+    - Screens
+        - List
+    - API
+
+    ## Build <!-- markdag: foldAll -->
+    - Frontend
+        - List screen
+    - Backend
+    ```
+
+    `Design`, `Build` and `Frontend` start closed. Opening `Design` shows `Screens` open.
+- Write the comment at the end of the node's first line, after the text and before the marks (`## Build <!-- markdag: foldAll --> %backend $build`): marks written before it stay in the name as text. The comment is not shown and is not part of the name (`## Design <!-- markdag: fold -->` is named `Design`). In a list with blank lines between its items, a comment at the end of an item's first line is not read; write it on its own line under the first line instead.
+- Like `initialExpandLevel`, the comments set only the first view. Unlike it, they are read in a document without the `markdag` key too.
 
 ## 5. YAML pitfalls
 
@@ -439,7 +456,7 @@ The other keys under `markdag`:
 | `members: [API, Spec/*]` with names containing `,` `[` `]` `{` `}` | Flow syntax splits on these characters | Use the block form, one `- item` per line |
 | `- "A --> B" --> C` | YAML reads `"A --> B"` as a quoted string and fails on the text after it | Wrap the whole line in single quotes: `- '"A --> B" --> C'` |
 
-When the frontmatter fails to parse as YAML, all of it is ignored, including everything under `markdag`, and the document is shown as a plain markmap.
+When the frontmatter fails to parse as YAML, all of it is ignored, including everything under `markdag`. The document is read as if it had no frontmatter (the `---` lines and the YAML are read as part of the body) and drawn as a plain tree of its headings and list items, without extracting groups, tags or `$id` (see section 2).
 
 ## 6. Graph pitfalls
 
@@ -460,7 +477,7 @@ When the frontmatter fails to parse as YAML, all of it is ignored, including eve
 ```
 
   `Summary table` (or `$sum`) references the first node, `$note` the second (its first line is empty), and `"<b>Important</b> task"` (quoted because of the `/`) or `$important` the third, which shows `<b>Important</b> task` as text. `Item` and `Read this first` do not reference anything.
-- Under one heading, do not mix list items with deeper headings. When a heading has list items and is then followed by a deeper heading, the parser (which follows markmap here) drops those list items without a diagnostic. Give the list its own subheading.
+- Under one heading, do not mix list items with deeper headings. When a heading has list items and is then followed by a deeper heading, the parser drops those list items without a diagnostic. Give the list its own subheading.
 
 ## 7. Not supported yet
 

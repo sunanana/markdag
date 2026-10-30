@@ -1,0 +1,11 @@
+kind: 正常
+checks: >-
+    frontmatter がない文書では、markdag check (Rust の CLI) が info の not-extracted を出す
+command: >-
+    markdag check input.md
+how: >-
+    リポジトリの根から打つときは target/debug/markdag check testdata/acceptance/own-names/cli/not-extracted-no-frontmatter/input.md
+expect:
+    exit: 0
+    stdout: |
+        info not-extracted frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません

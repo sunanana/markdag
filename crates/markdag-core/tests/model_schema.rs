@@ -410,8 +410,8 @@ fn silent_cases() -> Vec<(&'static str, JsValue, Vec<&'static str>)> {
             vec!["option-misplaced"],
         ),
         (
-            "markdag のキーを markmap の下に置いた (最上位の markmap は知らないキー)",
-            js(json!({ "markmap": { "markdag": { "details": { "display": "always" } } } })),
+            "markdag のキーを makrdag の下に置いた (書き間違えた最上位のキーは知らないキー)",
+            js(json!({ "makrdag": { "markdag": { "details": { "display": "always" } } } })),
             vec!["option-unknown"],
         ),
         (
@@ -430,8 +430,8 @@ fn silent_cases() -> Vec<(&'static str, JsValue, Vec<&'static str>)> {
             vec!["option-invalid"],
         ),
         (
-            "markmap の下のキーは値によらず検べない (最上位の markmap は知らないキー)",
-            js(json!({ "markmap": { "colorFreeze": 2 } })),
+            "makrdag の下のキーは値によらず検べない (書き間違えた最上位のキーは知らないキー)",
+            js(json!({ "makrdag": { "colorFreeze": 2 } })),
             vec!["option-unknown"],
         ),
         // JS から渡された undefined の値は、原文の値を診断に書き添えられない
@@ -441,8 +441,8 @@ fn silent_cases() -> Vec<(&'static str, JsValue, Vec<&'static str>)> {
             vec!["option-invalid"],
         ),
         (
-            "markmap の下の undefined も読まない",
-            undefined_in("markmap", "color"),
+            "makrdag の下の undefined も読まない",
+            undefined_in("makrdag", "color"),
             vec!["option-unknown"],
         ),
         (
@@ -451,8 +451,8 @@ fn silent_cases() -> Vec<(&'static str, JsValue, Vec<&'static str>)> {
             vec![],
         ),
         (
-            "markmap.htmlParser も読まない",
-            js(json!({ "markmap": { "htmlParser": { "selector": "h1,h2" } } })),
+            "makrdag.htmlParser も読まない",
+            js(json!({ "makrdag": { "htmlParser": { "selector": "h1,h2" } } })),
             vec!["option-unknown"],
         ),
         (
@@ -638,7 +638,7 @@ fn code_messages(diagnostics: &[Diagnostic]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-// ---- 最初に開いておく深さ (markdag.initialExpandLevel) と、読まなくなった最上位の markmap (A-221) ----
+// ---- 最初に開いておく深さ (markdag.initialExpandLevel だけを読む。A-221) ----
 
 fn diagnose(markdown: &str) -> Vec<Diagnostic> {
     markdag_core::native::diagnose(markdown, Default::default())
@@ -678,23 +678,23 @@ fn model_initial_expand_level_is_read_under_markdag() {
 }
 
 #[test]
-fn model_leftover_markmap_is_an_unknown_key() {
+fn model_misspelled_markdag_is_an_unknown_key() {
     let with_level = diagnose(
-        "---\nmarkmap:\n    initialExpandLevel: 3\nmarkdag:\n    branches: [a]\n---\n\n# root\n\n## a\n",
+        "---\nmakrdag:\n    initialExpandLevel: 3\nmarkdag:\n    branches: [a]\n---\n\n# root\n\n## a\n",
     );
     assert_eq!(
         with_level,
         [Diagnostic {
             severity: Severity::Warning,
             code: "option-unknown".to_string(),
-            message: "frontmatter のキー「markmap」は、markdag が読むキー (markdag, title) のどれでもありません".to_string(),
+            message: "frontmatter のキー「makrdag」は、markdag が読むキー (markdag, title) のどれでもありません".to_string(),
             at: Some(position(2, 1, 7)),
             hint: some("もしかして「markdag」"),
         }]
     );
-    // 値は読まないので、markmap の下の書き損じは型の診断にならない
+    // 値は読まないので、makrdag の下の書き損じは型の診断にならない
     assert_eq!(
-        check_codes(json!({ "markmap": { "initialExpandLevel": "abc", "autoFit": "no" } })),
+        check_codes(json!({ "makrdag": { "initialExpandLevel": "abc", "autoFit": "no" } })),
         ["option-unknown"]
     );
 }

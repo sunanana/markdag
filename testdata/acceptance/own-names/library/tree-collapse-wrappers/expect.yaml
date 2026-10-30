@@ -1,0 +1,25 @@
+kind: 境界
+checks: >-
+    中身のない包みを畳む。空の見出しとその下のリストの包みは外れて、項目が上の見出しの子になる。項目が 1 つのリストも、項目が上の見出しの子。
+    空の項目は兄弟があれば残り (名前は空)、1 つだけなら外れて消える。入れ子のリストの包みも外れ、項目が親の項目の子になる
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, parent, depth, lines]
+expect:
+    nodes:
+        - { name: 中身のない包みを畳む, parent: null, depth: 1, lines: "7,8" }
+        - { name: 空の見出しの下, parent: 中身のない包みを畳む, depth: 2, lines: "9,10" }
+        - { name: x, parent: 空の見出しの下, depth: 3, lines: "11,12" }
+        - { name: y, parent: 空の見出しの下, depth: 3, lines: "12,14" }
+        - { name: 項目が一つのリスト, parent: 中身のない包みを畳む, depth: 2, lines: "14,15" }
+        - { name: ひとつ, parent: 項目が一つのリスト, depth: 3, lines: "15,17" }
+        - { name: 空の項目, parent: 中身のない包みを畳む, depth: 2, lines: "17,18" }
+        - { name: "", parent: 空の項目, depth: 3, lines: "18,19" }
+        - { name: b, parent: 空の項目, depth: 3, lines: "19,21" }
+        - { name: 空の項目だけ, parent: 中身のない包みを畳む, depth: 2, lines: "21,22" }
+        - { name: 入れ子のリスト, parent: 中身のない包みを畳む, depth: 2, lines: "24,25" }
+        - { name: 親, parent: 入れ子のリスト, depth: 3, lines: "25,28" }
+        - { name: 子 1, parent: 親, depth: 4, lines: "26,27" }
+        - { name: 子 2, parent: 親, depth: 4, lines: "27,28" }
+        - { name: 親 2, parent: 入れ子のリスト, depth: 3, lines: "28,30" }
+        - { name: 子だけ, parent: 親 2, depth: 4, lines: "29,30" }

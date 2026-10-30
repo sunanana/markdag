@@ -4,36 +4,6 @@ markdag uses the software listed below. Both the parts that were copied and modi
 
 ## Copied and modified
 
-### markmap (markmap-view, markmap-lib, markmap-html-parser)
-
-- The CSS and CSS custom properties for the HTML inside a node, in `src/style.css`, were copied from markmap-view's `src/style.css` with the selectors changed to `.mdag-content` and friends.
-- Several rules also follow markmap's implementation: how branch colors are assigned, the initial expand level, and the fit-to-view calculation.
-- The Rust parse layer (`crates/markdag-core`) contains hand ports of rules from markmap-lib 0.18.12 (the markdown-it setup, the frontmatter plugin and its option normalization, `cleanNode`, and the source-lines and checkbox plugins) and markmap-html-parser 0.18.11 (`parseHtml`, `convertNode`, `buildTree`, and the magic comments), used to build the outline tree the same way. The task state icons are drawn separately and are not copied from markmap.
-
-```
-MIT License
-
-Copyright (c) 2020 Gerald
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ### markdown-it
 
 - The Rust parse layer (`crates/markdag-core`) contains a hand port of markdown-it 14.3.2's renderer (`lib/renderer.mjs`) and `normalizeLink` / `validateLink` (`lib/index.mjs`), used to write the HTML of each node the same way.

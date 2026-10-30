@@ -7,7 +7,7 @@ import { createHookBridge } from '../bridge';
 import type { HookModule } from '../model/hooks';
 import type { IconResolver } from '../view/icon-resolver';
 import { buildModel, renderDocument, type Diagnostic, type GraphModel } from '../model/model';
-import { replaceLeadingMark, toggleTask, type OutlineNode, type ParsedDocument, type TaskMark, type TransformerLike } from '../parse/document';
+import { replaceLeadingMark, toggleTask, type OutlineNode, type ParsedDocument, type TaskMark } from '../parse/document';
 import { nextTaskMark, taskMarkOf, taskStateOf } from '../parse/task';
 import { MarkdagView, type ViewHooks, type ViewOptions, type ViewTransform } from '../view/view';
 
@@ -51,11 +51,6 @@ export interface StandaloneDiagram {
     // 描いた文書の診断。フックのソースを読み込めなかったときの診断と、焼き込んだ表で引けなかったロゴの診断も含む
     readonly diagnostics: Diagnostic[];
     destroy(): void;
-}
-
-export interface MountOptions {
-    /** @deprecated 解析は Rust で行うので、渡しても使いません */
-    transformer?: TransformerLike;
 }
 
 // 高さのない要素に描くと何も見えないので、そのときに与える高さ
@@ -110,7 +105,7 @@ export function bakedIconResolver(icons: Record<string, string> | undefined): Ic
     return (ref) => (Object.hasOwn(icons, ref) && typeof icons[ref] === 'string' ? icons[ref] : null);
 }
 
-export async function mountStandalone(container: HTMLElement, data: StandaloneData, options: MountOptions = {}): Promise<StandaloneDiagram> {
+export async function mountStandalone(container: HTMLElement, data: StandaloneData): Promise<StandaloneDiagram> {
     const fromSource = data.parsed === undefined;
     if (fromSource && data.source === undefined) throw new Error('parsed か source のどちらかが要ります');
     const tasks: StandaloneTasks = data.tasks ?? 'readonly';

@@ -13,7 +13,7 @@ markdag:
 # 入れ子、枠の根を閉じる
 
 ## 開発 %dev
-### 画面 <!-- markmap: fold --> %fe
+### 画面 <!-- markdag: fold --> %fe
 - 一覧
 - 詳細
 ### API

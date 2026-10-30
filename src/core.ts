@@ -1,5 +1,5 @@
-// 外部と通信しない入口。Rust 化の前は変換器 (markmap-lib) を利用者が渡す入口だった。今は解析を Rust で行うので既定の入口と同じものを公開し、
-// 違いは入口のファイルの場所 (init が既定で読む markdag.wasm の場所) だけ。数式とコードの飾りは、ページにある KaTeX と highlight.js だけを使う。
+// 外部と通信しない入口。既定の入口と同じものを公開する。違いは、render が飾りのライブラリを CDN から読まないこと
+// (数式とコードの飾りは、ページにある KaTeX と highlight.js だけを使う) と、init が既定で読む markdag.wasm の場所。
 import { initFromEntry, type WasmSource } from './wasm/boundary';
 
 export { createHookBridge } from './bridge';
@@ -13,14 +13,14 @@ export type { Diagnostic, DimDisplayMode, DisplayMode, EditorModeSetting, Editor
 export { formatTag, PRIMITIVES, suggestTagKeys, suggestTagValues } from './model/tags';
 export type { Primitive, TagKeyDef, TagValueType } from './model/tags';
 export { DEFAULT_TASK_CYCLE, isTaskMark, nextTaskMark, parseDocument, replaceLeadingMark, TASK_MARKS, TASK_STATES, taskMarkOf, taskStateOf, toggleTask } from './parse/document';
-export type { NodeTag, OutlineNode, ParsedDocument, ParseOptions, TaskIcons, TaskMark, TaskState, TransformerLike } from './parse/document';
+export type { NodeTag, OutlineNode, ParsedDocument, TaskIcons, TaskMark, TaskState } from './parse/document';
 export { formatDiagnostics, render } from './render';
 export type { MarkdagDiagram, RenderOptions } from './render';
 export type { RelationKind } from './layout/input-types';
 export type { PlacedEdge, Rect } from './layout/layout';
 export type { VisibleEdge } from './layout/project';
 export { mountStandalone } from './standalone/mount';
-export type { MountOptions, StandaloneData, StandaloneDiagram, StandaloneState, StandaloneTasks, StandaloneViewOptions } from './standalone/mount';
+export type { StandaloneData, StandaloneDiagram, StandaloneState, StandaloneTasks, StandaloneViewOptions } from './standalone/mount';
 export type { IconResolver } from './view/icon-resolver';
 export { MarkdagView } from './view/view';
 export type { BranchColor, CanvasTarget, DragToPan, FitInset, LayoutOverride, LayoutSnapshot, NodeRectsOptions, OverlayAnchor, OverlayPlacement, OverlaySpan, OverlayTarget, ViewDocument, ViewHooks, ViewInteraction, ViewListeners, ViewOptions, ViewTransform } from './view/view';

@@ -1,6 +1,6 @@
 // 単体 HTML のページの組み立ての場面の一覧。期待値 (旧実装の出力を写したファイル) を書き出す側と、Rust の写しと比べる試験の両方がこれを使う。
-// 場面ごとに、ページの指定 (options) と、既定のランタイム (runtime) を持つ。runtime が 'dist' のものは、旧実装の配布物のランタイム
-// (Rust 化の前に写した markdag.core.iife.js) とスタイルシートを既定にした場面 (旧実装の buildStandaloneHtml にあたる)
+// 場面ごとに、ページの指定 (options) と、既定のランタイム (runtime) を持つ。runtime が 'dist' のものは、配布物のランタイムと
+// スタイルシートの代わりの固定の文字列を既定にした場面 (buildStandaloneHtml にあたる)
 import type { StandaloneOptions, StandaloneRuntime } from '../../../src/standalone/page';
 
 export const FAKE_RUNTIME: StandaloneRuntime = { script: 'var markdag = { mountStandalone() {} };', style: '.markdag { color: red; }' };

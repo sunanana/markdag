@@ -22,7 +22,7 @@ pub struct VisibleNode {
     #[serde(with = "crate::model::util::js_f64")]
     pub height: f64,
     pub groups: Vec<String>,
-    /// Markdown のツリーでの深さ。ルートが 1 (markmap の数え方に合わせる)
+    /// Markdown のツリーでの深さ。ルートが 1
     pub depth: u32,
     pub tree_parent: Option<u32>,
     /// 閉じていて、隠れた配下を持つ
@@ -208,17 +208,19 @@ pub fn project(input: &LayoutInput) -> Result<VisibleGraph, LayoutError> {
     }
     let folded: HashSet<u32> = input.folded.iter().copied().collect();
 
-    // 文書順では親が必ず先に来るので、1 回の走査で深さと代表を決められる。
-    // 親が後ろにある入力 (view は渡さない) では、深さは 0 + 1、代表は親の id をそのまま使う (原文の順序依存のまま)
-    let mut depth_of: HashMap<u32, u32> = HashMap::new();
+    // 文書順では親が必ず先に来るので、1 回の走査で代表を決められる。
+    // 親が後ろにある入力 (view は渡さない) では、代表は親の id をそのまま使う (原文の順序依存のまま)。
+    // 深さも同じ走査で数える (ルートが 1)。親がまだ現れていなければ、親の深さを 0 とみなす
     let mut rep_of: HashMap<u32, u32> = HashMap::new();
+    let mut depth_of: HashMap<u32, u32> = HashMap::new();
     for node in &input.nodes {
         let Some(&parent) = tree_parent_of.get(&node.id) else {
             depth_of.insert(node.id, 1);
             rep_of.insert(node.id, node.id);
             continue;
         };
-        depth_of.insert(node.id, depth_of.get(&parent).copied().unwrap_or(0) + 1);
+        let parent_depth = depth_of.get(&parent).copied().unwrap_or(0);
+        depth_of.insert(node.id, parent_depth.saturating_add(1));
         let parent_rep = rep_of.get(&parent).copied().unwrap_or(parent);
         // 親が隠れているか、親自身が閉じていれば、その代表 (閉じている祖先のうち最も上のもの) を引き継ぐ
         rep_of.insert(

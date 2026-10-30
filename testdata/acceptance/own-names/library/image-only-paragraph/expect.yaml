@@ -1,0 +1,21 @@
+kind: 境界
+checks: >-
+    最上位の段落の要素が画像 1 つだけなら画像のノードになる (コメントと文字は要素に数えない。生の HTML の IMG は大文字でもよい)。
+    似た名前のタグ、リンクの中の画像、拒まれる URL の画像はノードにならない。拒まれる URL のリンクの中の画像は、リンクが文字に戻るので画像のノードになる
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む。名前が空のノードの parent は「#id」
+    fields: [name, parent, html]
+expect:
+    nodes:
+        - { name: 画像だけの段落, parent: null, html: 画像だけの段落 }
+        - { name: コメントと並ぶ, parent: 画像だけの段落, html: コメントと並ぶ }
+        - { name: "", parent: コメントと並ぶ, html: <img src="x.png" alt="a"> }
+        - { name: 文字と並ぶ, parent: 画像だけの段落, html: 文字と並ぶ }
+        - { name: "", parent: 文字と並ぶ, html: <img src="x.png" alt="b"> }
+        - { name: 大文字のタグ, parent: 画像だけの段落, html: 大文字のタグ }
+        - { name: "", parent: 大文字のタグ, html: <IMG src="x.png"> }
+        - { name: 似た名前のタグ, parent: 画像だけの段落, html: 似た名前のタグ }
+        - { name: リンクの中の画像, parent: 画像だけの段落, html: リンクの中の画像 }
+        - { name: 拒まれる URL の画像, parent: 画像だけの段落, html: 拒まれる URL の画像 }
+        - { name: 拒まれるリンクの中の画像, parent: 画像だけの段落, html: 拒まれるリンクの中の画像 }
+        - { name: "", parent: 拒まれるリンクの中の画像, html: <img src="x.png" alt="e"> }

@@ -11,7 +11,7 @@ use markdag_core::model::util::JsValue;
 use markdag_core::parse::parse_yaml;
 use regex::Regex;
 
-// Node の check が frontmatter を切り出す形 (markmap の切り出しとは別。閉じの行のあとに改行が要る)
+// Node の check が frontmatter を切り出す形 (文書の解析が frontmatter を切り出す規則とは別。閉じの行のあとに改行が要る)
 static FRONTMATTER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^---\r?\n([\s\S]*?)\n---\r?\n").expect("固定の正規表現"));
 

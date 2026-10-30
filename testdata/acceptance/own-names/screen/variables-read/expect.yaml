@@ -1,0 +1,17 @@
+kind: 境界
+checks: >-
+    図が var() で読む CSS 変数の名前は、公開した --markdag- の名前 (図の要素で定める 17 個) と、内部の --mdag- の名前だけ。
+    ほかの接頭辞の名前は 1 つも読まないので、ほかの名前で上書きしても図は変わらない。読む所は、render が入れたスタイルシートの規則と、
+    図の中の要素の style 属性 (枝の起点の配下にない線は --markdag-edge-tree、閉じた枝にまとめた関係の線が閉路になって配置から外した線は --markdag-edge-excluded)
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描く。render が head に入れた style (data-markdag-style) の文字と、図の中の要素の style 属性から var(--名前) を集める
+    theme: light
+steps:
+    - measure: 初め
+expect:
+    diagnostics: []
+    初め:
+        読む変数:
+            markdag の名前: [ --markdag-a-color, --markdag-a-hover-color, --markdag-accent, --markdag-bg, --markdag-border, --markdag-code-bg, --markdag-code-color, --markdag-edge-excluded, --markdag-edge-tree, --markdag-font, --markdag-highlight-bg, --markdag-max-width, --markdag-muted, --markdag-panel, --markdag-table-border, --markdag-text, --markdag-text-color ]
+            ほかの接頭辞の名前: []

@@ -439,7 +439,7 @@ mod tests {
         for markdown in [
             "---\nmarkdag: {}\n---\n# R\n- 集計表\n  | a |\n  |---|\n",
             "---\nmarkdag: {}\n---\n# R\n-\n  | a |\n  |---|\n",
-            "---\nmarkdag: {}\n---\n# R\n- [ ] | a |\n- <!-- markmap: fold -->\n- a | b\n",
+            "---\nmarkdag: {}\n---\n# R\n- [ ] | a |\n- <!-- markdag: fold -->\n- a | b\n",
             "---\nmarkdag: {}\n---\n# R\n- a\n  > 詳細\n",
             "# R\n- | a |\n  |---|\n",
         ] {

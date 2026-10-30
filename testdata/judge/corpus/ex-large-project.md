@@ -1,8 +1,8 @@
 ---
 title: 新サービス立ち上げ
-markmap:
-    initialExpandLevel: 3
 markdag:
+    # 3 段目 (ルートが 1 段目) のノードを閉じた形で始める
+    initialExpandLevel: 3
     relations:
         # 工程の背骨。チームからチームへ引き継ぐ順
         chain:

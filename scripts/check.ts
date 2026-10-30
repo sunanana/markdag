@@ -106,7 +106,7 @@ function diagnose(markdag: typeof Markdag, source: string, types: Record<string,
               {
                   severity: 'info',
                   code: 'not-extracted',
-                  message: 'frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません (markmap と同じ表示)',
+                  message: 'frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません',
                   at: null,
                   hint: null,
               },

@@ -2,7 +2,9 @@
 // 同じ文字列 (1 バイトも違わない HTML) を返すことを、審判のコーパスの文書と、逃がし方を突く文字列で確かめる。
 // 基準は旧実装の出力を写した期待値 (test/fixtures/standalone-legacy/。旧実装の置き場を消す前に書き出した。A-200)。
 // 場面の一覧は期待値を書き出した側と同じもの (cases.ts) を使い、コーパスの解析結果も期待値の側に写したものを素材にする。
-// 配布物のランタイムの場面は、Rust化の前に写した配布物のランタイムとスタイルシート (test/fixtures/legacy-dist/) を既定にする。
+// 配布物のランタイムの場面は、配布物のランタイムとスタイルシートの代わりの固定の文字列を既定にする。
+// その場面の期待値だけは、旧実装の出力ではなく、代わりの文字列に替えたときの Rust の出力を書き出したもの (埋める位置と逃がし方は旧実装の出力と同じ)。
+// 期待値を写したあとでコーパスの文書を書き換えたときは、その文書の場面の期待値と解析結果の frontmatter を Rust の出力で書き出し直している
 // ここでは JS の options を境界の入力 { runtime, css, data, options } に分ける写しを試験の中に持つ。
 // 起動の script (ページの最後の script) だけは比べない。Rust は wasm を焼き込んだランタイムで init を待ってから mountStandalone を呼び、
 // 旧実装は init のない JS のランタイムで mountStandalone を直に呼ぶので、そこは意図して違う (A-201)。
@@ -13,7 +15,6 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
-import coreRuntime from './fixtures/legacy-dist/markdag.core.iife.js?raw';
 import { callJson, callJsonText, init, MarkdagError, reset } from '../src/wasm';
 import type { StandaloneOptions, StandaloneRuntime } from '../src/standalone/page';
 import {
@@ -30,6 +31,7 @@ import {
     type CorpusDocument,
     type StandaloneCase,
 } from './fixtures/standalone-legacy/cases';
+import { STAND_IN_DIST } from './fixtures/standalone-legacy/stand-in-dist';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const RELEASE_WASM = `${root}target/wasm32-unknown-unknown/release/markdag_wasm.wasm`;
@@ -37,9 +39,9 @@ const CORPUS_DIR = `${root}testdata/judge/corpus/`;
 const FIXTURE_DIR = `${root}test/fixtures/standalone-legacy/`;
 const CARGO_TIMEOUT = 600_000;
 
-const DIST: StandaloneRuntime = { script: coreRuntime, style: readFileSync(`${root}test/fixtures/legacy-dist/style.css`, 'utf8') };
+const DIST: StandaloneRuntime = STAND_IN_DIST;
 
-// 旧実装の出力。ページは起動の script を除いたもの。配布物のランタイムの場面は、ページの sha256 と長さ、ランタイムとスタイルシートを印にしたページ
+// 期待値。ページは起動の script を除いたもの。配布物のランタイムの場面は、ページの sha256 と長さ、ランタイムとスタイルシートを印にしたページ
 type Expected = { page: string } | { error: string } | { sha256: string; length: number; page: string };
 const expectedFile = JSON.parse(readFileSync(`${FIXTURE_DIR}outcomes.json`, 'utf8')) as { legacyBoot: string; cases: Record<string, Expected> };
 const LEGACY_BOOT = expectedFile.legacyBoot;

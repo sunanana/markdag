@@ -65,9 +65,9 @@ describe('境界を越える往復 (wasm)', () => {
     });
 
     it('parseDocument → buildModel の経路でも、1 回の経路 (renderDocument) と同じ診断になる', () => {
-        const source = '---\nmarkmap:\n  initialExpandLevel: abc\n  color: 3\n  duration: y\nmarkdag:\n  initialExpandLevel: abc\n---\n# a\n';
+        const source = '---\nmakrdag:\n  initialExpandLevel: abc\n  color: 3\n  duration: y\nmarkdag:\n  initialExpandLevel: abc\n---\n# a\n';
         const parsed = parseDocument(source);
-        expect(parsed.frontmatter.markmap).toEqual({ initialExpandLevel: 'abc', color: 3, duration: 'y' });
+        expect(parsed.frontmatter.makrdag).toEqual({ initialExpandLevel: 'abc', color: 3, duration: 'y' });
         const twoCalls = buildModel(parsed.nodes, parsed.frontmatter, source).diagnostics;
         expect(twoCalls.map((item) => item.code)).toEqual(['option-unknown', 'option-invalid']);
         expect(twoCalls).toEqual(renderDocument(source, {}).model.diagnostics);

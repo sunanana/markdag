@@ -636,9 +636,9 @@ test.describe('S-12: 兄弟や子を足したあとも、関係のない閉じ�
         expect(await foldedNames(page)).toEqual(['付録', '作業', '準備', '確認'].sort());
     });
 
-    test('@editor 開閉のコメント (<!-- markmap: fold -->) で閉じている枝 (作業) は、準備に兄弟を足しても閉じたまま', async ({ page }) => {
+    test('@editor 開閉のコメント (<!-- markdag: fold -->) で閉じている枝 (作業) は、準備に兄弟を足しても閉じたまま', async ({ page }) => {
         await open(page);
-        await mount(page, planDoc([], '## 作業 <!-- markmap: fold -->'));
+        await mount(page, planDoc([], '## 作業 <!-- markdag: fold -->'));
         await expect.poll(() => foldedNames(page)).toEqual(['作業']);
         await pressNode(page, await idOf(page, '準備'));
         await page.keyboard.press('Shift+Enter');
@@ -1120,7 +1120,7 @@ test.describe('A-01 / B-01: 最初から閉じる枝のある文書で全部開�
 
     test('@editor 開閉のコメントで閉じる枝 (作業) を開いてから、準備で ⌘Enter を押して兄弟を足しても、作業は開いたまま', async ({ page }) => {
         await open(page);
-        await mount(page, planDoc([], '## 作業 <!-- markmap: fold -->'));
+        await mount(page, planDoc([], '## 作業 <!-- markdag: fold -->'));
         await expect.poll(() => foldedNames(page)).toEqual(['作業']);
         await expandAll(page);
         await pressNode(page, await idOf(page, '準備'));

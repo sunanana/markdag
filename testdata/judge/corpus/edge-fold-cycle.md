@@ -9,7 +9,7 @@ markdag:
 
 # Root
 
-## A <!-- markmap: fold -->
+## A <!-- markdag: fold -->
 
 - A1
 - A2

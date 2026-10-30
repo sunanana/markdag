@@ -1,0 +1,28 @@
+kind: 境界
+checks: >-
+    印と markdag.initialExpandLevel のどちらかで閉じる枝は閉じる。設計は印で、深さ 3 の子を持つノード (画面の実装、一覧の実装) は深さで閉じる
+    (設計の下の画面は、設計が閉じているので見えない)。子のない項目の印は何もしない。全部開いたあと diagram.resetFold で最初の開閉に戻る
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描く。開閉は diagram.view.getFolded() と、ノードの要素の style.display で読む
+    theme: light
+steps:
+    - measure: 初め
+    - expand_all: true
+    - measure: 全部開いたあと
+    - reset_fold: true
+    - measure: 最初に戻したあと
+expect:
+    diagnostics: []
+    初め:
+        折りたたみ:
+            閉じた: [ 設計, 画面, 画面の実装, 一覧の実装 ]
+            見える: [ 印と最初に開く深さ, 設計, 実装, 画面の実装, 子のない項目 ]
+    全部開いたあと:
+        折りたたみ:
+            閉じた: []
+            見える: [ 印と最初に開く深さ, 設計, 画面, 一覧, 実装, 画面の実装, 一覧の実装, 並べ替え, 子のない項目 ]
+    最初に戻したあと:
+        折りたたみ:
+            閉じた: [ 設計, 画面, 画面の実装, 一覧の実装 ]
+            見える: [ 印と最初に開く深さ, 設計, 実装, 画面の実装, 子のない項目 ]

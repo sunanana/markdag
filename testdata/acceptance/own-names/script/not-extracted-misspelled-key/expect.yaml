@@ -1,0 +1,13 @@
+kind: 誤り
+checks: >-
+    markdag のキーを書き間違えた文書 (makrdag) では、文書を検査するスクリプト (npm run check) が書き間違いの warning (option-unknown とヒント) のあとに、info の not-extracted を出す
+command: >-
+    npm run --silent check -- testdata/acceptance/own-names/script/not-extracted-misspelled-key/input.md
+how: >-
+    リポジトリの根で打つ。先に npm run build (scripts/check.ts は dist の配布物を読む)
+expect:
+    exit: 0
+    stdout: |
+        warning option-unknown 3:1 frontmatter のキー「makrdag」は、markdag が読むキー (markdag, title) のどれでもありません
+            もしかして「markdag」
+        info not-extracted frontmatter に markdag のキーがないので、タグや $id の抽出は行っていません

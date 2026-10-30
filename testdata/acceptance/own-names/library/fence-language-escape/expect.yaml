@@ -1,0 +1,16 @@
+kind: 境界
+checks: >-
+    フェンスの言語に文字参照を書く (```a&amp;b) と、code の class は language-a&amp;b (読んだ言語 a&b を HTML の文字参照で書く)。
+    言語のないフェンスは code にも data-lines が付く
+review: >-
+    書き直す役が規則の文書になかった所として自分で決めた所 (言語の class の値を文字参照にする)。0.12.2 と同じかはレビューで比べる
+call:
+    api: parseDocument(input.md) の nodes を文書順に読む
+    fields: [name, html]
+expect:
+    nodes:
+        - { name: フェンスの言語の文字参照, html: フェンスの言語の文字参照 }
+        - { name: 言語に文字参照を書く, html: 言語に文字参照を書く }
+        - { name: "", html: "<pre data-lines=\"11,14\"><code class=\"language-a&amp;b\">x\n</code></pre>" }
+        - { name: 言語なし, html: 言語なし }
+        - { name: "", html: "<pre data-lines=\"17,20\"><code data-lines=\"17,20\">y\n</code></pre>" }

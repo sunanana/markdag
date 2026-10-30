@@ -1,0 +1,10 @@
+kind: 境界
+checks: >-
+    markdag のキーがあれば、値が空 (null) でも抽出を行う文書なので、render の図の診断に not-extracted は付かない
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、diagram.diagnostics を読む
+    theme: light
+steps: []
+expect:
+    diagnostics: []

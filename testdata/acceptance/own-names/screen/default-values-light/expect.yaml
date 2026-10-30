@@ -1,0 +1,48 @@
+kind: 正常
+checks: >-
+    何も上書きしない明るい図。図の要素の CSS 変数 9 個の既定の値と、ノードの中の HTML の各要素の計算した値 (書体、字の色、余白、リンク、
+    インラインコード、コードの塊、del、em、strong、mark、表の罫線、画像、checkbox の絵) が、0.12.2 と同じ値
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、
+        図の要素とノードの中の要素の getComputedStyle を読む (CSS 変数は図の要素の getPropertyValue)
+    theme: light
+steps:
+    - measure: 初め
+expect:
+    diagnostics: []
+    初め:
+        図の要素:
+            --markdag-max-width: 9999px
+            --markdag-font: 300 16px/20px sans-serif
+            --markdag-text-color: "#333"
+            --markdag-a-color: "#0097e6"
+            --markdag-a-hover-color: "#00a8ff"
+            --markdag-code-bg: "#f0f0f0"
+            --markdag-code-color: "#555"
+            --markdag-highlight-bg: "#ffeaa7"
+            --markdag-table-border: 1px solid currentColor
+            font-style: normal
+            font-weight: "300"
+            font-size: 16px
+            line-height: 20px
+            font-family: sans-serif
+            color: rgb(51, 51, 51)
+        ノードの外側: { width: 9999px, text-align: left }
+        ノードの中身: { color: "rgb(51, 51, 51)", font-size: 16px, line-height: 20px }
+        段落: { margin-top: 0px, margin-right: 0px, margin-bottom: 0px, margin-left: 0px }
+        リンク: { color: "rgb(0, 151, 230)", text-decoration-line: underline }
+        code@コード: { color: "rgb(85, 85, 85)", background-color: "rgba(240, 240, 240, 0.9)", font-size: 14px, padding-top: 3.5px, padding-left: 3.5px, border-top-left-radius: 2px }
+        コードの塊: { margin-top: 0px, margin-bottom: 0px }
+        コードの塊の code: { display: block, font-size: 14px }
+        del: { text-decoration-line: line-through }
+        s: { text-decoration-line: line-through }
+        em: { font-style: italic }
+        strong: { font-weight: "700" }
+        b: { font-weight: "400" }
+        mark: { background-color: "rgb(255, 234, 167)" }
+        table: { border-collapse: collapse, border-top: "1px solid rgb(51, 51, 51)" }
+        td: { border-collapse: collapse, border-top: "1px solid rgb(51, 51, 51)", border-left: "1px solid rgb(51, 51, 51)" }
+        th: { border-top: "1px solid rgb(51, 51, 51)" }
+        img: { display: inline-block }
+        checkbox の絵: { fill: "rgb(51, 51, 51)", width: 16px, height: 16px }

@@ -1,6 +1,6 @@
 // parse 層の包み。Markdown をノードの木にする解析は Rust (wasm の parse_document) が行い、ここは境界の結果を公開の形に直す:
 // 数式とコードの印 (features) を外部のスタイルシートの URL (styleUrls) に直して欄を消し、ページに KaTeX と highlight.js があれば
-// 印の要素に飾り (組版と色付け) を当てる。変換器 (markmap-lib) は使わない。wasm を init する前に呼ぶと WasmNotReadyError を投げる。
+// 印の要素に飾り (組版と色付け) を当てる。wasm を init する前に呼ぶと WasmNotReadyError を投げる。
 import { callJson, callJsonKeeping, markUndefined, replaceMarks, reviveMarks } from '../wasm/boundary';
 import type { TaskState } from './task';
 
@@ -58,7 +58,7 @@ export interface ParsedDocument {
     extracted: boolean;
     // 数式やコードの色付けに必要な、外部のスタイルシートの URL
     styleUrls: string[];
-    // 状態ごとの記号の絵。Rust の解析は常に返す (null は Rust 化の前の、記号を絵にしない変換器の名残)。
+    // 状態ごとの記号の絵。parseDocument は常に返す。
     // 原文を解析し直さずに記号だけを差し替える場面 (単体の HTML でのタスクの切り替え) で使う
     taskIcons: TaskIcons | null;
 }
@@ -66,18 +66,6 @@ export interface ParsedDocument {
 // 本文の `:alias:` の印の要素。markdag.icons を書いた文書だけで作られ、中身は書いたとおりの `:alias:` (1 番の組が alias)。
 // 定義のある alias をロゴに差し替えるのは描画の側で、差し替えなければ文字のまま見える。定義のない alias は model の icon-unknown
 export const ICON_MARK = /<span class="mdag-icon" data-icon="([a-z][a-z0-9_-]*)">:\1:<\/span>/g;
-
-// Markdown をノードの木にする変換器の形。Rust 化の前は parseDocument に渡していた。今は使わない (型を import している利用者のために残す)
-/** @deprecated 解析は Rust で行うので、変換器は使いません */
-export interface TransformerLike {
-    transform(markdown: string): { root: unknown; features: unknown; frontmatter?: unknown };
-    getUsedAssets(features: unknown): { styles?: Array<{ type: string; data: unknown }> };
-}
-
-export interface ParseOptions {
-    /** @deprecated 解析は Rust で行うので、渡しても使いません */
-    transformer?: TransformerLike;
-}
 
 // 状態ごとの記号の絵 (SVG)
 export type TaskIcons = Record<TaskState, string>;
@@ -91,15 +79,13 @@ interface ParsedFeatures {
 // 境界の parse_document と render_document が返す解析の結果。styleUrls の代わりに features を持つ
 export type RawParsedDocument = Omit<ParsedDocument, 'styleUrls'> & { features: ParsedFeatures };
 
-// 数式とコードの色付けのスタイルシート。Rust 化の前の変換器 (markmap-lib の katex と hljs のプラグイン) が返していた URL と同じもの (決定 12)。
-// 順も変換器のプラグインの順 (数式が先)
+// 数式とコードの色付けのスタイルシート。版は飾りのライブラリを読む URL と同じ版に固定する (決定 12)。styleUrls には数式を先に入れる
 export const MATH_STYLE_URL = 'https://cdn.jsdelivr.net/npm/katex@0.16.18/dist/katex.min.css';
 export const CODE_STYLE_URL = 'https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.11.1/styles/default.min.css';
 
 const styleUrlsOf = (features: ParsedFeatures): string[] => [...(features.math ? [MATH_STYLE_URL] : []), ...(features.code ? [CODE_STYLE_URL] : [])];
 
 // ページに読み込まれた KaTeX と highlight.js (グローバル変数)。どちらもなければ印のまま (TeX の原文と色なしのコード) で返す。
-// 変換器を使っていたころも、ページに KaTeX がなければ TeX の原文のまま返していた (migration/judge/accepted.md の 10 行目)
 interface KatexLike {
     renderToString(tex: string, options: { displayMode: boolean; throwOnError: boolean }): string;
 }
@@ -158,7 +144,7 @@ export function decorateParsed(raw: RawParsedDocument): ParsedDocument {
                   html: decorateHtml(node.html, katex, hljs),
                   details: node.details === null ? null : decorateHtml(node.details, katex, hljs),
               }));
-    // 欄の順は Rust 化の前の parseDocument が返したものに合わせる (nodes、frontmatter、extracted、taskIcons、styleUrls)
+    // 欄は nodes、frontmatter、extracted、taskIcons、styleUrls の順に並べる
     return { nodes, frontmatter: rest.frontmatter, extracted: rest.extracted, taskIcons: rest.taskIcons, styleUrls: styleUrlsOf(features) };
 }
 
@@ -180,8 +166,7 @@ export function writtenFrontmatterOf(frontmatter: unknown): string | null {
     return canonical(frontmatter) === canonical(JSON.parse(raw, reviveMarks)) ? raw : null;
 }
 
-// options は Rust 化の前の変換器の指定の名残で、使わない
-export function parseDocument(source: string, _options?: ParseOptions): ParsedDocument {
+export function parseDocument(source: string): ParsedDocument {
     const { value, raw } = callJsonKeeping<RawParsedDocument>('parse_document', { source }, 'frontmatter');
     const parsed = decorateParsed(value);
     rememberWrittenFrontmatter(parsed.frontmatter, raw);

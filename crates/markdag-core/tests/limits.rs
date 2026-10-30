@@ -3,7 +3,7 @@
 // cargo test の debug のビルドは 1 段あたりのスタックが大きいので、深い入力は大きなスタックのスレッドで回す。
 // wasm (release、1 MiB のスタック) で trap しないことは test/wasm-limits.test.ts が境界を通して確かめる。
 use indexmap::IndexMap;
-use markdag_core::layout::layout::{LayoutOptions, MARKMAP_DEFAULTS};
+use markdag_core::layout::layout::{LAYOUT_DEFAULTS, LayoutOptions};
 use markdag_core::layout::pipeline::layout_document;
 use markdag_core::layout::project::project;
 use markdag_core::limits::{MAX_NESTING, MAX_YAML_NESTING};
@@ -197,7 +197,7 @@ fn limits_yaml_over_limit_is_unreadable_with_a_positioned_error() {
         (yaml_flow(MAX_YAML_NESTING), 3),
     ] {
         let (parsed, model) = render(source.clone());
-        // 読めない frontmatter は丸ごと捨てられる (markmap と同じ)
+        // 読めない frontmatter は丸ごと捨てられ、frontmatter のない文書と同じに扱う
         assert!(!parsed.extracted);
         let found = find(&model, "yaml-syntax");
         assert_eq!(found.len(), 1, "{source:.40}");
@@ -414,21 +414,21 @@ fn limits_layout_rejects_bad_options() {
         (
             LayoutOptions {
                 padding_x: f64::NAN,
-                ..MARKMAP_DEFAULTS
+                ..LAYOUT_DEFAULTS
             },
             "paddingX",
         ),
         (
             LayoutOptions {
                 spacing_horizontal: 1e308,
-                ..MARKMAP_DEFAULTS
+                ..LAYOUT_DEFAULTS
             },
             "spacingHorizontal",
         ),
         (
             LayoutOptions {
                 spacing_vertical: f64::INFINITY,
-                ..MARKMAP_DEFAULTS
+                ..LAYOUT_DEFAULTS
             },
             "spacingVertical",
         ),
@@ -443,7 +443,7 @@ fn limits_layout_rejects_bad_options() {
             error.message
         );
     }
-    let mut line = MARKMAP_DEFAULTS;
+    let mut line = LAYOUT_DEFAULTS;
     line.line_width.scale = f64::NAN;
     assert!(
         layout(chain(3, 40.0), Some(line))

@@ -31,9 +31,11 @@ pub struct LineWidth {
 }
 
 impl LineWidth {
-    /// 深さ depth の線の太さ。原文 `1 + 3 / 2 ** depth` と同じ順で計算する (規則 2.1 の A-014、`**` は powf)
+    /// 深さ depth (ルートが 1) の線の太さ。view の線の太さとビットまで同じ値になるよう、2^depth で scale を割ってから base に足す
     pub fn at(&self, depth: u32) -> f64 {
-        self.base + self.scale / 2f64.powf(f64::from(depth))
+        // 2 の整数乗は丸めのないちょうどの値。i32 に収まらない深さは JS の 2 ** depth と同じく無限大 (割った値は 0)
+        let power = i32::try_from(depth).map_or(f64::INFINITY, |exponent| 2f64.powi(exponent));
+        self.base + self.scale / power
     }
 }
 
@@ -63,8 +65,8 @@ pub struct ExtraSpacing {
     pub rects: Option<IndexMap<u32, Rect>>,
 }
 
-/// markmap の既定値
-pub const MARKMAP_DEFAULTS: LayoutOptions = LayoutOptions {
+/// 配置の既定値。view の LAYOUT_DEFAULTS と同じ値
+pub const LAYOUT_DEFAULTS: LayoutOptions = LayoutOptions {
     padding_x: 8.0,
     spacing_horizontal: 80.0,
     spacing_vertical: 5.0,
@@ -82,7 +84,7 @@ pub struct PlacedNode {
     pub node: VisibleNode,
     /// ノード本体の矩形 (左右の余白を含み、次のノードまでの間隔は含まない)
     pub rect: Rect,
-    /// 本体の左に確保した余白の幅。0 なら markmap と同じ置き方
+    /// 本体の左に確保した余白の幅。0 なら配置の木の親の本体のすぐ右 (横の間隔だけ空けた所) に置く
     #[serde(with = "crate::model::util::js_f64")]
     pub gap: f64,
     pub layout_parent: Option<u32>,
@@ -118,7 +120,7 @@ pub struct SpacingCall {
     pub value: f64,
 }
 
-/// flextree に渡した値。markmap と同じ値になっているかを外から確かめるために公開する。
+/// flextree に渡した値。ノードの大きさと間隔が既定値の式どおりになっているかを外から確かめるために公開する。
 /// 原文の spacing は関数なので、実際に呼ばれた組と値の表で返す (A-164)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,13 +151,13 @@ enum Side {
     Right,
 }
 
-/// 原文: layoutGraph。options が None なら MARKMAP_DEFAULTS (規則 2.6 の既定の引数)。
+/// 原文: layoutGraph。options が None なら LAYOUT_DEFAULTS (規則 2.6 の既定の引数)。
 /// options.extra_spacing があれば、そこから FrameSpacing を 1 回の配置につき 1 度作り、兄弟の組ごとに between を足す (A-039)
 pub fn layout_graph(
     graph: &VisibleGraph,
     options: Option<LayoutOptions>,
 ) -> Result<LayoutResult, LayoutError> {
-    let mut options = options.unwrap_or(MARKMAP_DEFAULTS);
+    let mut options = options.unwrap_or(LAYOUT_DEFAULTS);
     let Some(extra) = options.extra_spacing.take() else {
         return layout_graph_with_extra_spacing(graph, Some(options), None);
     };
@@ -172,7 +174,7 @@ pub fn layout_graph_with_extra_spacing(
     options: Option<LayoutOptions>,
     mut extra_spacing: Option<&mut dyn FnMut(u32, u32) -> f64>,
 ) -> Result<LayoutResult, LayoutError> {
-    let options = options.unwrap_or(MARKMAP_DEFAULTS);
+    let options = options.unwrap_or(LAYOUT_DEFAULTS);
     let get = visible_node_getter(graph);
     let ext = |node: &VisibleNode| -> f64 { node_ext(node, &options) };
 
@@ -208,17 +210,10 @@ pub fn layout_graph_with_extra_spacing(
         .collect();
     let mut spacing_calls: Vec<SpacingCall> = Vec::new();
     let mut spacing = |a: u32, b: u32| -> Result<f64, LayoutError> {
-        let base = if graph.layout_parent.get(&a) == graph.layout_parent.get(&b) {
-            options.spacing_vertical
-        } else {
-            options.spacing_vertical * 2.0
-        };
-        let line = options.line_width.at(get(a)?.depth);
-        let extra = match extra_spacing.as_mut() {
-            Some(extra) => extra(a, b),
-            None => 0.0,
-        };
-        let value = base + line + extra;
+        let same_parent = graph.layout_parent.get(&a) == graph.layout_parent.get(&b);
+        let base = sibling_spacing(same_parent, &options) + options.line_width.at(get(a)?.depth);
+        let extra = extra_spacing.as_mut().map_or(0.0, |extra| extra(a, b));
+        let value = base + extra;
         spacing_calls.push(SpacingCall {
             upper: a,
             lower: b,
@@ -250,13 +245,10 @@ pub fn layout_graph_with_extra_spacing(
 }
 
 /// 原文なし。
-/// 枠のある文書の配置 (枠の配置の段 4 の入口)。配置の木 (placement_tree) → 深さの方向の位置 (block_depths) →
-/// 兄弟の方向の位置 (layout_placement) の順に回し、layout_graph_with_extra_spacing と同じ形の LayoutResult にする。
-/// blocks が空なら、layout_graph_with_extra_spacing と同じ値と並びになる。
-/// flextree の spacing は配置の木の Slot の組で問われる。base は 2 つの Slot の配置の木の親 (parent_of) が同じかで決め、
-/// 線の太さと extra_spacing は Slot を実のノード (上の側は最後の根、下の側は最初の根) に置き換えて問う。
-/// これで箱と下の兄弟の間隔は、箱の根の数に依らない。SpacingCall にも置き換えた実のノードの組を記録する。
-/// nodes の並びは children_of (L0) を graph.root_id から幅優先にたどった順
+/// 枠を持つ文書の配置。枠ごとの箱を入れた配置の木で、深さの方向の位置を決めてから兄弟の方向に並べる。
+/// 兄弟の間隔は箱を含む組で問われるので、上の側は最後、下の側は最初の実のノードに読み替えて式と extra_spacing に渡し、
+/// SpacingCall にも読み替えた組を残す。返す形は layout_graph_with_extra_spacing と同じで、nodes は children_of を
+/// ルートから幅優先にたどった順 (たどれないノードはその後ろ)
 pub fn layout_graph_framed(
     graph: &VisibleGraph,
     options: Option<LayoutOptions>,
@@ -265,7 +257,7 @@ pub fn layout_graph_framed(
     frames: &[Frame],
     blocks: &FrameBlocks,
 ) -> Result<LayoutResult, LayoutError> {
-    let options = options.unwrap_or(MARKMAP_DEFAULTS);
+    let options = options.unwrap_or(LAYOUT_DEFAULTS);
     let get = visible_node_getter(graph);
 
     let predecessors = layout_predecessors(graph, &options);
@@ -285,19 +277,16 @@ pub fn layout_graph_framed(
         .collect();
     let mut spacing_calls: Vec<SpacingCall> = Vec::new();
     let mut spacing = |a: Slot, b: Slot| -> Result<f64, LayoutError> {
-        let base = if placement.parent_of.get(&a) == placement.parent_of.get(&b) {
-            options.spacing_vertical
-        } else {
-            options.spacing_vertical * 2.0
-        };
         let upper = edge_node(&placement, a, End::Last)?;
         let lower = edge_node(&placement, b, End::First)?;
-        let line = options.line_width.at(get(upper)?.depth);
-        let extra = match extra_spacing.as_mut() {
-            Some(extra) => extra(upper, lower),
-            None => 0.0,
-        };
-        let value = base + line + extra;
+        // 親どうしは Slot のまま配置の木で比べ、線の太さと追加の間隔は兄弟の方向の端の実のノードで求める
+        let same_parent = placement.parent_of.get(&a) == placement.parent_of.get(&b);
+        let base =
+            sibling_spacing(same_parent, &options) + options.line_width.at(get(upper)?.depth);
+        let extra = extra_spacing
+            .as_mut()
+            .map_or(0.0, |extra| extra(upper, lower));
+        let value = base + extra;
         spacing_calls.push(SpacingCall {
             upper,
             lower,
@@ -401,22 +390,33 @@ fn visible_node_getter<'a>(
     }
 }
 
-// 本体の幅 (左右の余白を含む)
-fn node_body(node: &VisibleNode, options: &LayoutOptions) -> f64 {
-    node.width
-        + (if node.width > 0.0 {
-            options.padding_x * 2.0
-        } else {
-            0.0
-        })
+// 兄弟の方向の間隔の基本。親が違う組 (枝の境目) は 2 倍空ける
+fn sibling_spacing(same_parent: bool, options: &LayoutOptions) -> f64 {
+    if same_parent {
+        options.spacing_vertical
+    } else {
+        options.spacing_vertical * 2.0
+    }
 }
 
-// 原文の ext: 本体の幅 + spacing_horizontal (足す順は原文の width + padding + spacing のまま)
+// ノードの本体の幅 (左右の余白を含む)。幅のないノード (見えない大きさ、空のノード) には余白を足さない
+fn node_body(node: &VisibleNode, options: &LayoutOptions) -> f64 {
+    let padding = if node.width > 0.0 {
+        options.padding_x * 2.0
+    } else {
+        0.0
+    };
+    node.width + padding
+}
+
+// 深さの方向の大きさ (本体の幅 + 次の深さまでの間隔)。本体の幅を先に求めてから足す
+// (余白と間隔を先にまとめると、浮動小数の丸めで値が変わりうる)
 fn node_ext(node: &VisibleNode, options: &LayoutOptions) -> f64 {
     node_body(node, options) + options.spacing_horizontal
 }
 
-// flextree は縦型 (x が兄弟方向、y が深さ方向) なので、markmap と同じく入れ替えて横型にする
+// flextree の結果 (縦向き: x が兄弟の方向の中心、y が深さの方向の上端) を、横向きのノードの矩形にする。
+// 深さの方向の大きさから左の余白と間隔をこの順に引いた残りが本体の幅
 fn placed_node(
     graph: &VisibleGraph,
     node: &VisibleNode,
@@ -426,14 +426,14 @@ fn placed_node(
 ) -> PlacedNode {
     PlacedNode {
         node: node.clone(),
-        gap,
-        layout_parent: graph.layout_parent.get(&node.id).copied(),
         rect: Rect {
             x: flex_node.y + gap,
             y: flex_node.x - flex_node.x_size / 2.0,
             width: flex_node.y_size - gap - options.spacing_horizontal,
             height: flex_node.x_size,
         },
+        gap,
+        layout_parent: graph.layout_parent.get(&node.id).copied(),
     }
 }
 
@@ -450,13 +450,13 @@ fn placed_edges(
     };
     let underline = |id: u32, side: Side| -> Result<[f64; 2], LayoutError> {
         let PlacedNode { rect, node, .. } = placed(id)?;
-        Ok([
-            match side {
-                Side::Left => rect.x,
-                Side::Right => rect.x + rect.width,
-            },
-            rect.y + rect.height + options.line_width.at(node.depth) / 2.0,
-        ])
+        // y は矩形の下の辺から、そのノードの深さの線の太さの半分だけ下
+        let y = rect.y + rect.height + options.line_width.at(node.depth) / 2.0;
+        let x = match side {
+            Side::Left => rect.x,
+            Side::Right => rect.x + rect.width,
+        };
+        Ok([x, y])
     };
     graph
         .edges
@@ -991,8 +991,8 @@ mod tests {
     }
 
     #[test]
-    fn layout_line_width_matches_the_markmap_formula() {
-        let line = MARKMAP_DEFAULTS.line_width;
+    fn layout_line_width_follows_the_default_depth_formula() {
+        let line = LAYOUT_DEFAULTS.line_width;
         assert_eq!(line.at(0), 4.0);
         assert_eq!(line.at(1), 2.5);
         assert_eq!(line.at(2), 1.75);
@@ -1130,7 +1130,7 @@ mod tests {
     fn layout_ignore_proxied_depends_drops_the_proxy_edge_from_the_horizontal_bound() {
         let options = LayoutOptions {
             ignore_proxied_depends: Some(true),
-            ..MARKMAP_DEFAULTS
+            ..LAYOUT_DEFAULTS
         };
         let result = layout_graph(&gap_graph(), Some(options)).unwrap();
         assert_eq!(result.planned_x[&4], 136.0);
@@ -1143,8 +1143,8 @@ mod tests {
     }
 
     #[test]
-    fn layout_spacing_calls_match_the_markmap_formula() {
-        // 原文 p-l1「flextree に渡す spacing は、すべてのノードの組で markmap の式の値と一致する」の単体版 (台帳 6 行)。
+    fn layout_spacing_calls_match_the_sibling_spacing_formula() {
+        // 原文 p-l1 (flextree に渡す spacing が、すべてのノードの組で兄弟の間隔と線の太さの式の値と一致する) の単体版 (台帳 6 行)。
         // spacing の関数は公開しないので、flextree が実際に受けた組と値の表 (flextree_params.spacing) を式と突き合わせる (A-164)
         let graph = adopted_graph();
         let result = layout_graph(&graph, None).unwrap();
@@ -1153,7 +1153,7 @@ mod tests {
         for call in &result.flextree_params.spacing {
             let same = graph.layout_parent.get(&call.upper) == graph.layout_parent.get(&call.lower);
             let expected = (if same { 5.0 } else { 10.0 })
-                + MARKMAP_DEFAULTS.line_width.at(depth_of[&call.upper]);
+                + LAYOUT_DEFAULTS.line_width.at(depth_of[&call.upper]);
             assert_eq!(call.value.to_bits(), expected.to_bits());
         }
     }
@@ -1217,7 +1217,7 @@ mod tests {
             Frame, FrameBlocks, compute_frames, frame_blocks, frame_padding,
         };
         use crate::layout::layout::{
-            DepthPlan, LayoutOptions, MARKMAP_DEFAULTS, block_depths, layout_children_of,
+            DepthPlan, LAYOUT_DEFAULTS, LayoutOptions, block_depths, layout_children_of,
             layout_graph, layout_predecessors, longest_path_x,
         };
         use crate::layout::placement::{Exit, PlacementTree, Slot, placement_tree};
@@ -1340,7 +1340,7 @@ mod tests {
         fn with_spacing(spacing_horizontal: f64) -> LayoutOptions {
             LayoutOptions {
                 spacing_horizontal,
-                ..MARKMAP_DEFAULTS
+                ..LAYOUT_DEFAULTS
             }
         }
 
@@ -1426,7 +1426,7 @@ mod tests {
             let widths = widths(graph);
             longest_path_x_before_frames(
                 graph,
-                &layout_predecessors(graph, &MARKMAP_DEFAULTS),
+                &layout_predecessors(graph, &LAYOUT_DEFAULTS),
                 &mut |id| Ok(ext_of(widths[&id], options)),
             )
             .unwrap()
@@ -1465,7 +1465,7 @@ mod tests {
         fn prepare(graph: VisibleGraph, frames: Vec<Frame>, options: LayoutOptions) -> Prepared {
             let children_of = layout_children_of(&graph);
             let blocks = frame_blocks(&graph, &frames, &children_of);
-            let predecessors = layout_predecessors(&graph, &MARKMAP_DEFAULTS);
+            let predecessors = layout_predecessors(&graph, &LAYOUT_DEFAULTS);
             let tree = placement_tree(&graph, &children_of, &frames, &blocks, &predecessors);
             Prepared {
                 graph,
@@ -1540,7 +1540,7 @@ mod tests {
         }
 
         fn depths(graph: VisibleGraph, frames: Vec<Frame>) -> Depths {
-            depths_with(graph, frames, MARKMAP_DEFAULTS)
+            depths_with(graph, frames, LAYOUT_DEFAULTS)
         }
 
         // 配置の木の親の右の端 (設計の段 3 の BlockDepth.start と gap_of の定義):
@@ -1802,17 +1802,17 @@ mod tests {
         fn block_depths_without_frames_match_the_old_longest_path_x() {
             // 枠のない入力 (I3): planned_x (並びと to_bits) と gap が、変える前の longest_path_x と旧の gap の式と同じ。blocks は空
             let cases: Vec<(VisibleGraph, LayoutOptions)> = vec![
-                (super::gap_graph(), MARKMAP_DEFAULTS),
-                (super::adopted_graph(), MARKMAP_DEFAULTS),
-                (nested(), MARKMAP_DEFAULTS),
-                (notation_like_graph(), MARKMAP_DEFAULTS),
+                (super::gap_graph(), LAYOUT_DEFAULTS),
+                (super::adopted_graph(), LAYOUT_DEFAULTS),
+                (nested(), LAYOUT_DEFAULTS),
+                (notation_like_graph(), LAYOUT_DEFAULTS),
                 (example1_graph(), with_spacing(10.0)),
                 (
                     super::gap_graph(),
                     LayoutOptions {
                         padding_x: 3.5,
                         spacing_horizontal: 17.25,
-                        ..MARKMAP_DEFAULTS
+                        ..LAYOUT_DEFAULTS
                     },
                 ),
             ];
@@ -1890,8 +1890,8 @@ mod tests {
                 ),
             ];
             for (graph, extras) in cases {
-                let predecessors = layout_predecessors(&graph, &MARKMAP_DEFAULTS);
-                let options = MARKMAP_DEFAULTS;
+                let predecessors = layout_predecessors(&graph, &LAYOUT_DEFAULTS);
+                let options = LAYOUT_DEFAULTS;
                 let old = longest_path_x_before_frames(&graph, &predecessors, &mut |id| {
                     Ok(ext(&graph, &options, id))
                 })
@@ -1921,7 +1921,7 @@ mod tests {
             // ext が負 (-5) の関数でも、足す値 0 の辺は値を変えない (0 のときは足さない。試作の edge_extra と同じ口)。
             // 期待値は変える前の longest_path_x の写しの値
             let graph = super::adopted_graph();
-            let predecessors = layout_predecessors(&graph, &MARKMAP_DEFAULTS);
+            let predecessors = layout_predecessors(&graph, &LAYOUT_DEFAULTS);
             let old =
                 longest_path_x_before_frames(&graph, &predecessors, &mut |_| Ok(-5.0)).unwrap();
             let extras = vec![
@@ -1939,8 +1939,8 @@ mod tests {
             // 旧: x(1) = 0、x(2) = 136、x(3) = x(4) = 136 + 126 = 262。
             // 2 → 仮の点 p (足す値 8)、p → 4 (0): x(p) = 262 + 8 = 270、x(4) = max(262, 270 + ext(p) 0) = 270
             let graph = super::adopted_graph();
-            let predecessors = layout_predecessors(&graph, &MARKMAP_DEFAULTS);
-            let options = MARKMAP_DEFAULTS;
+            let predecessors = layout_predecessors(&graph, &LAYOUT_DEFAULTS);
+            let options = LAYOUT_DEFAULTS;
             let x = longest_path_x(
                 &graph,
                 &predecessors,
@@ -1973,8 +1973,8 @@ mod tests {
         fn block_depths_longest_path_x_reports_a_cycle_through_extra_edges() {
             // 3 → 仮の点 → 2 は、2 → 3 (配置上の親) と閉路になる。旧と同じ誤り
             let graph = super::adopted_graph();
-            let predecessors = layout_predecessors(&graph, &MARKMAP_DEFAULTS);
-            let options = MARKMAP_DEFAULTS;
+            let predecessors = layout_predecessors(&graph, &LAYOUT_DEFAULTS);
+            let options = LAYOUT_DEFAULTS;
             let result = longest_path_x(
                 &graph,
                 &predecessors,
@@ -1997,8 +1997,8 @@ mod tests {
             // 段 3 の閉路 (例 3 の告知を出口にしたとき) はこの形なので、確定した (ready から取り出した) 数で判定する必要がある。
             // 閉路なら誤りを返す (G-003)。設計の「longest_path_x が誤りを返さない」を閉路がないことの確かめに使う
             let graph = super::adopted_graph();
-            let predecessors = layout_predecessors(&graph, &MARKMAP_DEFAULTS);
-            let options = MARKMAP_DEFAULTS;
+            let predecessors = layout_predecessors(&graph, &LAYOUT_DEFAULTS);
+            let options = LAYOUT_DEFAULTS;
             let extras = [
                 (Slot::Node(3), Slot::Block(0), 0.0),
                 (Slot::Block(0), Slot::Node(2), 0.0),
@@ -2030,7 +2030,7 @@ mod tests {
             let copy = result.input.block("copy");
             assert_eq!(result.input.exits(), vec![(Slot::Node(5), copy)]);
             assert_eq!(
-                old_planned_x(&result.input.graph, &MARKMAP_DEFAULTS)[&5],
+                old_planned_x(&result.input.graph, &LAYOUT_DEFAULTS)[&5],
                 408.0
             );
             assert_eq!(result.x(1), 0.0);
@@ -2175,7 +2175,7 @@ mod tests {
             let graph = nested();
             let all: &[&str] = &["a", "b"];
             let frames = frames_of(&graph, &["a", "b"], &[(3, all), (4, all), (5, all)]);
-            let expected_x = old_planned_x(&graph, &MARKMAP_DEFAULTS);
+            let expected_x = old_planned_x(&graph, &LAYOUT_DEFAULTS);
             let result = depths(graph, frames);
             let a = result.input.block("a");
             let b = result.input.block("b");
@@ -2399,7 +2399,7 @@ mod tests {
             // gap は配置の木の親の右の端から測る: gap(5) = 408 − (0 + 136) = 272 (旧は L0 の親 3 から測って 0)。
             // frame_right(design) = (544 + 56) + 8 = 608
             let (graph, frames) = example3();
-            let expected_x = old_planned_x(&graph, &MARKMAP_DEFAULTS);
+            let expected_x = old_planned_x(&graph, &LAYOUT_DEFAULTS);
             let result = depths(graph, frames);
             assert_eq!(result.input.tree.fallbacks, vec![Slot::Node(5)]);
             assert!(result.input.tree.exits.is_empty());
@@ -2510,7 +2510,7 @@ mod tests {
             // (block_depths_longest_path_x_reports_a_cycle_whose_nodes_all_have_outside_predecessors)。
             // 段 3 で閉路が出たら、panic せずに longest_path_x の既存の誤り (同じ文面) を返す (G-003)
             let (graph, frames) = example3();
-            let mut input = prepare(graph, frames, MARKMAP_DEFAULTS);
+            let mut input = prepare(graph, frames, LAYOUT_DEFAULTS);
             let design = input.block("design");
             let tree = &mut input.tree;
             assert_eq!(tree.fallbacks, vec![Slot::Node(5)]);
@@ -2545,7 +2545,7 @@ mod tests {
             let graph = nested();
             let entries: Vec<(u32, &[&str])> = (1..=9).map(|id| (id, &["all"][..])).collect();
             let frames = frames_of(&graph, &["all"], &entries);
-            let expected_x = old_planned_x(&graph, &MARKMAP_DEFAULTS);
+            let expected_x = old_planned_x(&graph, &LAYOUT_DEFAULTS);
             let result = depths(graph, frames);
             let all = result.input.block("all");
             assert_eq!(result.input.tree.root, Slot::Block(all));
@@ -2578,7 +2578,7 @@ mod tests {
             let mut entries: Vec<(u32, &[&str])> = vec![(2, &["design"][..])];
             entries.extend(items.iter().map(|&item| (item, &["design"][..])));
             let frames = frames_of(&graph, &["design"], &entries);
-            let input = prepare(graph, frames, MARKMAP_DEFAULTS);
+            let input = prepare(graph, frames, LAYOUT_DEFAULTS);
             assert_eq!(input.tree.exits.len(), count as usize);
             let begin = Instant::now();
             let plan = match input.run() {
@@ -2707,7 +2707,7 @@ mod tests {
             Frame, FrameBlocks, LABEL_HEIGHT, compute_frames, frame_blocks, frame_outline,
         };
         use crate::layout::layout::{
-            LayoutOptions, LayoutResult, MARKMAP_DEFAULTS, block_depths, layout_children_of,
+            LAYOUT_DEFAULTS, LayoutOptions, LayoutResult, block_depths, layout_children_of,
             layout_graph, layout_graph_framed, layout_graph_with_extra_spacing,
             layout_predecessors,
         };
@@ -2835,7 +2835,7 @@ mod tests {
         fn with_spacing(spacing_horizontal: f64) -> LayoutOptions {
             LayoutOptions {
                 spacing_horizontal,
-                ..MARKMAP_DEFAULTS
+                ..LAYOUT_DEFAULTS
             }
         }
 
@@ -2860,7 +2860,7 @@ mod tests {
         }
 
         fn make_case(graph: VisibleGraph, frames: Vec<Frame>) -> Case {
-            case_with(graph, frames, MARKMAP_DEFAULTS)
+            case_with(graph, frames, LAYOUT_DEFAULTS)
         }
 
         impl Case {
@@ -3068,7 +3068,7 @@ mod tests {
                 &case.children_of,
                 &case.frames,
                 &case.blocks,
-                &layout_predecessors(graph, &MARKMAP_DEFAULTS),
+                &layout_predecessors(graph, &LAYOUT_DEFAULTS),
             );
             for (unit, exit) in &tree.exits {
                 let target = outlines[case.blocks.blocks[exit.block].frame].unwrap();
@@ -3368,17 +3368,17 @@ mod tests {
             // 枠のない入力 (frames と blocks が空) では、layout_graph_with_extra_spacing と同じ結果 (I3。全部の欄を並びごと to_bits で)。
             // 足す間隔の関数を渡したときも同じで、関数が受ける組も同じ順
             let cases: Vec<(VisibleGraph, LayoutOptions)> = vec![
-                (super::gap_graph(), MARKMAP_DEFAULTS),
-                (super::adopted_graph(), MARKMAP_DEFAULTS),
-                (nested(), MARKMAP_DEFAULTS),
-                (notation_like_graph(), MARKMAP_DEFAULTS),
+                (super::gap_graph(), LAYOUT_DEFAULTS),
+                (super::adopted_graph(), LAYOUT_DEFAULTS),
+                (nested(), LAYOUT_DEFAULTS),
+                (notation_like_graph(), LAYOUT_DEFAULTS),
                 (example1_graph(), with_spacing(10.0)),
                 (
                     super::gap_graph(),
                     LayoutOptions {
                         padding_x: 3.5,
                         spacing_horizontal: 17.25,
-                        ..MARKMAP_DEFAULTS
+                        ..LAYOUT_DEFAULTS
                     },
                 ),
             ];
@@ -3418,7 +3418,7 @@ mod tests {
         fn layout_graph_framed_nested_groups_keep_the_invariants() {
             // nested-groups: dev、backend、frontend の 3 つとも箱 (段 1)。I1 (9 は dev の枠に入らない)、I2 (frontend と backend は
             // 重ならない)、I10 (frontend と backend の枠はラベルの行ごと dev の outline に収まる)
-            let case = nested_groups_with(MARKMAP_DEFAULTS);
+            let case = nested_groups_with(LAYOUT_DEFAULTS);
             assert_eq!(case.blocks.blocks.len(), 3);
             let result = check_boxed("nested-groups", &case);
             let frontend = labeled(outline(&case, &result, case.frame("frontend")));
@@ -3439,7 +3439,7 @@ mod tests {
             // 中心はどれも 0、箱の範囲は ±38.1875 で、中の木を -38.1875 − (-45.1875) = 7 ずらす。
             // よって 3 の矩形の上端は -13.1875 + 7 − 10 = -16.1875、4 は 13.1875 + 7 − 10 = 10.1875、告知は -10。
             // copy の outline は x 264 (= 272 − 8)、y -24.1875 (= -16.1875 − 8)、幅 72 (= 56 + 16)、高さ 46.375 + 16 = 62.375
-            let case = example1_with(MARKMAP_DEFAULTS);
+            let case = example1_with(LAYOUT_DEFAULTS);
             let result = check_boxed("例 1", &case);
             let rects = rects_of(&result);
             assert_eq!((rects[&3].x, rects[&3].y), (272.0, -16.1875));
@@ -3797,7 +3797,7 @@ mod tests {
             // 根が複数の箱 (例 1 の copy。根 3、4 は Joint(copy) の子) の根の間隔は、旧と同じ spacing (同じ親の兄弟の base)。
             // 旧 (枠なしの layout_graph) では 3 と 4 は配置上の親が同じ 2 で、base 5 + 線の太さ (3 の depth 3) 1.375 = 6.375。
             // 新でも Joint(copy) の子どうしで base 5、同じ 6.375。3 と 4 は箱の中の葉なので、矩形の間も 6.375
-            let case = example1_with(MARKMAP_DEFAULTS);
+            let case = example1_with(LAYOUT_DEFAULTS);
             let result = case.run();
             let calls = spacing_calls(&result);
             assert_eq!(calls, vec![(3, 4, 6.375)]);
@@ -3921,11 +3921,11 @@ mod tests {
                     &case.children_of,
                     &case.frames,
                     &case.blocks,
-                    &layout_predecessors(&case.graph, &MARKMAP_DEFAULTS),
+                    &layout_predecessors(&case.graph, &LAYOUT_DEFAULTS),
                 ),
                 &case.blocks,
                 &case.frames,
-                &layout_predecessors(&case.graph, &MARKMAP_DEFAULTS),
+                &layout_predecessors(&case.graph, &LAYOUT_DEFAULTS),
             )
             .unwrap();
             let mut planned: Vec<(u32, u64)> = result
@@ -3971,7 +3971,7 @@ mod tests {
             let calls = &result.flextree_params.spacing;
             assert!(!calls.is_empty());
             for call in calls {
-                let line = MARKMAP_DEFAULTS.line_width.at(depth_of[&call.upper]);
+                let line = LAYOUT_DEFAULTS.line_width.at(depth_of[&call.upper]);
                 assert!(
                     call.value.to_bits() == (5.0 + line).to_bits()
                         || call.value.to_bits() == (10.0 + line).to_bits(),
@@ -3989,10 +3989,10 @@ mod tests {
             // 出口の子 (例 1、notation) と後戻り (例 3) があっても、配置の木ではなく L0 の順
             // layout_placement の入力に graph (L0) がないので、並べ直すのは layout_graph_framed (段 4 の実装で決めた)
             for (name, case) in [
-                ("例 1", example1_with(MARKMAP_DEFAULTS)),
+                ("例 1", example1_with(LAYOUT_DEFAULTS)),
                 ("例 3", example3()),
                 ("notation_like", notation_like()),
-                ("nested-groups", nested_groups_with(MARKMAP_DEFAULTS)),
+                ("nested-groups", nested_groups_with(LAYOUT_DEFAULTS)),
             ] {
                 let result = case.run();
                 let order: Vec<u32> = result.nodes.keys().copied().collect();
@@ -4005,7 +4005,7 @@ mod tests {
             // I8: 同じ入力なら同じ結果 (to_bits)
             for case in [
                 notation_like(),
-                nested_groups_with(MARKMAP_DEFAULTS),
+                nested_groups_with(LAYOUT_DEFAULTS),
                 example2(),
             ] {
                 assert_eq!(result_bits(&case.run()), result_bits(&case.run()));

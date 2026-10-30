@@ -14,7 +14,7 @@ markdag:
 
 ## 要件 %p
 
-## 試作 <!-- markmap: fold --> %p %q
+## 試作 <!-- markdag: fold --> %p %q
 - 画面
 - API
 - 計測

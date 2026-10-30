@@ -1,0 +1,23 @@
+kind: 正常
+checks: >-
+    図の要素に --markdag-text-color を書くと、図の要素とノードの中身の字の色が変わる。表の罫線の既定の色と checkbox の絵の塗りは字の色 (currentColor) なので、一緒に変わる
+render:
+    api: >-
+        markdag/core の render(element, input.md, { theme: 'light', animate: false }) を 1000x700 の要素に描き、図の要素の親 (class app) の中で getComputedStyle を読む。css の手順は <style> を head の末尾に足す
+    theme: light
+steps:
+    - measure: 上書きの前
+    - css: ".app .markdag { --markdag-text-color: #ffd400; }"
+    - measure: 上書きのあと
+expect:
+    diagnostics: []
+    上書きの前:
+        図の要素: { color: "rgb(51, 51, 51)" }
+        ノードの中身: { color: "rgb(51, 51, 51)" }
+        td: { border-top-color: "rgb(51, 51, 51)" }
+        checkbox の絵: { fill: "rgb(51, 51, 51)" }
+    上書きのあと:
+        図の要素: { color: "rgb(255, 212, 0)" }
+        ノードの中身: { color: "rgb(255, 212, 0)" }
+        td: { border-top-color: "rgb(255, 212, 0)" }
+        checkbox の絵: { fill: "rgb(255, 212, 0)" }

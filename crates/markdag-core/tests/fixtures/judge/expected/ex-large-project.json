@@ -3226,10 +3226,8 @@
     ],
     "frontmatter": {
       "title": "新サービス立ち上げ",
-      "markmap": {
-        "initialExpandLevel": 3
-      },
       "markdag": {
+        "initialExpandLevel": 3,
         "relations": {
           "chain": [
             "企画 --> デザイン --> 開発",
