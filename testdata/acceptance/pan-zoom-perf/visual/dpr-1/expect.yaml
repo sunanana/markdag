@@ -1,0 +1,20 @@
+type: 見た目
+kind: 境界
+checks: devicePixelRatio 1 の画面での止まった絵とパンのあとの絵が、0.13.0 と U4 の線で合格
+cells:
+  - S1-E14
+  - S3-E3
+status: 測れない
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: Safari
+  window: devicePixelRatio 1 の画面
+expect:
+  U4 の線: 合格
+  G2: 差 0
+measured:
+  注: このマシンの画面は内蔵も外部も devicePixelRatio 2 で、Safari では撮れない。外の層が整数の px に丸まることは behavior/layer-split-dpr1 (chromium の deviceScaleFactor 1) で測った

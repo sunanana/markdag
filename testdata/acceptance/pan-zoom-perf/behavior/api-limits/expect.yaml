@@ -1,0 +1,58 @@
+type: 挙動
+kind: 境界
+checks: 倍率は 0.05〜8 で止まり、fit と端数の多い panBy の値が 0.13.0 と同じ
+cells:
+  - S1-E12
+  - L1-E12
+status: 測った
+conditions:
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  steps:
+    - fit()
+    - "zoomBy(1000, { x: 800, y: 448 })"
+    - "zoomBy(1e-6, { x: 800, y: 448 })"
+    - "setTransform({ x: 20, y: 540, k: 0.15 }) と panBy(0.37, -0.81) を 10 回"
+expect: &a1
+  fit:
+    x: 48
+    y: 555.1706262121057
+    k: 0.07675819128304583
+  max:
+    x: -77576
+    y: 11617.687499999998
+    k: 8
+  min:
+    x: 310.15
+    y: 517.810546875
+    k: 0.05
+  panned:
+    x: 23.70000000000001
+    y: 531.9000000000005
+    k: 0.15
+measured:
+  improved:
+    fit:
+      x: 48
+      y: 555.1706262121057
+      k: 0.07675819128304583
+    max:
+      x: -77576
+      y: 11617.687499999998
+      k: 8
+    min:
+      x: 310.15
+      y: 517.810546875
+      k: 0.05
+    panned:
+      x: 23.70000000000001
+      y: 531.9000000000005
+      k: 0.15
+  0.13.0: *a1
+  same: true
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

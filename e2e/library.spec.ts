@@ -429,8 +429,11 @@ test.describe('図の操作', () => {
             view.zoomBy(1.5, { x: 100, y: 100 });
             const zoomed = view.getTransform();
             view.setTransform({ x: Number.NaN, y: 0, k: 1 });
+            // 図は外の層 (移動) と図の層 (端数の移動と倍率) の 2 段で描くので、2 つを合わせた変換を読む
+            const pan = document.querySelector<HTMLElement>('#a .mdag-pan');
             const canvas = document.querySelector<HTMLElement>('#a .mdag-canvas');
-            return { replaced, panned, zoomed, afterInvalid: view.getTransform(), style: canvas?.style.transform };
+            const { a, b, c, d, e, f } = new DOMMatrix(pan?.style.transform).multiply(new DOMMatrix(canvas?.style.transform));
+            return { replaced, panned, zoomed, afterInvalid: view.getTransform(), drawn: { a, b, c, d, e, f } };
         });
         expect(result.replaced).toEqual({ x: 10, y: 20, k: 2 });
         expect(result.panned).toEqual({ x: 40, y: -20, k: 2 });
@@ -439,7 +442,7 @@ test.describe('図の操作', () => {
         expect(result.zoomed.x).toBeCloseTo(10);
         expect(result.zoomed.y).toBeCloseTo(-80);
         expect(result.afterInvalid).toEqual(result.zoomed);
-        expect(result.style).toBe(`translate(${result.zoomed.x}px, ${result.zoomed.y}px) scale(${result.zoomed.k})`);
+        expect(result.drawn).toEqual({ a: result.zoomed.k, b: 0, c: 0, d: result.zoomed.k, e: result.zoomed.x, f: result.zoomed.y });
     });
 
     test('表示位置の変化を知らせ、見る人の操作によるものかを見分けられる', async ({ page }) => {

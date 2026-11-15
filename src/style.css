@@ -20,7 +20,15 @@
    スクロールの対象にならない clip を使う (使えないブラウザでは hidden のままになるので、スクロールされたら描画の側で戻す) */
 .mdag-viewport { position: absolute; inset: 0; overflow: hidden; overflow: clip; cursor: grab; }
 .mdag-viewport:active { cursor: grabbing; }
-.mdag-canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+/* 表示位置の移動だけを持つ外の層 (倍率と端数の移動は中の .mdag-canvas が持つ)。合成の層にして、パンの間は描いた絵を描き直さずに動かす。
+   倍率を持たせないのは、合成の層を拡大縮小するとズームのあとの文字がにじむため。大きさは 0 で、押下は中の要素だけが受ける */
+.mdag-pan { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; will-change: transform; }
+/* カーソルはビューポートから図の中へ継承させない。押下と離したときの grab / grabbing の切り替えが図の中の全部の要素に及ぶと、Safari が図の層をまるごと描き直すため。
+   図の中で押せる要素はカーソルを自分で持つか .mdag-node の auto を継ぎ、何もない所ではマウスの下がビューポートなので、見えるカーソルは変わらない */
+.mdag-canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; cursor: auto; }
+/* 図の層の最初の子に敷く、ノードの矩形と枠を囲む地 (位置と大きさは描画の側で入れる)。外の合成の層の中で文字と線の下を不透明にして、
+   層を使わないときの描かれ方に近づける。色は図の地と同じなので見えない。押下は受けない */
+.mdag-ground { position: absolute; left: 0; top: 0; width: 0; height: 0; background: var(--markdag-bg); pointer-events: none; }
 /* svg の層は 1px 四方にして、はみ出した中身を描かせる (寸法を 0 にすると Chromium では描画されない)。層そのものはクリックを受けない */
 .mdag-frames, .mdag-edges, .mdag-controls { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .mdag-nodes { position: absolute; left: 0; top: 0; }
@@ -198,6 +206,23 @@
 .mdag-legend li { display: flex; align-items: center; gap: 6px; }
 .mdag-legend-note { color: var(--markdag-muted); margin-bottom: 4px; }
 .mdag-legend-chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--markdag-border); }
+
+/* 引いた倍率のズームの間の代わりの絵 (LoD。図の要素の data-lod は描画の側が付け外しする)。倍率が変わるたびに全部の文字を描き直すと重いので、
+   ノードの箱の中身 (文字、タグ、ロゴ、タスクの印、詳細の印) とノード番号を隠し、箱に重ねた疑似要素に、行に見える小さな画像 (幅 1、高さ 18 の
+   透明な画像に、既定の文字の色を 35% にした高さ 8 の帯。暗いテーマは明るい帯) を縦に繰り返して敷く。CSS のグラデーションの帯は描くのが重いので画像にする。
+   箱の大きさは変えない (visibility で隠し、疑似要素は位置を持たせて並びに入れない)。箱の地と影 (使う側が付けるものも)、色の帯、線、枠は残す */
+.markdag[data-lod] .mdag-box > :not(.mdag-bands), .markdag[data-lod] .mdag-id { visibility: hidden; }
+/* 箱の中でフォーカスを持つ要素 (リンク、詳細の印のボタンなど) を含む中身は、visibility で隠すとフォーカスが外れる (ブラウザが body へ移し、
+   LoD が外れても戻らない) ので、見えるままにして、描く範囲を空に切り抜く。押下も受けない (LoD の間の押下は、ほかの中身と同じく箱が受ける)。
+   opacity: 0 で隠すと、Chromium でほかの箱の帯の縁の画素が変わったので、切り抜きにする (絵は隠したときと同じ) */
+.markdag[data-lod] .mdag-box > :not(.mdag-bands):focus-within { visibility: visible; clip-path: inset(50%); pointer-events: none; }
+.markdag[data-lod] .mdag-box::before {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAASCAYAAACaV7S8AAAAE0lEQVR42mNgwAuMjY0jiSGwAAAtIQeRoRRPUwAAAABJRU5ErkJggg==") 0 0 / 100% 18px repeat-y;
+}
+.markdag.markdag-dark[data-lod] .mdag-box::before { background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAASCAYAAACaV7S8AAAAFElEQVR42mNgwAvevXsXSQyBBQAA80MZGZcueNAAAAAASUVORK5CYII="); }
+/* 色の帯は画像の上に描く (位置を持たせると、重ねた疑似要素より後に描かれる) */
+.markdag[data-lod] .mdag-bands { position: relative; }
 
 /* 図の出口の目印 (外の層が図のメソッドで付ける。閲覧の図には付かない)。
    選んだノードと付け替え先のノードは、箱の外に描く枠 (outline と box-shadow) で示す。

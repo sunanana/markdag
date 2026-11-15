@@ -1,0 +1,26 @@
+type: 見た目
+kind: 境界
+checks: いちばん寄せた倍率 (8 倍) の止まった絵が、0.13.0 と U4 の線で合格か許した差と同じ。G2 は差 0
+cells:
+  - S1-E12
+  - S1-E14
+status: 測っていない
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  steps:
+    - op: setTransform
+      x: -2080
+      y: -9600
+      k: 8
+expect:
+  U4 の線: 32/255 を超える差 0 画素で、差のある画素 0.2% 以下。超えたら許した改善後の画像 (records/accepted-diffs.md) と sha256 で同じ
+  G2: 差 0
+  acceptedSha256: 882465408552fbc759900c4309a83dfcc69adc7f5255ee1139d4d35078bcd795
+measured:
+  注: 測っていない (受け入れテストで初めて撮る)。倍率が 8 で止まることは behavior/api-limits で測った

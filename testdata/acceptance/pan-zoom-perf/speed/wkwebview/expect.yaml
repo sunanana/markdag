@@ -1,0 +1,38 @@
+type: 速さ
+kind: 正常
+checks: Tauri と同じ WKWebView (確認用のアプリ) でも、全体の倍率のパンとドラッグが 60fps 近く
+cells:
+  - S2-E2
+  - S3-E2
+  - S3-E3
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  page: docs/ignore/feature/pan-zoom-perf/records/visual-2/pages/improved.html
+  browser: tools/wkwebview-app/ (WKWebView、既定の設定)
+  window: ページの領域 1600 x 896、devicePixelRatio 2
+  start:
+    x: 48.000000000000114
+    y: 556.16270023467
+    k: 0.07672686460565248
+  operation: 頁の中の合成のドラッグ (probe.ts の pan)。60 フレーム、20 フレームごとに向きを変え、正味 (200, 120) 動く。ドラッグは cliclick
+expect:
+  fps: 57 以上 (2 回とも)
+  無効の回: 人の入力や前面の変化が混じった回、操作が図に効かなかった回は無効にして 1 度だけやり直す (製品の不合格と分ける)
+measured:
+  パン:
+    - fps: 60.85
+      p95Ms: 17
+      maxMs: 18
+    - fps: 59.52
+      p95Ms: 17
+      maxMs: 25
+  ドラッグ:
+    - fps: 60.03
+      p95Ms: 18
+      maxMs: 27
+    - fps: 59.93
+      p95Ms: 18
+      maxMs: 23
+  0.13.0: 2.33 / 2.34fps
+record: docs/ignore/feature/pan-zoom-perf/records/wkwebview/speed-improved/speed-results.json

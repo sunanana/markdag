@@ -1,0 +1,67 @@
+type: 挙動
+kind: 非同期
+checks: 枝の開閉の配置の動き (350ms) の途中でドラッグしても、動きのあとのノードの位置と表示位置が 0.13.0 と同じ
+cells:
+  - S7-E1
+  - S7-E14
+  - S3-E13
+  - S2-E2
+forbidden:
+  - S7-E1
+status: 測った
+conditions:
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  steps:
+    - "setTransform({ x: 20, y: 540, k: 0.15 })"
+    - "setOptions({ animate: true })、setFolded([38])"
+    - 60ms 後に押して 6 コマで (90, 30) 動かして離す
+    - 600ms 待つ
+expect:
+  transform:
+    x: 335
+    y: 645
+    k: 0.15
+  folded:
+    - 38
+  rects:
+    "1":
+      - 336.2
+      - 643.5
+    "2":
+      - 380.15
+      - 380.106
+    "3":
+      - 401.75
+      - -121.354
+    "38":
+      - 864.8
+      - 901.328
+measured:
+  improved:
+    transform:
+      x: 335
+      y: 645
+      k: 0.15
+    folded:
+      - 38
+    rects:
+      "1":
+        - 336.2
+        - 643.5
+      "2":
+        - 380.15
+        - 380.106
+      "3":
+        - 401.75
+        - -121.354
+      "38":
+        - 864.8
+        - 901.328
+  same: true
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

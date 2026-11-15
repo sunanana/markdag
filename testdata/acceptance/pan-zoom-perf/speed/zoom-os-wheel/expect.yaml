@@ -1,0 +1,21 @@
+type: 速さ
+kind: 正常
+checks: 本物の OS のスクロール (2 本指) のズームも 55fps 以上
+cells:
+  - S1-E4
+  - S5-E4
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  page: docs/ignore/feature/pan-zoom-perf/records/lod/pages/ (LoD を入れたときの頁。ズームの道筋は今と同じ)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  operation: os-wheel.swift で連続のホイール (lod.ts os-speed)
+expect:
+  fps: 55 以上 (2 回とも)
+  無効の回: 人の入力や前面の変化が混じった回、操作が図に効かなかった回は無効にして 1 度だけやり直す (製品の不合格と分ける)
+measured:
+  全体の倍率: 59.94 / 58.47fps
+  0.15 倍: 60.00 / 59.97fps
+  記録: records/lod.md
+record: docs/ignore/feature/pan-zoom-perf/records/lod.md

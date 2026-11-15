@@ -1,6 +1,6 @@
 {
     "name": "markdag",
-    "version": "0.13.0",
+    "version": "0.14.0",
     "description": "Turn Markdown into a DAG diagram",
     "license": "MIT",
     "repository": {
@@ -64,6 +64,7 @@
         "judge:new": "vite-node scripts/judge/run.ts --candidate new --only parsed",
         "judge:snapshot": "vite-node scripts/judge/snapshot-old.ts",
         "test:e2e": "playwright test",
+        "test:safari": "vite-node e2e-safari/run.ts",
         "typecheck": "tsc --noEmit",
         "preview": "vite --open /docs/ignore/preview/index.html"
     },

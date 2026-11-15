@@ -1,0 +1,40 @@
+type: 速さ
+kind: 正常
+checks: 本物のマウスのドラッグで、押した直後と離した直後に層をまるごと描き直さない (カーソルの切り替えで止まらない)
+cells:
+  - S1-E1
+  - S2-E2
+  - S3-E2
+  - S3-E3
+  - S4-E14
+forbidden:
+  - S1-E1
+  - S3-E3
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  page: docs/ignore/feature/pan-zoom-perf/records/runs/cursor/pages/ (改善した描き方。カーソルの指定あり)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  start:
+    x: 48.000000000000114
+    y: 556.16270023467
+    k: 0.07672686460565248
+  operation: cliclick の本物のドラッグ。押して 1000ms 待ち、20 回で (200, 100) 動かし、離す前に 1000ms 待つ。recordFrames(watchInput) が本物の mousedown と mouseup から 300ms の間に始まったフレームの最長の間隔を出す
+expect:
+  fps: 57 以上 (2 回とも)
+  押した直後の最長フレーム: 34ms 以下
+  離した直後の最長フレーム: 34ms 以下
+  無効の回: 人の入力や前面の変化が混じった回、操作が図に効かなかった回は無効にして 1 度だけやり直す (製品の不合格と分ける)
+measured:
+  fps:
+    - fps: 59.99
+      p95Ms: 17
+      maxMs: 20
+    - fps: 60
+      p95Ms: 18
+      maxMs: 24
+  押した直後と離した直後: 1 回目 17 / 17ms、2 回目 17 / 18ms (records/runs/cursor/speed-table.txt)
+  zu の上書き: 17 / 18ms、17 / 17ms
+  指定を打ち消した対照 (0.13.0 と同じ止まり): 押した直後 404〜449ms、離した直後 17〜324ms
+record: docs/ignore/feature/pan-zoom-perf/records/runs/cursor/speed-table.txt

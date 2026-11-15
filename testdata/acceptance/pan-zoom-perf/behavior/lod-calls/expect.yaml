@@ -1,0 +1,38 @@
+type: 挙動
+kind: 禁止
+checks: 操作でない変化 (setTransform、fit、focusNode) では LoD を使い始めない。zoomBy は使う。パンは待ちを掛け直さない。LoD を使わない倍率の zoomBy では付かない
+cells:
+  - L1-E12
+  - L2-E12
+  - L2-E2
+  - L2-E14
+  - L1-E4
+forbidden:
+  - L1-E12
+  - L2-E2
+  - L1-E4
+status: 測った
+conditions:
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+expect:
+  setTransformSmall: false
+  fit: false
+  focusNodeSmall: false
+  zoomBy: true
+  panAt100: true
+  panAt160: true
+  offAfterZoomByMs: 183〜250 (パンでは延びない)
+  zoomByAtScale1: false
+measured:
+  setTransformSmall: false
+  fit: false
+  focusNodeSmall: false
+  zoomBy: true
+  panAt100: true
+  panAt160: true
+  offAfterZoomByMs: 214
+  zoomByAtScale1: false
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

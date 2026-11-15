@@ -658,6 +658,10 @@ Methods of `MarkdagView` (also reachable as `diagram.view`):
 | `groupLogo(id)` | A new element with the logo of the group's `icon`, as in the legend: the SVG or the emoji, the text as written when the logo cannot be resolved, or an empty placeholder while its SVG is pending. `null` for a group without `icon` and for an unknown id. When the SVG arrives, `onIconSvg` is called; call `groupLogo` again to get it |
 | `destroy()` | Remove the diagram and its listeners |
 
+### Zooming at small scales
+
+While the scale is changed by zooming (wheel, pinch or `zoomBy`) and the details text (13px) would be drawn 8 screen pixels high or less (a scale of about 0.31 when `devicePixelRatio` is 2, about 0.62 when it is 1), the diagram element gets `data-lod` and each node box shows gray row-like bands instead of its contents (text, tags, logos, task and details marks), and node numbers are hidden. This keeps each zoom frame light on documents with much text. Boxes keep their size, background, shadow and color bands, and lines and frames are drawn as usual. The text comes back 200 ms after the scale stops changing; while the bands are shown they stay until the text would be more than 9 pixels high, so zooming back and forth near that scale does not flicker. One-step moves (`setTransform`, `fit`, `focusNode`) do not switch to the bands. This is always on, also with `interaction: 'edit'`; focus inside a box stays where it is. The bands are a `data:` image, so a Content Security Policy must allow `img-src data:`.
+
 ### View callbacks
 
 These are passed to the `MarkdagView` constructor, or added later with `view.addHooks`. `render` forwards `onFoldChange`, `onTransform` and `onLayout` from its options, and calls the [hooks](#hooks) the document declared with the same events.

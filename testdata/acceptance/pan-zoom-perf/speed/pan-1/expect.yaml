@@ -1,0 +1,24 @@
+type: 速さ
+kind: 正常
+checks: 倍率 1 のパンも描き直さずに動く
+cells:
+  - S3-E2
+forbidden:
+  - S3-E2
+status: 測っていない
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  start:
+    x: -260
+    y: -1200
+    k: 1
+  operation: 頁の中の合成のドラッグ (probe.ts の pan)。60 フレーム、20 フレームごとに向きを変え、正味 (200, 120) 動く
+expect:
+  fps: 57 以上 (2 回とも)
+  p95: 20ms 以下
+  無効の回: 人の入力や前面の変化が混じった回、操作が図に効かなかった回は無効にして 1 度だけやり直す (製品の不合格と分ける)
+measured:
+  注: 改善したあとはこの倍率で測っていない (受け入れテストで初めて測る)。0.13.0 の値は records/baseline.md

@@ -1,0 +1,194 @@
+type: 挙動
+kind: 正常
+checks: 状態 S2 に置いて出来事 E1〜E14 を 1 つずつ送り、表示位置と閉じた枝と吹き出しが 0.13.0 と同じ、外の層が画素の格子にあり外と内を合わせた移動が Math.fround(公開の移動)、LoD の付け外しが states.md の L 表のとおり、頁の誤りなし
+cells:
+  - S2-E1
+  - S2-E2
+  - S2-E3
+  - S2-E4
+  - S2-E5
+  - S2-E6
+  - S2-E7
+  - S2-E8
+  - S2-E9
+  - S2-E10
+  - S2-E11
+  - S2-E12
+  - S2-E13
+  - S2-E14
+forbidden: []
+status: 測った
+conditions:
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  置き方: tools/examples-behavior.ts の putState (マスごとに頁を読み直す)
+  出来事: tools/examples-behavior.ts の sendEvent。E10 はページの領域を 1200 x 700 に、E12 は setTransform、E14 は 400ms 待つ
+expect:
+  transformSameAs0130: true
+  foldedSameAs0130: true
+  popoverSameAs0130: true
+  outerOnGrid: true
+  sumMatchesFround: true
+  errors: []
+measured:
+  rows:
+    - cell: S2-E1
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E2
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E3
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E4
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: true
+        later250: false
+      errors: []
+    - cell: S2-E5
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: true
+        later250: false
+      errors: []
+    - cell: S2-E6
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E7
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E8
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E9
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E10
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E11
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E12
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: true
+        later250: false
+      errors: []
+    - cell: S2-E13
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+    - cell: S2-E14
+      transformSameAs0130: true
+      foldedSameAs0130: true
+      popoverSameAs0130: true
+      outerOnGrid: true
+      sumMatchesFround: true
+      lod:
+        before: false
+        after: false
+        later250: false
+      errors: []
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-sweep.json

@@ -1,0 +1,37 @@
+type: 速さ
+kind: 正常
+checks: 全体の倍率のホイールのズームが、LoD で 55fps 以上
+cells:
+  - S1-E4
+  - S5-E4
+  - S5-E14
+  - L1-E4
+  - L2-E4
+  - L2-E14
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  interaction: view
+  start:
+    x: 48.000000000000114
+    y: 556.16270023467
+    k: 0.07672686460565248
+  operation: 頁の中の合成のホイール (lod.ts speed)。30 フレーム、deltaY 8、20 フレームごとに寄せと引きを替える
+expect:
+  fps: 55 以上 (2 回とも)
+  LoD: ズームの間の 30 回のホイールの全部で付く
+  無効の回: 人の入力や前面の変化が混じった回、操作が図に効かなかった回は無効にして 1 度だけやり直す (製品の不合格と分ける)
+measured:
+  fps:
+    - fps: 58.48
+      p95Ms: 18
+      maxMs: 30
+    - fps: 57.47
+      p95Ms: 18
+      maxMs: 39
+  LoD: 30 / 30 (2 回とも)
+  0.13.0: 3.09fps (records/runs/baseline-2/)
+record: docs/ignore/feature/pan-zoom-perf/records/lod-fix/speed-rerun/speed-results.json

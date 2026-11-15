@@ -1,0 +1,49 @@
+type: 挙動
+kind: 正常
+checks: "図の DOM の形: ビューポートの下に外の層 (.mdag-pan) が 1 つ入り、その下に .mdag-canvas。.mdag-canvas の最初の子は地 (.mdag-ground)"
+cells:
+  - S1-E14
+status: 測った
+conditions:
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+expect: &a1
+  viewportChildren:
+    - mdag-pan
+  panChildren:
+    - mdag-canvas
+  canvasChildren:
+    - mdag-ground
+    - mdag-frames
+    - mdag-edges
+    - mdag-nodes
+    - mdag-controls
+  panWillChange: transform
+  canvasCursor: auto
+  viewportCursor: grab
+  groundBackground: rgb(255, 255, 255)
+  groundPointerEvents: none
+  rootBackground: "#ffffff"
+measured:
+  improved: *a1
+  0.13.0:
+    viewportChildren:
+      - mdag-canvas
+    panChildren: null
+    canvasChildren:
+      - mdag-frames
+      - mdag-edges
+      - mdag-nodes
+      - mdag-controls
+    panWillChange: null
+    canvasCursor: grab
+    viewportCursor: grab
+    groundBackground: null
+    groundPointerEvents: null
+    rootBackground: "#ffffff"
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

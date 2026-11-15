@@ -1,0 +1,71 @@
+type: 見た目
+kind: 正常
+checks: 代表の場面 far-pan-fit-light の止めた直後と 5 秒後の絵が、0.13.0 と U4 の線で合格か許した差と同じ。合成の層を切った描き方は 0.13.0 と差 0 (G2)
+cells:
+  - S1-E1
+  - S2-E2
+  - S3-E2
+  - S3-E3
+  - S4-E14
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  theme: light
+  appCss: なし
+  steps:
+    - op: setTransform
+      x: 48.000000000000114
+      y: 556.16270023467
+      k: 0.07672686460565248
+    - op: pan
+      x: 1400
+      y: 600
+      stepX: -60
+      stepY: -15
+      frames: 20
+    - op: pan
+      x: 1400
+      y: 600
+      stepX: -60
+      stepY: -15
+      frames: 20
+    - op: pan
+      x: 200
+      y: 300
+      stepX: 60
+      stepY: 15
+      frames: 20
+    - op: pan
+      x: 200
+      y: 300
+      stepX: 45
+      stepY: 12.5
+      frames: 20
+  expectedTransform:
+    x: -252
+    y: 506.16270023466996
+    k: 0.07672686460565248
+  capture: screencapture -l で撮り、四隅の目印で切り抜く。手順のあと 5 フレームと 1.5 秒で t0、そのあと 5 秒と 2 フレームで t5
+expect:
+  U4 の線: 32/255 を超える差 0 画素で、差のある画素 0.2% 以下。超えたら許した改善後の画像 (records/accepted-diffs.md) と sha256 で同じ
+  G2: 合成の層を切った描き方と 0.13.0 が差 0
+  acceptedSha256: 85543b014d301ea35f60cd066d946a422847b93e6968a69f69a8365be0bd1fc4
+measured:
+  improvedT0Sha256: 85543b014d301ea35f60cd066d946a422847b93e6968a69f69a8365be0bd1fc4
+  sameAsAccepted: true
+  rows:
+    - time: t0
+      直す前の改善との差: 0
+      G2: 0
+    - time: t5
+      直す前の改善との差: 0
+      G2: 0
+record:
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/compare.md
+  - docs/ignore/feature/pan-zoom-perf/records/visual-2/table.md

@@ -1,0 +1,42 @@
+type: 挙動
+kind: 正常
+checks: GUI 編集のモードで、全体の倍率のホイールの間は LoD が付き、最後のホイールから 200ms (± 1 フレーム) で外れる
+cells:
+  - L1-E4
+  - L2-E4
+  - L2-E14
+  - S5-E4
+  - S5-E14
+status: 測った
+conditions:
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  interaction: edit
+  steps:
+    - fit()
+    - ホイール 10 回 (deltaY ±8、1 コマごと)
+    - 400ms 待つ
+expect:
+  ホイールの間: 10 回とも data-lod あり
+  外れる時刻: 最後のホイールから 183〜217ms
+  400ms 後: data-lod なし
+measured:
+  interaction: edit
+  during:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  removedAfterLastWheelMs: 201
+  lodAfter400: false
+record:
+  - docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/speed-rerun/speed-results.json (Safari で 201〜203ms)

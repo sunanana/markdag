@@ -1,0 +1,42 @@
+type: 見た目
+kind: 非同期
+checks: 乱数で作った長い操作の列 (パン、ズーム、OS のスクロール、乗せる、押す、文字の選択、タブ、しまって戻す、層の作り直し) のあとも、開き直して同じ状態に置いた絵と、凡例と吹き出しの外で 32 を超える差がない (太いタイルの疑い 0)
+cells:
+  - S1-E1
+  - S1-E4
+  - S1-E7
+  - S1-E8
+  - S1-E13
+  - S2-E3
+  - S3-E2
+  - S3-E3
+  - S3-E13
+  - S5-E4
+  - S5-E14
+  - S7-E14
+  - S8-E1
+  - S8-E8
+  - L2-E1
+  - L2-E2
+  - L2-E14
+forbidden:
+  - S3-E2
+  - S5-E4
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  page: 形 4 と LoD を直したあとの改善した頁
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  runs: 外部の画面で 7 本 (750 操作、区切り 60)、内蔵の画面 (XDR) で 3 本 (360 操作、区切り 30)。3 本 + 1 本は GPU の使用率 99〜100% の負荷あり
+  tool: tools/bold-hunt.ts
+expect:
+  太いタイルの疑い: 0 (凡例と吹き出しの外の 32 を超える差が 1,000 画素以上か、128 画素四方の升で 300 以上を疑いとする)
+  判定の限り: 本物の実装で壊れを描かせられていないので、捕まえる力は確認できず (G3)
+measured:
+  疑い: 0 / 90 区切り
+  乱れ: 0 回で判定
+  記録: records/bold-tiles.md、records/bold-tiles-xdr.md
+record:
+  - docs/ignore/feature/pan-zoom-perf/records/bold-tiles.md
+  - docs/ignore/feature/pan-zoom-perf/records/bold-tiles-xdr.md

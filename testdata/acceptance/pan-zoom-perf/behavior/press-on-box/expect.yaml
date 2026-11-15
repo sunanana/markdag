@@ -1,0 +1,54 @@
+type: 挙動
+kind: 禁止
+checks: "押下でパンを始める所が 0.13.0 と同じ: 閲覧のモードの箱 (文字の外) はパン、GUI 編集のモードの箱と、どちらのモードの文字 (.mdag-content) はパンしない"
+cells:
+  - S1-E1
+  - S2-E2
+forbidden:
+  - S1-E1
+  - S2-E2
+status: 測った
+conditions:
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  steps:
+    - "setTransform({ x: 20, y: 540, k: 0.15 })"
+    - 箱そのものが当たる点 / 文字の中心で、押して (40, 20) 動かして離す
+expect:
+  boxView:
+    moved: true
+    point:
+      x: 124
+      y: 782
+  boxEdit:
+    moved: false
+    point:
+      x: 124
+      y: 782
+  textView:
+    moved: false
+  textEdit:
+    moved: false
+measured:
+  improved:
+    boxView:
+      moved: true
+      point:
+        x: 124
+        y: 782
+    boxEdit:
+      moved: false
+      point:
+        x: 124
+        y: 782
+    textView:
+      moved: false
+    textEdit:
+      moved: false
+  same: true
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

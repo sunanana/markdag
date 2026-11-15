@@ -1,0 +1,128 @@
+/* zu の src/theme/markdagTheme.ts の markdagThemeCss を写したもの (2026-11-05 に読んだ値。承認した絵を撮ったときと同じものを使うため、zu に合わせて書き換えない。カーソルの上書きは頁を作る部品が zu の形で入れる) */
+.markdag.zu-markdag:not(.markdag-dark){--markdag-bg:#f5f5f5;--markdag-panel:#ffffff;--markdag-border:#d0d7de;--markdag-text:#24292f;--markdag-muted:#656d76;--markmap-text-color:#24292f;--markmap-a-color:#0969da;--markmap-a-hover-color:#0969da;--markmap-code-bg:#eaeef2;--markmap-code-color:#24292f;--markmap-highlight-bg:#fff3b0}
+.markdag.zu-markdag:not(.markdag-dark) .mdag-content pre code.hljs{
+  display: block;
+  overflow-x: auto;
+  padding: 1em
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content code.hljs{
+  padding: 3px 5px
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs{
+  color: #24292e;
+  background: #ffffff
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-doctag,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-keyword,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-meta .hljs-keyword,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-template-tag,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-template-variable,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-type,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-variable.language_{
+  
+  color: #d73a49
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-title,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-title.class_,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-title.class_.inherited__,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-title.function_{
+  
+  color: #6f42c1
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-attr,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-attribute,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-literal,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-meta,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-number,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-operator,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-variable,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-selector-attr,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-selector-class,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-selector-id{
+  
+  color: #005cc5
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-regexp,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-string,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-meta .hljs-string{
+  
+  color: #032f62
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-built_in,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-symbol{
+  
+  color: #e36209
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-comment,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-code,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-formula{
+  
+  color: #6a737d
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-name,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-quote,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-selector-tag,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-selector-pseudo{
+  
+  color: #22863a
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-subst{
+  
+  color: #24292e
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-section{
+  
+  color: #005cc5;
+  font-weight: bold
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-bullet{
+  
+  color: #735c0f
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-emphasis{
+  
+  color: #24292e;
+  font-style: italic
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-strong{
+  
+  color: #24292e;
+  font-weight: bold
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-addition{
+  
+  color: #22863a;
+  background-color: #f0fff4
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-deletion{
+  
+  color: #b31d28;
+  background-color: #ffeef0
+}.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-char.escape_,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-link,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-params,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-property,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-punctuation,.markdag.zu-markdag:not(.markdag-dark) .mdag-content .hljs-tag{
+  
+  
+}
+.markdag.zu-markdag:not(.markdag-dark) .mdag-content pre>code.hljs{background:var(--markmap-code-bg)}
+.markdag.zu-markdag.markdag-dark{--markdag-bg:#1e1e1e;--markdag-panel:#1e1e1e;--markdag-border:#30363d;--markdag-text:#e6edf3;--markdag-muted:#8b949e;--markmap-text-color:#e6edf3;--markmap-a-color:#58a6ff;--markmap-a-hover-color:#58a6ff;--markmap-code-bg:#2d333b;--markmap-code-color:#e6edf3;--markmap-highlight-bg:#5c4a00}
+.markdag.zu-markdag.markdag-dark .mdag-content pre code.hljs{
+  display: block;
+  overflow-x: auto;
+  padding: 1em
+}.markdag.zu-markdag.markdag-dark .mdag-content code.hljs{
+  padding: 3px 5px
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs{
+  color: #c9d1d9;
+  background: #0d1117
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-doctag,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-keyword,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-meta .hljs-keyword,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-template-tag,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-template-variable,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-type,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-variable.language_{
+  
+  color: #ff7b72
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-title,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-title.class_,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-title.class_.inherited__,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-title.function_{
+  
+  color: #d2a8ff
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-attr,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-attribute,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-literal,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-meta,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-number,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-operator,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-variable,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-selector-attr,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-selector-class,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-selector-id{
+  
+  color: #79c0ff
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-regexp,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-string,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-meta .hljs-string{
+  
+  color: #a5d6ff
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-built_in,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-symbol{
+  
+  color: #ffa657
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-comment,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-code,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-formula{
+  
+  color: #8b949e
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-name,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-quote,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-selector-tag,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-selector-pseudo{
+  
+  color: #7ee787
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-subst{
+  
+  color: #c9d1d9
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-section{
+  
+  color: #1f6feb;
+  font-weight: bold
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-bullet{
+  
+  color: #f2cc60
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-emphasis{
+  
+  color: #c9d1d9;
+  font-style: italic
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-strong{
+  
+  color: #c9d1d9;
+  font-weight: bold
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-addition{
+  
+  color: #aff5b4;
+  background-color: #033a16
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-deletion{
+  
+  color: #ffdcd7;
+  background-color: #67060c
+}.markdag.zu-markdag.markdag-dark .mdag-content .hljs-char.escape_,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-link,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-params,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-property,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-punctuation,.markdag.zu-markdag.markdag-dark .mdag-content .hljs-tag{
+  
+  
+}
+.markdag.zu-markdag.markdag-dark .mdag-content pre>code.hljs{background:var(--markmap-code-bg)}
+.markdag.zu-markdag .mdag-node[data-task] .mdag-content{-webkit-user-select:none;user-select:none}
+.markdag.zu-markdag .mdag-content mark[data-zu-find-mark]{background:var(--zu-find-match);color:inherit}
+.markdag.zu-markdag .mdag-content mark[data-zu-find-mark].zu-find-current{background:var(--zu-find-current)}

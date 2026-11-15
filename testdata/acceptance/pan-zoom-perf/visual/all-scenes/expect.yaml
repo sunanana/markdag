@@ -1,0 +1,37 @@
+type: 見た目
+kind: 正常
+checks: 場面 66 組 (11 種類 x 6 倍率、明るいと暗い) と使う側の CSS の 36 組 (dags-viewer、projects-dag、zu。印の JavaScript あり) の全部が、U4 の線で合格か許した差と同じ。G2 は全部差 0
+cells:
+  - S1-E7
+  - S1-E9
+  - S1-E11
+  - S1-E12
+  - S5-E14
+  - S8-E7
+  - L1-E9
+  - L1-E11
+  - L1-E12
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  scenes: docs/ignore/feature/pan-zoom-perf/records/visual-2/conditions.json と docs/ignore/feature/pan-zoom-perf/records/visual-2-apps/conditions.json
+  scales: fit (0.077)、0.15、0.3、0.87、1、1.5
+  themes: 明るい、暗い
+  appCss: dags-viewer、projects-dag、zu (tools/app-css/)
+expect:
+  U4 の線: 全部の組が合格か、許した改善後の画像と sha256 で同じ (判断待ち 0)
+  G2: 全部差 0
+measured:
+  visual-2: "210 行: 合格 70、許した差と同じ 16、判断待ち 124 は 2026-11-09 に全部許した。G2 は 210 行とも差 0"
+  visual-2-apps: G2 は 48 行とも差 0。判断待ち 19 組は 2026-11-09 に許した
+  LoD を入れたあと: 204 行とも visual-2 と sha256 で同じ (records/lod.md)
+record:
+  - docs/ignore/feature/pan-zoom-perf/records/visual-2/table.md
+  - docs/ignore/feature/pan-zoom-perf/records/visual-2-apps/table.md
+  - docs/ignore/feature/pan-zoom-perf/records/accepted-diffs.md

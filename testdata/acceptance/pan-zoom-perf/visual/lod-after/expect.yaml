@@ -1,0 +1,27 @@
+type: 見た目
+kind: 正常
+checks: LoD を外したあと (止まったあと) の絵は、LoD を使わなかったときと同じ (0.13.0 と U4 の線、G2 は差 0)
+cells:
+  - L2-E14
+  - S5-E14
+forbidden:
+  - L2-E14
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  operation: ズームの操作を止め、5 フレームと 1.5 秒待って撮る (lod.ts shots の after)。閲覧と GUI 編集、fit / 0.15 / 0.3 / 1 の明るいと fit の暗い
+expect:
+  G2: 切った描き方と 0.13.0 が差 0
+  直す前: 位置がそろう手順 (matrix run) で直す前の改善と差 0
+measured:
+  G2: 10 / 10 差 0 (lod.ts shots)
+  位置がそろう手順: 閲覧の代表 24 / 24、GUI 編集と暗い 12 / 12 で直す前と差 0
+record:
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/compare.md
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/edit-check/compare.md

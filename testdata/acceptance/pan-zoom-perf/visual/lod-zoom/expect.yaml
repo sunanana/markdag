@@ -1,0 +1,66 @@
+type: 見た目
+kind: 正常
+checks: LoD を使うズームの間の絵 (箱の中身を行に見える帯に替える)。承認した絵と同じ
+cells:
+  - L1-E4
+  - L2-E4
+  - L2-E2
+  - L2-E11
+  - L2-E13
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  operation: 100ms ごとに寄せと引きの 1 組を送るホイールを続けながら 2 秒後に撮る (lod.ts shots の zoom)
+  scales: fit、0.15、0.3
+  themes: 明るい、暗い
+  appCss: なし、dags-viewer、projects-dag、zu
+expect:
+  絵: 下の承認する絵と同じ (sha256)。ズームの位置は回ごとに 1e-12 ほど違うので、受け入れテストでは U4 の線で比べる
+measured:
+  images:
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-view-fit-light-zoom.png
+      sha256: 27173ef3d2672f54b539aac6ee185c28b0c21bfaf97bfd64df1dec9f5409b949
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-view-0.15-light-zoom.png
+      sha256: 57da921ca745d74933ee35ae9306ff54fb14ff3eb90026c8b5a78d222e2fb6ce
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-view-0.3-light-zoom.png
+      sha256: fd1926b29d2e7cb0524a6d6fc13517c3a67724b4a675921972e9c8ad592f5f7e
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-view-fit-dark-zoom.png
+      sha256: 23dcc63db1d3bac202265fd458a9cc0d93c765be52c68a8dc96a464d77f0c092
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-edit-fit-light-zoom.png
+      sha256: 27173ef3d2672f54b539aac6ee185c28b0c21bfaf97bfd64df1dec9f5409b949
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-edit-0.15-light-zoom.png
+      sha256: 57da921ca745d74933ee35ae9306ff54fb14ff3eb90026c8b5a78d222e2fb6ce
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/lod-0.15-dark-zoom.png
+      sha256: 1384e4e50e0826eb40e0c65b8984e0aa5f338b436ea3cdeacc2017db94a1b12c
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/lod-0.3-dark-zoom.png
+      sha256: 9e95774b61ca49d2bc6241816f7d91b67173b0172853a88191ef1e3fceb5f0b8
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-dags-viewer-fit-light-zoom.png
+      sha256: add7324b23c5073e126b0ca7c6cb7b164f92c849ccbd8cb1a65bcb16d21de9ca
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-dags-viewer-fit-dark-zoom.png
+      sha256: 33d520c3f420e3ba8a7cdf8bf48f56874a43c5a8aec44690e8c60e0ce739856d
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-projects-dag-fit-dark-zoom.png
+      sha256: e5b3038c8a5e20906187be6aaef7fba073a10157b4a65908be507dcd068682fb
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-zu-fit-light-zoom.png
+      sha256: 95ef65baa481d132d89fa63fcc2297c09ce0ee685044eb19fd847c5d2d3598b0
+    - image: docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-zu-fit-dark-zoom.png
+      sha256: d3fbf905221275657643a8251c3c862e87ef35800194adf7b787ccdfeab8b7c4
+approve:
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-view-fit-light-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-view-0.15-light-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-view-0.3-light-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-view-fit-dark-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-edit-fit-light-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/stills/shots/new-edit-0.15-light-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/lod-0.15-dark-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/lod-0.3-dark-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-dags-viewer-fit-light-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-dags-viewer-fit-dark-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-projects-dag-fit-dark-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-zu-fit-light-zoom.png
+  - docs/ignore/feature/pan-zoom-perf/records/lod/stills/shots/app-zu-fit-dark-zoom.png
+record:
+  - docs/ignore/feature/pan-zoom-perf/records/lod-fix/compare.md
+  - docs/ignore/feature/pan-zoom-perf/records/compare/lod.html

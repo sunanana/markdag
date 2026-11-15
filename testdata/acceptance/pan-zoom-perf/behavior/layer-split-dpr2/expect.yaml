@@ -1,0 +1,66 @@
+type: 挙動
+kind: 正常
+checks: devicePixelRatio 2 で、外の層の移動は 1/2 px の格子に丸め、残りの端数と倍率を内の層が持つ。合わせた移動は Math.fround(公開の移動)。端数の多い panBy の繰り返しでも同じ
+cells:
+  - S1-E12
+status: 測った
+conditions:
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  deviceScaleFactor: 2
+  steps:
+    - "setTransform({ x: 48.3, y: 556.17, k: 0.0767 })"
+    - "setTransform({ x: 20, y: 540, k: 0.15 }) のあと panBy(0.37, -0.81) を 10 回"
+expect:
+  外の層: translate の px が 1/2 の倍数
+  合わせた移動: Math.fround(getTransform().x / y) と同じ
+  倍率: 内の層の scale が getTransform().k と同じ
+  値:
+    setTransform:
+      pan: translate(48.5px, 556px)
+      canvas: translate(-0.200001px, 0.169983px) scale(0.0767)
+    panByFraction:
+      pan: translate(23.5px, 532px)
+      canvas: translate(0.200001px, -0.0999756px) scale(0.15)
+measured:
+  setTransform:
+    transform:
+      x: 48.3
+      y: 556.17
+      k: 0.0767
+    pan: translate(48.5px, 556px)
+    canvas: translate(-0.200001px, 0.169983px) scale(0.0767)
+    lod: false
+    popover: false
+    folded: 0
+    dark: false
+    dpr: 2
+    check:
+      outerOnGrid: true
+      sumMatchesFround: true
+      innerFraction:
+        x: -0.200001
+        y: 0.169983
+      scaleMatches: true
+  panByFraction:
+    transform:
+      x: 23.70000000000001
+      y: 531.9000000000005
+      k: 0.15
+    pan: translate(23.5px, 532px)
+    canvas: translate(0.200001px, -0.0999756px) scale(0.15)
+    lod: false
+    popover: false
+    folded: 0
+    dark: false
+    dpr: 2
+    check:
+      outerOnGrid: true
+      sumMatchesFround: true
+      innerFraction:
+        x: 0.200001
+        y: -0.0999756
+      scaleMatches: true
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

@@ -1,0 +1,50 @@
+type: 挙動
+kind: 境界
+checks: "切り替えの倍率の近く: 使っていないときは文字の高さ 8 画素以下で使い始め、使っている間は 9 画素を超えるまで続ける"
+cells:
+  - L3-E4
+  - L3-E12
+  - L1-E4
+  - L2-E4
+forbidden:
+  - L3-E4
+status: 測った
+conditions:
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  steps:
+    - setTransform k 0.33 → zoomBy 1.01
+    - setTransform k 0.3 → zoomBy 1.01
+    - zoomBy 1.1
+    - zoomBy 1.1
+expect:
+  steps:
+    - step: 使っていないとき 8.6 画素へ寄せる
+      lod: false
+    - step: 7.9 画素へ寄せる
+      lod: true
+    - step: 使っている間に 8.7 画素へ寄せる
+      lod: true
+    - step: 9 画素を超えて寄せる
+      lod: false
+measured:
+  steps:
+    - step: 使っていないとき 8.6 画素へ寄せる
+      k: 0.3333
+      textPx: 8.67
+      lod: false
+    - step: 7.9 画素へ寄せる
+      k: 0.303
+      textPx: 7.88
+      lod: true
+    - step: 使っている間に 8.7 画素へ寄せる
+      k: 0.3333
+      textPx: 8.67
+      lod: true
+    - step: 9 画素を超えて寄せる
+      k: 0.3666
+      textPx: 9.53
+      lod: false
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

@@ -1,0 +1,90 @@
+/* 使う側のアプリ dags-viewer の CSS のうち、markdag の図に効く所を写したもの (確認用の頁に足す。アプリには手を入れない)。
+   写した元: /Users/suna/sunaco/mac-apps/dags-viewer/src/styles.css (2026-11-05 に読んだ)。
+   L1-47 (配色の変数の明暗)、L436-448 (検索の一致。この頁では一致の要素を作らないので効かない)、L467 (配色の変数の上書き)、
+   L471-482 (作業中のノードの地、変わったノードの地と影と動き)、L513-517 (@keyframes dv-node)、L524-530 (既読のあとのフェード)。
+   図の入れ物の印 (.dv-markdag) と変わったノードの印 (.dv-changed) と明暗 (html の data-theme) は dags-viewer.js が付ける */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --chrome: #eceef1;
+  --border: #d5dae0;
+  --border-strong: #c3c9d1;
+  --text: #1f2328;
+  --muted: #656d76;
+  --faint: #9aa3ad;
+  --accent: #2f6fdb;
+  --accent-soft: rgba(47, 111, 219, 0.12);
+  --unread: #d97706;
+  --unread-soft: rgba(217, 119, 6, 0.14);
+  --unread-glow: rgba(217, 119, 6, 0.45);
+  --changed-bg: rgba(250, 204, 21, 0.28);
+  --doing: #8250df;
+  --done: #1a7f37;
+  --doing-node-bg: rgba(47, 111, 219, 0.14);
+  --danger: #cf222e;
+  --shadow: rgba(0, 0, 0, 0.14);
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface-2: #1c2129;
+  --chrome: #12161c;
+  --border: #2b313a;
+  --border-strong: #3a414b;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --faint: #545d68;
+  --accent: #58a6ff;
+  --accent-soft: rgba(88, 166, 255, 0.14);
+  --unread: #f0b429;
+  --unread-soft: rgba(240, 180, 41, 0.14);
+  --unread-glow: rgba(240, 180, 41, 0.5);
+  --changed-bg: rgba(240, 180, 41, 0.22);
+  --doing: #bc8cff;
+  --done: #3fb950;
+  --doing-node-bg: rgba(88, 166, 255, 0.2);
+  --danger: #f85149;
+  --shadow: rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+
+.dv-markdag mark.dv-search-hit {
+  background: #fff0a8 !important;
+  color: #1a1200 !important;
+  -webkit-text-fill-color: #1a1200;
+  -webkit-text-stroke-color: transparent !important;
+  filter: none !important;
+  border-radius: 2px;
+}
+.dv-markdag mark.dv-search-hit.current { background: #ffc800 !important; }
+.dv-search-frame { fill: #fff0a8; pointer-events: none; }
+.dv-search-frame.current { fill: #ffc800; }
+.mdag-note-mark.dv-search-mark { box-shadow: 0 0 0 2px rgb(255 214 10 / 0.6); }
+
+:root .markdag.dv-markdag, :root .markdag.dv-markdag.markdag-dark { --markdag-bg: var(--surface); --markdag-panel: var(--surface); --markdag-border: var(--border); }
+.markdag.dv-markdag .mdag-node[data-task="doing"] .mdag-box {
+  background: var(--doing-node-bg);
+  box-shadow: 0 0 0 4px var(--doing-node-bg);
+  border-radius: 4px;
+}
+.markdag.dv-markdag .mdag-node.dv-changed .mdag-box {
+  background: var(--changed-bg);
+  box-shadow: 0 0 0 2px var(--unread);
+  border-radius: 6px;
+  animation: dv-node 1.4s ease-out 2;
+}
+@keyframes dv-node {
+  0% { box-shadow: 0 0 0 2px var(--unread), 0 0 0 0 var(--unread-glow); }
+  60% { box-shadow: 0 0 0 2px var(--unread), 0 0 0 10px transparent; }
+  100% { box-shadow: 0 0 0 2px var(--unread); }
+}
+.pane.lingering .markdag.dv-markdag .mdag-node.dv-changed .mdag-box {
+  animation: dv-fade 4s ease-out forwards;
+}
+@keyframes dv-fade {
+  0% { background: var(--changed-bg); box-shadow: 0 0 0 2px var(--unread); }
+  100% { background: transparent; box-shadow: 0 0 0 2px transparent; }
+}

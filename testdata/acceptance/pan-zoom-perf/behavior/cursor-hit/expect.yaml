@@ -1,0 +1,25 @@
+type: 挙動
+kind: 正常
+checks: マウスの下の要素とカーソルが 0.13.0 と同じ (図の層へカーソルを継承させなくても、見えるカーソルは変わらない)
+cells:
+  - S1-E7
+  - S2-E3
+  - S3-E2
+  - S4-E14
+forbidden:
+  - S1-E1
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: Safari 26.4 (WebKit 605.1.15)、macOS 26.4
+  window: 計測用のウィンドウ 1 つ、タブ 1 つ、ページの領域 1600 x 896、devicePixelRatio 2、外部の画面の (1600, 80)
+  steps: 全体の倍率と倍率 1 で 10px 刻みの 14,400 点と、押している間の 15 点で、elementFromPoint とその計算されたカーソルを読む (zu の上書きの頁と、枠とタスクのある小さな文書でも)
+expect:
+  違い: 0 点
+measured:
+  違い: 0 点 (14,400 点と 15 点。zu の上書きの頁でも 0)
+record: docs/ignore/feature/pan-zoom-perf/records/runs/cursor/summary.txt

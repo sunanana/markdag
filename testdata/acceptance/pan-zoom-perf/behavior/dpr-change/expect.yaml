@@ -1,0 +1,28 @@
+type: 挙動
+kind: 境界
+checks: 画面の倍率 (devicePixelRatio) が変わったとき (states.md の S1-E10)。外の層は、次に表示位置を書くまで前の格子のまま (2026-11-09 の例の承認の関門の 2 問目で決定)
+cells:
+  - S1-E10
+  - L1-E10
+status: 測った
+conditions:
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  steps:
+    - "deviceScaleFactor 2 で setTransform({ x: 48.3, ... })"
+    - CDP の Emulation.setDeviceMetricsOverride で 1 に変える
+    - panBy(0, 0)
+expect:
+  変わった直後: 外の層は前の倍率の格子のまま (新しい倍率の格子から外れてよい)。getTransform の値は変わらない
+  次に表示位置を書いたあと: 外の層は新しい倍率の格子に乗る。外と内を合わせた移動は Math.fround(x) と同じ
+measured:
+  before: translate(48.5px, 556px)
+  afterChange:
+    pan: translate(48.5px, 556px)
+    outerOnGrid: false
+  afterPanBy00:
+    pan: translate(48px, 556px)
+    outerOnGrid: true
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

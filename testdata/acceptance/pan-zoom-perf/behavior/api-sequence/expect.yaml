@@ -1,0 +1,146 @@
+type: 挙動
+kind: 正常
+checks: 公開の API (fit、setTransform、panBy、zoomBy、focusNode、ensureVisible) とホイールとドラッグのあとの getTransform、onTransform の値と順序と byUser が 0.13.0 と同じ
+cells:
+  - S1-E4
+  - S1-E12
+  - S2-E2
+  - S3-E3
+  - S5-E4
+  - L1-E12
+forbidden:
+  - S5-E4
+status: 測った
+conditions:
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  steps:
+    - fit
+    - setTransform
+    - panBy
+    - zoomBy
+    - focusNode(60, 1)
+    - ホイール 3 回
+    - ドラッグ
+    - ensureVisible(1)
+    - fit
+expect:
+  値と順序: 0.13.0 と同じ (下の 0.13.0 の値)
+  baseline:
+    after:
+      - step: fit
+        transform:
+          x: 48
+          y: 555.1706262121057
+          k: 0.07675819128304583
+      - step: setTransform
+        transform:
+          x: 20
+          y: 540
+          k: 0.15
+      - step: panBy
+        transform:
+          x: 33.7
+          y: 535.8
+          k: 0.15
+      - step: zoomBy
+        transform:
+          x: -349.45000000000005
+          y: 579.6999999999999
+          k: 0.22499999999999998
+      - step: focusNode
+        transform:
+          x: -6268
+          y: -1638.4453125
+          k: 1
+      - step: wheel
+        transform:
+          x: -6754.320745879404
+          y: -1782.0052503341235
+          k: 1.068805991211008
+      - step: drag
+        transform:
+          x: -6604.320745879404
+          y: -1692.0052503341237
+          k: 1.068805991211008
+      - step: ensureVisible
+        transform:
+          x: 15.449761933095942
+          y: 34.68810904087627
+          k: 1.068805991211008
+      - step: fitAgain
+        transform:
+          x: 48
+          y: 555.1706262121057
+          k: 0.07675819128304583
+    onTransform:
+      - x: 48
+        y: 555.1706262121057
+        k: 0.07675819128304583
+        byUser: false
+      - x: 20
+        y: 540
+        k: 0.15
+        byUser: false
+      - x: 33.7
+        y: 535.8
+        k: 0.15
+        byUser: false
+      - x: -349.45000000000005
+        y: 579.6999999999999
+        k: 0.22499999999999998
+        byUser: false
+      - x: -6268
+        y: -1638.4453125
+        k: 1
+        byUser: false
+      - x: -6426.5248543509315
+        y: -1685.241215057335
+        k: 1.0224285306099223
+        byUser: true
+      - x: -6588.605188250105
+        y: -1733.0866809475965
+        k: 1.045360100205165
+        byUser: true
+      - x: -6754.320745879404
+        y: -1782.0052503341235
+        k: 1.068805991211008
+        byUser: true
+      - x: -6744.320745879404
+        y: -1776.0052503341237
+        k: 1.068805991211008
+        byUser: true
+      - x: -6724.320745879404
+        y: -1764.0052503341237
+        k: 1.068805991211008
+        byUser: true
+      - x: -6694.320745879404
+        y: -1746.0052503341237
+        k: 1.068805991211008
+        byUser: true
+      - x: -6654.320745879404
+        y: -1722.0052503341237
+        k: 1.068805991211008
+        byUser: true
+      - x: -6604.320745879404
+        y: -1692.0052503341237
+        k: 1.068805991211008
+        byUser: true
+      - x: 15.449761933095942
+        y: 34.68810904087627
+        k: 1.068805991211008
+        byUser: false
+      - x: 48
+        y: 555.1706262121057
+        k: 0.07675819128304583
+        byUser: false
+measured:
+  same: true
+  onTransform: 15
+  byUser: 8
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

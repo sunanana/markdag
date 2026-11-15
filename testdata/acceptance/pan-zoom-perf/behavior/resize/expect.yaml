@@ -1,0 +1,47 @@
+type: 挙動
+kind: 境界
+checks: ウィンドウの大きさが変わっても、表示位置と外と内の層の transform は変わらない
+cells:
+  - S1-E10
+  - S3-E10
+  - L1-E10
+forbidden:
+  - S1-E10
+status: 測った
+conditions:
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  steps:
+    - "setTransform({ x: 20, y: 540, k: 0.15 })"
+    - ページの領域を 1200 x 700 に
+expect:
+  same: true
+measured:
+  before:
+    transform:
+      x: 20
+      y: 540
+      k: 0.15
+    pan: translate(20px, 540px)
+    canvas: translate(0px, 0px) scale(0.15)
+    lod: false
+    popover: false
+    folded: 0
+    dark: false
+    dpr: 2
+  after:
+    transform:
+      x: 20
+      y: 540
+      k: 0.15
+    pan: translate(20px, 540px)
+    canvas: translate(0px, 0px) scale(0.15)
+    lod: false
+    popover: false
+    folded: 0
+    dark: false
+    dpr: 2
+  same: true
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

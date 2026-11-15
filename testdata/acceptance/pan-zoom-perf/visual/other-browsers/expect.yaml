@@ -1,0 +1,26 @@
+type: 見た目
+kind: 正常
+checks: Chrome、Firefox、WKWebView でも代表の 12 場面が U4 の線で合格か許した差と同じ
+cells:
+  - S1-E14
+  - S3-E3
+  - S5-E14
+status: 測った
+conditions:
+  document: docs/ignore/feature/pan-zoom-perf/records/baseline/keycloak-go-plan.md (keycloak-go の計画書の写し。ノード 139、詳細の文字 6.8 万字。sha256 6cad32e1…)
+  pages:
+    improved: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+    noComposite: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/no-composite.html (sha256 49cf0748…)
+    baseline: docs/ignore/feature/pan-zoom-perf/records/baseline/measure.html (0.13.0、sha256 2575d3f0…)
+  browsers: Chrome (headed の page.screenshot)、Firefox (ウィンドウの画像を目印で切り抜く)、WKWebView (tools/wkwebview-app/)
+  window: ページの領域 1600 x 896、devicePixelRatio 2
+expect:
+  U4 の線: 合格か許した差と同じ
+  G2: 差 0 (WKWebView)
+measured:
+  Chrome: 合格 4 / 12、残りは 2026-11-09 に許した
+  Firefox: 12 / 12 合格
+  WKWebView: 合格 4 / 12 (Safari と同じ場面)、G2 12 / 12 差 0
+record:
+  - docs/ignore/feature/pan-zoom-perf/records/visual-other.md
+  - docs/ignore/feature/pan-zoom-perf/records/wkwebview.md

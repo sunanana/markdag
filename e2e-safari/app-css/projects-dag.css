@@ -1,0 +1,57 @@
+/* 使う側のアプリ projects-dag の CSS のうち、markdag の図に効く所を写したもの (確認用の頁に足す。アプリには手を入れない)。
+   写した元: /Users/suna/sunaco/mac-apps/projects-dag/src/styles.css (2026-11-05 に読んだ)。
+   L1-23 (配色の変数。明暗の切り替えはない)、L249 (配色の変数の上書き)、L253-269 (作業中のノード、変わったノード、縁取りの色と影を外す所)、
+   L288-292 (@keyframes dv-node)、L299-305 (既読のあとのフェード)。
+   図の入れ物の印 (.dv-markdag)、変わったノードの印 (.dv-changed)、既読のあとの印 (.pane.lingering) は projects-dag.js が付ける */
+:root {
+  --bg: #24090f;
+  --surface: #331019;
+  --surface-2: #3f1520;
+  --chrome: #1c070c;
+  --border: #5a2331;
+  --border-strong: #773244;
+  --text: #f7e8ec;
+  --muted: #c99aa6;
+  --faint: #8c5a67;
+  --accent: #f28ba2;
+  --accent-soft: rgba(242, 139, 162, 0.16);
+  --unread: #f0b429;
+  --unread-soft: rgba(240, 180, 41, 0.14);
+  --unread-glow: rgba(240, 180, 41, 0.5);
+  --changed-bg: rgba(240, 180, 41, 0.22);
+  --doing: #d9a8ff;
+  --done: #6fd08c;
+  --doing-node-bg: rgba(242, 139, 162, 0.2);
+  --danger: #ff6b6b;
+  --shadow: rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+:root .markdag.dv-markdag, :root .markdag.dv-markdag.markdag-dark { --markdag-bg: var(--surface); --markdag-panel: var(--surface); --markdag-border: var(--border); --markdag-accent: var(--accent); }
+.markdag.dv-markdag .mdag-node[data-task="doing"] .mdag-box {
+  background: var(--doing-node-bg);
+  box-shadow: 0 0 0 4px var(--doing-node-bg);
+  border-radius: 4px;
+}
+.markdag.dv-markdag .mdag-node.dv-changed .mdag-box {
+  background: var(--changed-bg);
+  box-shadow: 0 0 0 2px var(--unread);
+  border-radius: 6px;
+  animation: dv-node 1.4s ease-out 2;
+}
+.markdag.dv-markdag .mdag-node:is([data-task="doing"], .dv-changed) .mdag-box { -webkit-text-stroke-color: transparent; }
+.markdag.dv-markdag .mdag-node:is([data-task="doing"], .dv-changed) .mdag-box :is(a, s, del, ins, u, abbr, strike),
+.markdag.dv-markdag .mdag-node.dv-changed[data-task="canceled"] .mdag-task-label { filter: none; }
+
+@keyframes dv-node {
+  0% { box-shadow: 0 0 0 2px var(--unread), 0 0 0 0 var(--unread-glow); }
+  60% { box-shadow: 0 0 0 2px var(--unread), 0 0 0 10px transparent; }
+  100% { box-shadow: 0 0 0 2px var(--unread); }
+}
+.pane.lingering .markdag.dv-markdag .mdag-node.dv-changed .mdag-box {
+  animation: dv-fade 4s ease-out forwards;
+}
+@keyframes dv-fade {
+  0% { background: var(--changed-bg); box-shadow: 0 0 0 2px var(--unread); }
+  100% { background: transparent; box-shadow: 0 0 0 2px transparent; }
+}

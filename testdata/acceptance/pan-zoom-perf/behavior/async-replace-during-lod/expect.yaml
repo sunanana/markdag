@@ -1,0 +1,28 @@
+type: 挙動
+kind: 非同期
+checks: LoD を使っている間に文書を差し替える (states.md の L2-E9)。差し替えても LoD は待ちが切れるまで残る (2026-11-09 の例の承認の関門の 3 問目で決定)
+cells:
+  - L2-E9
+  - S5-E9
+status: 測った
+conditions:
+  page: docs/ignore/feature/pan-zoom-perf/records/lod-fix/pages/improved.html (sha256 bea52ed6…)
+  browser: chromium 153.0.8010.12 (headless、playwright。DOM と公開の API の値だけを読む)
+  window: ページの領域 1600 x 896、deviceScaleFactor 2 (dpr1 の例は 1)
+  measuredAt: 2026-11-09T02:01:05.109Z
+  steps:
+    - fit()
+    - zoomBy(0.95)
+    - "50ms 後に setDocument(同じ文書, fit: false)"
+expect:
+  差し替えた直後: LoD は付いたまま (新しい文書の箱も代わりの絵)
+  外れる時刻: 最後の zoomBy から止まったと見なす待ち (200ms) のあと
+  表示位置: 差し替えで変わらない
+measured:
+  lodRightAfterReplace: true
+  offAfterZoomByMs: 215
+  transform:
+    x: 85.60000000000002
+    y: 549.8120949015005
+    k: 0.07292028171889353
+record: docs/ignore/feature/pan-zoom-perf/records/examples/behavior-focused.json

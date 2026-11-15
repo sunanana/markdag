@@ -287,6 +287,48 @@ function overlaySpot(place: OverlayPlacement, subject: OverlaySubject, own: { wi
 }
 
 const finiteOrZero = (value: number | undefined): number => (value !== undefined && Number.isFinite(value) ? value : 0);
+// 画面の画素の大きさ (devicePixelRatio) として使う値。正の有限の数でなければ 1 とみなす
+const pixelRatioOf = (ratio: number): number => (Number.isFinite(ratio) && ratio > 0 ? ratio : 1);
+
+// 表示位置を、外の層 (移動だけ) と図の層 (端数の移動と倍率) の 2 段の transform に分ける。外の層は合成の層で、倍率が変わらない間は
+// 描いた絵を描き直さずに動かす。合成の層を端数の位置に置くと文字がぼやけるので、外の層の移動は画面の画素の格子 (1 / ratio の刻み) に
+// 丸め、残りの端数を図の層の移動で描く。
+// Safari は translate の px を 32 ビットの浮動小数で持つので、1 段の transform では移動を Math.fround した位置に描いていた。
+// 2 段を合わせた移動はその値にそろえ、1 段のときと同じ位置に描く (そろえないと、文字の一部の画素が変わる)。倍率はそのまま。
+// DOM を使わない計算にして、単体テストから直接呼ぶ (入口からは出さない)
+export function layerTransforms({ x, y, k }: ViewTransform, ratio: number): { pan: string; canvas: string } {
+    const dpr = pixelRatioOf(ratio);
+    const [panX, restX] = splitMove(x, dpr);
+    const [panY, restY] = splitMove(y, dpr);
+    return { pan: `translate(${panX}px, ${panY}px)`, canvas: `translate(${restX}px, ${restY}px) scale(${k})` };
+}
+
+// 1 つの軸の移動を、外の層の移動と図の層の端数に分ける。ブラウザは 2 段の値をそれぞれ 32 ビットで持ってから合わせるので、
+// どちらも 32 ビットで表せる数にして、合わせた値がちょうど Math.fround(移動) になるようにする。外の移動は、いちばん近い刻みの点を
+// 32 ビットにした値 (1/1.5 などの刻みの点は割り切れない。ブラウザが持つのはこの値)。端数はその差で、外の移動は 0 か、
+// 元の移動と同じ符号で大きさが半分から 2 倍の間にあるので、差も 32 ビットで表せる
+function splitMove(move: number, ratio: number): [pan: number, rest: number] {
+    const drawn = Math.fround(move);
+    const pan = Math.fround(Math.round(drawn * ratio) / ratio);
+    return [pan, drawn - pan];
+}
+
+// 引いた倍率のズームの間だけ、ノードの箱の中身 (文字、タグ、ロゴ、タスクの印) を行に見える絵に替える (LoD)。倍率が変わるたびに
+// 全部の文字を描き直すので、文字の多い図を引いた倍率でズームすると 1 コマが重くなるため。替えるかは、詳細の文字 (.mdag-details の
+// 13px) が画面の上で何画素の高さに描かれるかで決める。LOD_ENTER 以下で替え、替えている間は LOD_LEAVE を超えるまで替えたままにする
+// (戻す高さを少し上にずらし、切り替えの倍率のあたりで寄せと引きを繰り返したときに、替えたり戻したりが続かないようにする)。
+// 目安の値と判定 (usesLod) は、単体テストから直接読む (入口からは出さない)
+export const LOD_TEXT_SIZE = 13;
+export const LOD_ENTER = 8;
+export const LOD_LEAVE = 9;
+// ズームの操作のあと、倍率が変わらないままこの時間 (ms) が過ぎたら操作が止まったと見なし、文字に戻す
+export const LOD_SETTLE = 200;
+
+// 倍率 k の図で LoD を使うか。ratio は画面の画素の大きさ (devicePixelRatio)、shown は今使っているか
+export function usesLod(k: number, ratio: number, shown: boolean): boolean {
+    const height = LOD_TEXT_SIZE * k * pixelRatioOf(ratio);
+    return height <= (shown ? LOD_LEAVE : LOD_ENTER);
+}
 
 // 長さ size の区間 [start, start + size] を [margin, extent - margin] に収める、いちばん短い移動量。収まっていれば 0。
 // 収まる幅より長い区間は、始まり (左か上) の辺を margin にそろえる
@@ -382,7 +424,12 @@ export class MarkdagView {
     private readonly legend: HTMLDivElement;
     // 要素の外 (document) に付けた操作の受け口を、破棄のときにまとめて外す
     private readonly teardown = new AbortController();
+    // 表示位置の移動だけを持つ外の層。図の層 (canvas) を中に入れる
+    private readonly panLayer: HTMLDivElement;
     private readonly canvas: HTMLDivElement;
+    // 図の層の最初の子に敷く地。ノードの矩形と枠を囲む範囲を図の地の色で塗り、外の合成の層の中で文字と線の下を不透明にする
+    // (Safari は透明な合成の層の中の文字と線を、層を使わずに描くときとわずかに違って描くため)。色は図の地と同じで、当たり判定には出ない
+    private readonly ground: HTMLDivElement;
     private readonly frameLayer: SVGSVGElement;
     private readonly edgeLayer: SVGSVGElement;
     private readonly nodeLayer: HTMLDivElement;
@@ -438,6 +485,11 @@ export class MarkdagView {
     private graph: VisibleGraph | null = null;
     private animation = 0;
     private updateScheduled = false;
+    // LoD を使っているか (図の要素の data-lod) と、ズームの操作が止まったら外すタイマー
+    private lodShown = false;
+    private lodTimer = 0;
+    // 地を次のコマで合わせ直す予約 (drawGround)
+    private groundFrame = 0;
 
     // 詳細の吹き出し。開いて表示する場合と同じ引用の見た目で、タイトルのすぐ下に重ねて出す (配置は動かさない)。
     // 縮小したときにも読めるよう、キャンバスの外 (最外の要素の直下) に置き、拡大のときだけ図の倍率に合わせる
@@ -472,15 +524,20 @@ export class MarkdagView {
         root.classList.add('markdag');
         this.viewport = document.createElement('div');
         this.viewport.className = 'mdag-viewport';
+        this.panLayer = document.createElement('div');
+        this.panLayer.className = 'mdag-pan';
         this.canvas = document.createElement('div');
         this.canvas.className = 'mdag-canvas';
+        this.ground = document.createElement('div');
+        this.ground.className = 'mdag-ground';
         this.frameLayer = svgElement('svg', 'mdag-frames');
         this.edgeLayer = svgElement('svg', 'mdag-edges');
         this.nodeLayer = document.createElement('div');
         this.nodeLayer.className = 'mdag-nodes';
         this.controlLayer = svgElement('svg', 'mdag-controls');
-        this.canvas.append(this.frameLayer, this.edgeLayer, this.nodeLayer, this.controlLayer);
-        this.viewport.append(this.canvas);
+        this.canvas.append(this.ground, this.frameLayer, this.edgeLayer, this.nodeLayer, this.controlLayer);
+        this.panLayer.append(this.canvas);
+        this.viewport.append(this.panLayer);
         this.popover = document.createElement('div');
         this.popover.className = 'mdag-popover';
         this.popover.hidden = true;
@@ -579,7 +636,8 @@ export class MarkdagView {
             .filter((event: MouseEvent | WheelEvent | TouchEvent) => this.startsPanZoom(event))
             .on('zoom', (event: D3ZoomEvent<HTMLDivElement, unknown>) => {
                 const { x, y, k } = event.transform;
-                this.canvas.style.transform = `translate(${x}px, ${y}px) scale(${k})`;
+                this.drawTransform({ x, y, k });
+                if (k !== this.zoomScale) this.applyLod(k, event.sourceEvent != null);
                 this.zoomScale = k;
                 this.positionPopover();
                 this.placeOverlays();
@@ -665,6 +723,7 @@ export class MarkdagView {
         this.decorations.clear();
         this.lastSizes.clear();
         this.displayed.clear();
+        this.drawGround(this.displayed);
 
         this.nodes = parsed.nodes;
         this.parsed = parsed;
@@ -809,13 +868,17 @@ export class MarkdagView {
         for (const entry of this.overlays) this.detachOverlay(entry);
         this.overlayLayer = null;
         cancelAnimationFrame(this.animation);
+        cancelAnimationFrame(this.groundFrame);
         window.clearTimeout(this.popoverTimer);
+        window.clearTimeout(this.lodTimer);
         this.root.innerHTML = '';
         // 線を選んでいる目印は図を置いた要素に付けているので、要素を別の用途に使い回しても code の地の透かしが残らないよう外す
         this.root.removeAttribute('data-edge-selected');
         // 操作の切り替えの目印も同じ理由で外す
         this.root.removeAttribute('data-interaction');
         this.root.removeAttribute('data-drag-to-pan');
+        // ズームの途中で片付けたときの LoD の目印も同じ
+        this.root.removeAttribute('data-lod');
     }
 
     expandAll(): void {
@@ -866,6 +929,14 @@ export class MarkdagView {
         return { x, y, k };
     }
 
+    // 表示位置を外の層と図の層に書く。表示位置を変える道筋 (見る人の操作、setTransform、panBy、zoomBy、fit、focusNode など) は、
+    // どれも d3-zoom の zoom の受け口からここを通る。画面の画素の大きさは書くたびに読む (ウィンドウを別の画面へ動かしても次に書くときに合う)
+    private drawTransform(transform: ViewTransform): void {
+        const { pan, canvas } = layerTransforms(transform, window.devicePixelRatio);
+        this.panLayer.style.transform = pan;
+        this.canvas.style.transform = canvas;
+    }
+
     // 表示位置を、指定のとおりに置き換える (倍率の上限と下限には丸めない)。数値として使えない指定は無視する
     setTransform({ x, y, k }: ViewTransform): void {
         if (![x, y, k].every(Number.isFinite) || k <= 0) return;
@@ -879,9 +950,33 @@ export class MarkdagView {
         select(this.viewport).call(this.behavior.translateBy, dx / k, dy / k);
     }
 
-    // 今の倍率に factor を掛ける。point (図の領域の左上からの位置) にある図の場所は、その位置のまま動かない
+    // 今の倍率に factor を掛ける。point (図の領域の左上からの位置) にある図の場所は、その位置のまま動かない。
+    // 使う側のアプリはズームの操作 (右ボタンを押しながらのホイールなど) をこの呼び出しの繰り返しで作るので、
+    // 見る人のホイールとピンチと同じくズームの操作として LoD を使う (d3-zoom の受け口には元の操作のイベントが付かないので、ここで決め直す)
     zoomBy(factor: number, point: { x: number; y: number }): void {
+        const before = zoomTransform(this.viewport).k;
         select(this.viewport).call(this.behavior.scaleBy, factor, [point.x, point.y]);
+        const { k } = zoomTransform(this.viewport);
+        if (k !== before) this.applyLod(k, true);
+    }
+
+    // 倍率が変わったときに LoD を使うかを決め直す。zooming はズームの操作 (見る人のホイールとピンチ、zoomBy) による変化か。
+    // 操作でない変化 (setTransform、fit、focusNode など 1 回で移るもの) では使い始めない (移った先の文字の前に代わりの絵を挟まない)。
+    // 操作の間は、止まったら文字に戻すタイマーを掛け直す。GUI 編集でも閲覧と同じに使う (名前と詳細の入力欄は重ね置きの層にあり、箱の中身ではないので隠れない)
+    private applyLod(k: number, zooming: boolean): void {
+        const shown = (zooming || this.lodShown) && usesLod(k, window.devicePixelRatio, this.lodShown);
+        this.toggleLod(shown);
+        if (!shown || !zooming) return;
+        window.clearTimeout(this.lodTimer);
+        this.lodTimer = window.setTimeout(() => this.toggleLod(false), LOD_SETTLE);
+    }
+
+    // 図の要素に data-lod を付け外しする (箱の中身を代わりの絵にする見た目の規則が読む)。外すときはタイマーも止める
+    private toggleLod(shown: boolean): void {
+        if (!shown) window.clearTimeout(this.lodTimer);
+        if (shown === this.lodShown) return;
+        this.lodShown = shown;
+        this.root.toggleAttribute('data-lod', shown);
     }
 
     // 図の内容が占める範囲 (図の座標)。全体表示が収める範囲と同じで、枠の張り出しとラベルの行を含む。
@@ -1434,6 +1529,7 @@ export class MarkdagView {
         if (groupIconRefs(this.model).has(ref)) {
             this.syncLegend();
             this.drawFrames(this.displayed);
+            this.drawGround(this.displayed);
             // 枠のラベルの幅がロゴのぶん変わるので、枠のラベルに重ねた要素を置き直す
             this.placeOverlays();
         }
@@ -2202,8 +2298,55 @@ export class MarkdagView {
         // 下線は毎回作り直すので、選んでいる線に合わせた薄さを付け直す
         this.applyNodeHighlight();
         this.drawFrames(rects);
+        this.drawGround(rects);
         // 重ねた要素は、このコマで描いたノードと枠の位置に合わせる (1 コマ遅れない)
         this.placeOverlays();
+    }
+
+    // 地を、このコマで描いたノードの矩形と枠と、その外に出る文字 (looseTextRects) を囲む所に合わせる。描くものがなければ大きさを 0 にする。
+    // 枠のラベルの大きさを読むので、枠を描いたあとに呼ぶ。
+    // 地は図の層が描くものの範囲の内側に収め、範囲を広げない (余白を足して広げると、合成の層を使わずに描くときにパンで描き直す範囲が変わり、
+    // 凡例の文字の一部の画素がわずかに変わるため)。このため文字の範囲は、決まった寸法を足さずに描いた要素から読む。
+    // 描いた直後の svg の文字の大きさには、ほかの書体で描く字 (日本語や絵文字) の分がまだ入っていないことがある (Chromium で、図を作った
+    // 最初の描画で見た)。文字を読んだときは次のコマでもう 1 度読み (again)、合わせ直す
+    private drawGround(rects: Map<number, Rect>, again = false): void {
+        cancelAnimationFrame(this.groundFrame);
+        this.groundFrame = 0;
+        const outlines = this.frames.flatMap((frame) => this.outlineOf(frame, rects) ?? []);
+        const parts = [...rects.values(), ...outlines];
+        const { style } = this.ground;
+        if (parts.length === 0) {
+            style.width = style.height = '0px';
+            return;
+        }
+        const texts = this.looseTextRects(rects);
+        const bounds = boundsOf([...parts, ...texts]);
+        style.left = `${bounds.x}px`;
+        style.top = `${bounds.y}px`;
+        style.width = `${bounds.width}px`;
+        style.height = `${bounds.height}px`;
+        if (texts.length > 0 && !again) this.groundFrame = requestAnimationFrame(() => this.drawGround(this.displayed, true));
+    }
+
+    // 図の層の中で、ノードの矩形と枠の外に出る文字の矩形 (図の座標): 枠のラベルとロゴ (枠の上の行)、線の束ねの数、ノード番号 (ノードの左の外)。
+    // 外の合成の層の透明な所に文字を描かせないため、地はこれらも覆う。大きさのないもの (描いていないもの) は除く。
+    // 矩形は画面の上の矩形 (getBoundingClientRect) を図の座標に戻して読む (svg の getBBox は、Firefox で絵文字の高さを低く答えた)。
+    // 図の座標の原点と 1px は、図の層の左上に置いた 1px 四方の svg の層の矩形で読む (図の要素の祖先の拡大縮小も入る)
+    private looseTextRects(rects: Map<number, Rect>): Rect[] {
+        const texts: Element[] = [...this.drawnFrames.flatMap((frame) => frame.label), ...this.edgeLayer.querySelectorAll('text.mdag-edge-badge')];
+        if (this.options.showIds) {
+            for (const id of rects.keys()) {
+                const badge = this.elements.get(id)?.querySelector(':scope > .mdag-id');
+                if (badge) texts.push(badge);
+            }
+        }
+        if (texts.length === 0) return [];
+        const unit = this.frameLayer.getBoundingClientRect();
+        if (unit.width <= 0 || unit.height <= 0) return [];
+        return texts.flatMap((text) => {
+            const { left, top, width, height } = text.getBoundingClientRect();
+            return width > 0 && height > 0 ? [{ x: (left - unit.left) / unit.width, y: (top - unit.top) / unit.height, width: width / unit.width, height: height / unit.height }] : [];
+        });
     }
 
     // 枠の層 (区切りの帯と、グループの枠とラベル) を描き直す。配置のたびと、枠のロゴの SVG が入ったときに呼ぶ
