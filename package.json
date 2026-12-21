@@ -1,6 +1,6 @@
 {
     "name": "markdag",
-    "version": "0.14.0",
+    "version": "0.14.1",
     "description": "Turn Markdown into a DAG diagram",
     "license": "MIT",
     "repository": {
@@ -70,7 +70,7 @@
     },
     "devDependencies": {
         "@dagrejs/dagre": "^3.1.1",
-        "@playwright/test": "^1.63.0",
+        "@playwright/test": "^1.66.1",
         "@types/d3-selection": "^3.0.12",
         "@types/d3-zoom": "^3.0.8",
         "@types/node": "^22.20.4",

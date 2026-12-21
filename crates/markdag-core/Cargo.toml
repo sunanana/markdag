@@ -12,7 +12,7 @@ saphyr-parser = "0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 indexmap = { version = "2", features = ["serde"] }
-regex = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-gencat", "unicode-bool", "unicode-case"] }
 regress = "0.10"
 unicode-normalization = "0.1"
 

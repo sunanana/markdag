@@ -98,8 +98,28 @@ async function pressComposing(client: CDPSession, key: string): Promise<void> {
     await client.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
 }
 
+// Firefox (162 から) は欄の候補の一覧 (datalist) が開いていると、1 回目の Esc で一覧を閉じ、ページに keydown を送らない。
+// 一覧はブラウザの部品で、ページからは閉じられない。ユーザーの決定で「一覧を閉じる Esc + パネルを閉じる Esc」の 2 回を許すので、
+// Firefox では Esc がページに届かなかったときだけもう 1 回押す (届いたなら 1 回のまま。ほかのブラウザは常に 1 回)
+async function pressEscapeThroughNativeList(page: Page): Promise<void> {
+    const reached = () =>
+        page.evaluate(() => {
+            const counter = window as unknown as { escapeKeydowns?: number };
+            if (counter.escapeKeydowns === undefined) {
+                counter.escapeKeydowns = 0;
+                document.addEventListener('keydown', (event) => {
+                    if (event.key === 'Escape') counter.escapeKeydowns! += 1;
+                }, true);
+            }
+            return counter.escapeKeydowns;
+        });
+    const before = await reached();
+    await page.keyboard.press('Escape');
+    if ((await reached()) === before) await page.keyboard.press('Escape');
+}
+
 // 運び手の命令を、本物のマウスとキーにする。変換 (compose と composeKey) は chromium の CDP で起こす
-const driveWith = (page: Page) => {
+const driveWith = (page: Page, firefox: boolean) => {
     let client: CDPSession | null = null;
     const cdp = async (): Promise<CDPSession> => (client ??= await page.context().newCDPSession(page));
     return async (command: DriveCommand): Promise<void> => {
@@ -111,6 +131,7 @@ const driveWith = (page: Page) => {
             else await page.mouse.click(command.x, command.y, { button: command.button });
         } else if (command.op === 'keyDown') await page.keyboard.down(command.key);
         else if (command.op === 'keyUp') await page.keyboard.up(command.key);
+        else if (command.op === 'press' && command.key === 'Escape' && firefox) await pressEscapeThroughNativeList(page);
         else if (command.op === 'press') await page.keyboard.press(command.key);
         else if (command.op === 'type') await page.keyboard.type(command.text);
         else if (command.op === 'wheel') await page.mouse.wheel(command.dx, command.dy);
@@ -123,10 +144,10 @@ const driveWith = (page: Page) => {
 };
 
 // 段の通し方が求めることを、ページの中の部品 (window.guiScreen) の呼び出しにする。待ちの ms だけはこちらで待つ
-async function sessionOf(page: Page, ime: boolean): Promise<ScreenSession> {
+async function sessionOf(page: Page, browserName: string): Promise<ScreenSession> {
     const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
     return {
-        driver: new CommandDriver('playwright のマウスとキー', driveWith(page), ime),
+        driver: new CommandDriver('playwright のマウスとキー', driveWith(page, browserName === 'firefox'), browserName === 'chromium'),
         mac,
         pointOf: (target) => page.evaluate((target) => (window as unknown as TestWindow).guiScreen!.pointOf(target), target),
         focusOn: (target) => page.evaluate((target) => (window as unknown as TestWindow).guiScreen!.focusOn(target), target),
@@ -164,7 +185,7 @@ test.describe('受け入れの例 @editor: screen', () => {
             expect(specProblems(example)).toEqual([]);
             const errors = pageErrors(page);
             await openExample(page, example);
-            const run = await runScreenSteps(example, await sessionOf(page, browserName === 'chromium'));
+            const run = await runScreenSteps(example, await sessionOf(page, browserName));
             const stopped = run.error === null ? [] : [`${run.failedStep ?? '開いたところ'} で止まった: ${run.error}`];
             const skipped = run.skipped === null ? [] : [`飛ばした: ${run.skipped}`];
             expect([...stopped, ...skipped, ...failuresOf(run.rows), ...errors], `${example.id} の通した段: ${run.trace.join(' / ')}`).toEqual([]);

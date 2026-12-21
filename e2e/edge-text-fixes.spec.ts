@@ -258,9 +258,9 @@ test.describe('修正案 T-004、T-007、T-008、T-009 の直し @edge-text', ()
     }
 
     // getComputedStyle(要素, '::selection') の縁の色は、Chromium では規則があっても currentColor、WebKit では要素の縁の色を返し、
-    // 効いているかを読めない (効くことは絵で確かめた)。読めるのは Firefox だけなので、Firefox では計算済みの値も見る。
-    // どのブラウザでも、図のスタイルシートに縁を透明にする ::selection の規則があり、選んだ字の要素に当たることを見る
-    test('@edge-text 文字を選んでいる間は字の縁を透明にする (T-009)', async ({ page, browserName }) => {
+    // 効いているかを読めない (効くことは絵で確かめた)。Firefox は 162 から ::selection の text-stroke を効かせず、選んでいる間も縁が残る
+    // (ユーザーの決定で許す)。どのブラウザでも、図のスタイルシートに縁を透明にする ::selection の規則があり、選んだ字の要素に当たることを見る
+    test('@edge-text 文字を選んでいる間は字の縁を透明にする (T-009)', async ({ page }) => {
         await mountParts(page, 'light');
         const found = await nodeOf(page, '基準の行')
             .locator('.mdag-task-label')
@@ -278,7 +278,6 @@ test.describe('修正案 T-004、T-007、T-008、T-009 の直し @edge-text', ()
                 };
                 return {
                     element: getComputedStyle(element).webkitTextStrokeColor,
-                    selection: getComputedStyle(element, '::selection').webkitTextStrokeColor,
                     rules: rules
                         .filter((rule) => rule.selectorText.split(',').some(applies))
                         .map((rule) => rule.style.getPropertyValue('-webkit-text-stroke-color')),
@@ -287,6 +286,5 @@ test.describe('修正案 T-004、T-007、T-008、T-009 の直し @edge-text', ()
         expect(found.element).not.toBe(TRANSPARENT);
         expect(found.rules.length).toBeGreaterThan(0);
         expect(found.rules.every((value) => value === 'transparent' || value === TRANSPARENT)).toBe(true);
-        if (browserName === 'firefox') expect(found.selection).toBe(TRANSPARENT);
     });
 });
