@@ -1,0 +1,20 @@
+kind: 正常
+checks: 上から下の範囲のノード (設計) は子の + が箱の下、兄弟の + が右。左から右の枠の中 (フロント) は子の + が右、兄弟の + が下。左から右の枠の根 (実装) の子の + は右 (兄弟の + は未決 ST-02 なので見ない)
+combos: []
+states: [ R01.E06, R01.E07, R05.E06, R05.E07, R07.E06 ]
+decisions: [ 範囲の確認 3/8 a, GUI 編集を触る 3/13 ]
+call:
+    api: "mountEditor(element, input.md, { mode: edit, animate: false, theme: dark }) を 1800x1100 の要素に開き、ノードの箱を押して選び、つまみ (.mdag-editor-handle) が箱のどの辺にあるかを画面の px で測る"
+    mount: edit
+steps:
+    - { select: 設計 }
+    - { measure: 設計を選んだ }
+    - { select: フロント }
+    - { measure: フロントを選んだ }
+    - { select: 実装 }
+    - { measure: 実装を選んだ }
+expect:
+    diagnostics: []
+    設計を選んだ: { selection: nodes:設計, handles: { child: 下, sibling: 右, link: 右下 } }
+    フロントを選んだ: { selection: nodes:フロント, handles: { child: 右, sibling: 下, link: 右下 } }
+    実装を選んだ: { selection: nodes:実装, handles: { child: 右 } }

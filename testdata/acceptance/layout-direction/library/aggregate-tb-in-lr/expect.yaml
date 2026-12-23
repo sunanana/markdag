@@ -1,0 +1,27 @@
+kind: 正常
+checks: 全体 LR、枠 TB の集約。集約点は設計チームの枠の中 (元の線は下線の中央から出る)、集約点から実装の下線の左端へ
+combos: [ 3-7 ]
+decisions: [ C-8 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    direction: LR
+    frames:
+        - { group: design, members: [ 設計, 画面, API ], inside: [] }
+        - { group: build, members: [ 実装, フロント, バック ], inside: [] }
+    aggregates: [ { target: 実装, sources: [ 画面, API ], frame: design, frames_holding: 1, direction: TB } ]
+    edges:
+        tree:新機能>要件: R>L
+        tree:設計>画面: B>T
+        tree:設計>API: B>T
+        tree:実装>フロント: B>T
+        tree:実装>バック: B>T
+        chain:要件>設計: R>L
+        chain:実装>公開: R>L
+        join:画面>実装: B>P
+        join:API>実装: B>P
+        aggregate:実装: P>L
+    edge_summary: { tree R>L: 1, tree B>T: 4, chain R>L: 2, join B>P: 2, aggregate P>L: 1 }
+    overlap: { disjoint: 0, crossing: 0, nodes: 0 }
+    intrusions: 0

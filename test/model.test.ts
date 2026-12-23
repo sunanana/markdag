@@ -1220,9 +1220,9 @@ describe('タグの値とグループのロゴ', () => {
         expect(Object.keys(plain.groups[0] ?? {})).not.toContain('icon');
     });
 
-    it('groups の icon を足しても、知らないキーの一覧の文は変わらない', () => {
+    it('groups の icon は知らないキーの一覧の文に出ない (一覧の末尾は direction)', () => {
         const [item] = checkFrontmatter({ markdag: { groups: { a: { colour: 'red' } } } });
-        expect(item?.message).toBe('markdag.groups.a のキー「colour」は使えません (label, color, boundary, members)');
+        expect(item?.message).toBe('markdag.groups.a のキー「colour」は使えません (label, color, boundary, members, direction)');
     });
 });
 
@@ -1353,5 +1353,64 @@ describe('GUI 編集の設定 (markdag.editor)', () => {
         const { model } = renderDocument(source);
         expect(model.editor).toEqual(DEFAULT_EDITOR);
         expect(model.diagnostics.map((item) => [item.code, item.at])).toEqual([['option-invalid', { line: 4, column: 15, length: 5 }]]);
+    });
+});
+
+// 向きのキー (markdag.direction と markdag.groups.<名前>.direction)。段 1 の確かめること (design.md 15.1)。
+// 値は 'LR' と 'TB'。書いた図だけモデルに欄が出て、書かない文書には欄がない (出力の形を変えないため)
+describe('向きのキー (markdag.direction と groups の direction)', () => {
+    const source = [
+        '---',
+        'markdag:',
+        '    direction: TB',
+        '    groups:',
+        '        a:',
+        '            boundary: true',
+        '            direction: LR',
+        '        b:',
+        '            boundary: true',
+        '---',
+        '',
+        '# root',
+        '',
+        '## A %a',
+        '',
+        '## B %b',
+    ].join('\n');
+
+    it('型: GraphModel.direction と GroupDef.direction は LR か TB で、省略できる (15.1)', () => {
+        expectTypeOf<core.GraphModel['direction']>().toEqualTypeOf<'LR' | 'TB' | undefined>();
+        expectTypeOf<core.GroupDef['direction']>().toEqualTypeOf<'LR' | 'TB' | undefined>();
+    });
+
+    it('TB を書いた文書の model.direction は TB、グループに LR を書けばその GroupDef.direction が LR (15.1)', () => {
+        const { model } = renderDocument(source);
+        expect(model.diagnostics).toEqual([]);
+        expect(model.direction).toBe('TB');
+        expect(model.groups.map((group) => [group.id, group.direction ?? null])).toEqual([
+            ['a', 'LR'],
+            ['b', null],
+        ]);
+        expect(Object.keys(model.groups[1] ?? {})).not.toContain('direction');
+    });
+
+    it('direction を書かない文書には、モデルにもグループにも direction の欄がない (15.1)', () => {
+        const { model } = renderDocument(source.replace('    direction: TB\n', '').replace('            direction: LR\n', ''));
+        expect(model.diagnostics).toEqual([]);
+        expect(Object.keys(model)).not.toContain('direction');
+        expect(model.groups).toHaveLength(2);
+        for (const group of model.groups) expect(Object.keys(group)).not.toContain('direction');
+        const epic = buildModel(EPIC, EPIC_FRONTMATTER);
+        expect(Object.keys(epic)).not.toContain('direction');
+        for (const group of epic.groups) expect(Object.keys(group)).not.toContain('direction');
+    });
+
+    it('小文字の tb は option-invalid で値の位置を指し、model.direction は入らない (15.1)', () => {
+        const { model } = renderDocument(source.replace('direction: TB', 'direction: tb'));
+        expect(model.direction).toBeUndefined();
+        expect(model.diagnostics.map((item) => [item.severity, item.code, item.message, item.at])).toEqual([
+            ['warning', 'option-invalid', 'markdag.direction に指定できるのは LR, TB です ("tb")', { line: 3, column: 16, length: 2 }],
+        ]);
+        expect(model.diagnostics[0]?.hint).toContain('大文字');
     });
 });

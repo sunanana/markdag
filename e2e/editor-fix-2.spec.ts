@@ -565,7 +565,7 @@ async function expectGroupBar(page: Page, label: string, message?: string): Prom
             if (shown.length !== 1 || !bar) return { count: shown.length };
             return { count: 1, for: bar.for, items: bar.items, titled: bar.title.includes(label) };
         }, message)
-        .toEqual({ count: 1, for: 'group', items: ['title', 'rename-group', 'ungroup'], titled: true });
+        .toEqual({ count: 1, for: 'group', items: ['title', 'rename-group', 'group-direction', 'ungroup'], titled: true });
 }
 
 // グループのすべての枠の矩形 (描いた順。要素の矩形を読む)
@@ -721,7 +721,8 @@ test.describe('グループの複数選択 (F-01)', () => {
             await useSelectTool(page);
             await pressFrame(page, 'build');
             await expectGroups(page, ['build'], `${modifier}: 修飾キーなしで build`);
-            await pressFrame(page, 'design', modifier);
+            // build の帯が design の枠を覆いきる (図の領域が狭い全体表示。段 8 で帯に「向き」が増えた) ので、覆われない枠のラベルを押す
+            await pressFrameLabel(page, 'design', modifier);
             await expectGroups(page, ['build', 'design'], `${modifier}: 枠で足す`);
             await expect.poll(() => selectionLog(page), modifier).toEqual([
                 { kind: 'group', id: 'build' },
@@ -741,7 +742,8 @@ test.describe('グループの複数選択 (F-01)', () => {
 
         await pressFrame(page, 'build');
         await expectGroups(page, ['build'], '1 つ');
-        await pressFrame(page, 'design', first);
+        // build の帯が design の枠を覆いきる (図の領域が狭い全体表示。段 8 で帯に「向き」が増えた) ので、覆われない枠のラベルを押す
+        await pressFrameLabel(page, 'design', first);
         await expectGroups(page, ['build', 'design'], '2 つ');
         await pressFrameLabel(page, 'ops', second);
         await expectGroups(page, ['build', 'design', 'ops'], '3 つ');
@@ -801,7 +803,8 @@ test.describe('グループの複数選択 (F-01)', () => {
         await expect.poll(() => lastSelectionChange(page)).toEqual({ kind: 'group', id: 'build' });
         await expectGroupBar(page, '実装');
 
-        await pressFrame(page, 'design', modifier);
+        // build の帯が design の枠を覆いきる (図の領域が狭い全体表示。段 8 で帯に「向き」が増えた) ので、覆われない枠のラベルを押す
+        await pressFrameLabel(page, 'design', modifier);
         await expectGroups(page, ['build', 'design'], 'もう 1 度 2 つ');
         await pressFrameLabel(page, 'ops');
         await expectGroups(page, ['ops'], '選んでいないグループのラベルを修飾キーなしで');
@@ -933,7 +936,8 @@ test.describe('グループの複数選択 (F-01)', () => {
             await pressRow(page, 'build', modifier);
             await expectGroups(page, ['build'], `${modifier}: 修飾キー + 別の行`);
 
-            await pressFrame(page, 'design', modifier);
+            // build の帯が design の枠を覆いきる (図の領域が狭い全体表示。段 8 で帯に「向き」が増えた) ので、覆われない枠のラベルを押す
+            await pressFrameLabel(page, 'design', modifier);
             await expectGroups(page, ['build', 'design'], `${modifier}: 2 つ`);
             await pressRow(page, 'ops', modifier);
             await expectGroups(page, ['ops'], `${modifier}: 2 つから修飾キー + 選んでいない行`);

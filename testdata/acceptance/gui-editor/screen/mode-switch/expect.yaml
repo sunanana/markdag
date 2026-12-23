@@ -29,4 +29,4 @@ steps:
     - key: Delete
       expect: { source: after-commit.md }
     - click: { segment: edit }
-      expect: { mode: edit, segment_pressed: edit, tool: select, toolbox: [select, hand, join, group, tag-add, tag-select, details, undo, redo, fit], legend_toggle: true, selection: none }
+      expect: { mode: edit, segment_pressed: edit, tool: select, toolbox: [select, hand, join, group, tag-add, tag-select, details, direction, undo, redo, fit], legend_toggle: true, selection: none }

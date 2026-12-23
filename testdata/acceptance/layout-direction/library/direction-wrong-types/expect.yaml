@@ -1,0 +1,23 @@
+kind: 誤り
+checks: 数 (3)、配列 ([TB])、右から左 (rl) を書いた direction は warning。どれも使われず、図は左から右。枠は描く
+combos: []
+decisions: [ 範囲の確認 1/8 a, 2/8 a ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics:
+        - { code: option-invalid, severity: warning, at: 4:16+1, message: markdag.direction は文字列で書きます (3) }
+        - code: group-invalid
+          severity: warning
+          at: 9:13+15
+          message: markdag.groups.design.direction は文字列で書きます (["TB"])
+        - code: group-invalid
+          severity: warning
+          at: 13:24+2
+          message: markdag.groups.build.direction に指定できるのは LR, TB です ("rl")
+    direction: null
+    group_directions: { design: null, build: null }
+    direction_counts: { LR: 7 }
+    frames:
+        - { group: design, members: [ 設計, 画面, API ], inside: [] }
+        - { group: build, members: [ 実装, フロント, バック ], inside: [] }

@@ -175,8 +175,8 @@ async function sessionOf(page: Page, browserName: string): Promise<ScreenSession
 
 test.describe('受け入れの例 @editor: screen', () => {
     const examples = listGuiExamples('screen');
-    test('@editor screen の例が 84 件ある', () => {
-        expect(examples.length).toBe(84);
+    test('@editor screen の例が 95 件ある', () => {
+        expect(examples.length).toBe(95);
     });
     for (const example of examples) {
         test(`@editor ${example.id} (${example.spec.kind})`, async ({ page, browserName }) => {

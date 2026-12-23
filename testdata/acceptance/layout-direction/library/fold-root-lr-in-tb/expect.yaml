@@ -1,0 +1,22 @@
+kind: 境界
+checks: 集約の元を囲む枠の根 (実装) を閉じると元が全部隠れ、集約点なし。実装→検証 は始点 1 つの join として 1 本 (B→T)
+combos: [ 4-5 ]
+decisions: [ 集約 6 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    visible: 9
+    frames:
+        - { group: design, members: [ 設計, 画面, 一覧, 登録, API ], inside: [] }
+        - { group: build, members: [ 実装 ], inside: [] }
+    aggregates: []
+    edges:
+        tree:新機能>要件: B>T
+        tree:設計>画面: R>L
+        tree:画面>一覧: R>L
+        tree:画面>登録: R>L
+        tree:設計>API: R>L
+        chain:要件>設計: B>T
+        chain:設計>実装: B>T
+        join:実装>検証: B>T

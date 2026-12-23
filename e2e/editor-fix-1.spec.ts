@@ -7,6 +7,7 @@
 // 乗せたときに丸の側が止まるか、つまみと点が重ならないか。
 // 線を引く点の置き場は、あとの指摘で、角に置くと子の + か兄弟の + との丸どうしの間が 2px 未満になる倍率
 // (この文書では 0.6) では右下 45° へずらすことになったので、その倍率の期待は「ずらした先」にした (ほかの倍率は角のまま。点をずらすテストが見る)。
+// 子のあるノード (開閉の丸を持つ) では、選んでいる間も開閉の丸を押せるよう、点は開閉の丸も同じ仕組みで避けるので、どの倍率でも「ずらした先」を期待する。
 // 選択の枠は、選んだノードの箱 (.mdag-box) の outline。外側の線は箱の辺から (outline-offset + outline-width) × 図の倍率の所にある。
 // つまみと点の「丸」は、要素そのものか中の要素のうち、丸く描くもの (border-radius が幅の半分以上で縦横が同じ HTML の要素、または SVG の circle) の最初のもの
 // (線を引く点の尾の線と矢尻は丸の外に描く)。+ の印は、つまみの中の SVG の図形の範囲。
@@ -63,6 +64,11 @@ const HOVER_GROWTH = 1.05;
 // ずらした先の確かめ: 間は 1.9px (測りの丸め) から 3px まで、横と縦のずれの差は 0.5px まで
 const LINK_GAP = { goal: 2, min: 1.9, max: 3 };
 const DIAGONAL_SLACK = 0.5;
+// 開閉の丸を持つノードでは、線を引く点は + と同じく開閉の丸からも 2px 以上離す (選んでいる間も丸を押せるように)。
+// 避ける開閉の丸の半径は図の px で、丸の半径 6 に強調で太らせた線の半分 1.5 を足したもの (画面では図の倍率を掛ける)
+const FOLD_OUTER = 6 + 1.5;
+// 期待するずらす量を探す刻み (画面の px)
+const SHIFT_STEP = 0.01;
 
 // 確かめる図の倍率。fit は全体表示 (開いたとき) のまま (この文書と図の領域では上限の 2 倍になる)。
 // 1.2 は確認ページで依頼者が触った倍率に近い値、3 は拡大、0.6 は縮小
@@ -502,8 +508,49 @@ async function shiftedCheck(page: Page, id: number): Promise<true | string | nul
     );
 }
 
-// 倍率 zoom での線を引く点の置き場: ずらす倍率ならずらした先、ほかは角
-const placementCheck = (page: Page, id: number, zoom: Zoom): Promise<true | string | null> => (SHIFTED_ZOOMS.has(zoom) ? shiftedCheck(page, id) : cornerCheck(page, id));
+// 選択の枠の右下の角 corner から右下 45° へ横と縦に同じだけずらした点 (半径 radius) が、避ける丸のどれとも LINK_GAP.goal 以上
+// 離れる、いちばん小さいずらす量 (画面の px)。0 から SHIFT_STEP ずつ増やして探す
+function smallestShift(corner: Point, radius: number, obstacles: readonly Circle[]): number {
+    const clear = (amount: number): boolean => obstacles.every((obstacle) => gapBetween(obstacle, { cx: corner.x + amount, cy: corner.y + amount, r: radius }) >= LINK_GAP.goal);
+    let amount = 0;
+    while (!clear(amount)) amount += SHIFT_STEP;
+    return amount;
+}
+
+// 開閉の丸を持つノード id の線を引く点が、角から右下 45° へ、子の + と兄弟の + と開閉の丸 (半径 FOLD_OUTER × 倍率) の
+// どれとも丸どうしの間が 2px 以上になる、いちばん小さい量だけずれているか (ずらしすぎない: いちばん近い丸との間は 3px まで)。
+// 角に置いたときの間が 2px 以上なら (ずらさなくてよいなら) 失敗にする。点がなければ null
+async function foldShiftedCheck(page: Page, id: number): Promise<true | string | null> {
+    const geometry = await geometryOf(page, id);
+    const { frame, box, fold } = geometry;
+    if (!frame) throw new Error(`ノード ${id} の選択の枠 (outline) がない`);
+    if (!fold) throw new Error(`ノード ${id} の開閉の丸がない`);
+    const radius = await linkRadius(page);
+    if (!geometry.link || radius === null) return null;
+    const link = { ...geometry.link, r: radius };
+    const obstacles = [geometry.child, geometry.sibling].filter((circle): circle is Circle => circle !== null);
+    obstacles.push({ cx: fold.cx, cy: fold.cy, r: FOLD_OUTER * geometry.k });
+    const middle = (frame.inner + frame.outer) / 2;
+    const corner = { x: box.right + middle, y: box.bottom + middle };
+    const cornerGap = Math.min(...obstacles.map((obstacle) => gapBetween(obstacle, { cx: corner.x, cy: corner.y, r: link.r })));
+    const gap = Math.min(...obstacles.map((obstacle) => gapBetween(obstacle, link)));
+    const expected = smallestShift(corner, link.r, obstacles);
+    const dx = link.cx - corner.x;
+    const dy = link.cy - corner.y;
+    return verdict(
+        cornerGap < LINK_GAP.goal && Math.abs(dx - expected) <= DIAGONAL_SLACK && Math.abs(dy - expected) <= DIAGONAL_SLACK && gap >= LINK_GAP.min && gap <= LINK_GAP.max,
+        `角に置いたときの間 ${round1(cornerGap)}px、今の間 ${round1(gap)}px、角からのずれ dx ${round1(dx)}px dy ${round1(dy)}px (期待 ${round1(expected)}px、${kOf(geometry)})`,
+    );
+}
+
+// 倍率 zoom での線を引く点の置き場: 開閉の丸を持つノード (fold) は、+ と開閉の丸を避けてずらした先。丸のないノードは、ずらす倍率ならずらした先、
+// ほかは角。開閉の丸の有無が fold と合わなければ失敗にする
+async function placementCheck(page: Page, id: number, zoom: Zoom, fold: boolean): Promise<true | string | null> {
+    const hasFold = (await geometryOf(page, id)).fold !== null;
+    if (hasFold !== fold) return `開閉の丸が${hasFold ? 'ある' : 'ない'} (期待は${fold ? 'ある' : 'ない'})`;
+    if (fold) return foldShiftedCheck(page, id);
+    return SHIFTED_ZOOMS.has(zoom) ? shiftedCheck(page, id) : cornerCheck(page, id);
+}
 
 // 選んだノードのつまみと点が出るまで待つ (ルートには兄弟の + がない)
 async function expectHandles(page: Page, id: number, message?: string): Promise<void> {
@@ -519,11 +566,11 @@ async function selectNode(page: Page, id: number): Promise<void> {
     await expectHandles(page, id, `ノード ${id}`);
 }
 
-// 子のないノード (Task A、Leaf) と子のあるノード (Design)
+// 子のないノード (Task A、Leaf) と子のあるノード (Design。開閉の丸を持つ)
 const NODES = [
-    { id: TASK_A, name: 'Task A (子なし)' },
-    { id: LEAF, name: 'Leaf (子なし)' },
-    { id: DESIGN, name: 'Design (子あり)' },
+    { id: TASK_A, name: 'Task A (子なし)', fold: false },
+    { id: LEAF, name: 'Leaf (子なし)', fold: false },
+    { id: DESIGN, name: 'Design (子あり)', fold: true },
 ] as const;
 
 test.describe('操作の帯の離れ (F-03)', () => {
@@ -621,17 +668,17 @@ test.describe('子と兄弟の + のつまみ (F-05)', () => {
 });
 
 test.describe('線を引く点 (F-06)', () => {
-    test('@editor 線を引く点の丸の中心は、選択の枠の右下の角 (枠の線の上) にある (倍率は全体表示、1.2、3。子のないノードと子のあるノード)。F-16 でずらす倍率 0.6 では、角から右下 45° へ、子の + と兄弟の + との間が 2〜3px になる所', async ({ page }) => {
+    test('@editor 子のないノードの線を引く点の丸の中心は、選択の枠の右下の角 (枠の線の上) にある (倍率は全体表示、1.2、3)。F-16 でずらす倍率 0.6 では、角から右下 45° へ、子の + と兄弟の + との間が 2〜3px になる所。子のあるノードはどの倍率でも、角から右下 45° へ、+ と開閉の丸との間が 2px 以上になるいちばん小さい量だけずらした所', async ({ page }) => {
         test.setTimeout(60_000);
         const errors = watchErrors(page);
         await open(page);
         await mount(page, DOC);
         await useSelectTool(page);
-        for (const { id, name } of NODES) {
+        for (const { id, name, fold } of NODES) {
             await selectNode(page, id);
             for (const zoom of ZOOMS) {
                 await zoomOn(page, id, zoom);
-                await expect.poll(() => placementCheck(page, id, zoom), `${name} 倍率 ${zoom}`).toBe(true);
+                await expect.poll(() => placementCheck(page, id, zoom, fold), `${name} 倍率 ${zoom}`).toBe(true);
             }
             await page.evaluate(() => (window as unknown as EditorWindow).editors.a?.fit());
         }
@@ -643,10 +690,10 @@ test.describe('線を引く点 (F-06)', () => {
         await open(page);
         await mount(page, DOC);
         await useSelectTool(page);
-        for (const { id, name } of NODES) {
+        for (const { id, name, fold } of NODES) {
             await selectNode(page, id);
             await centerOn(page, await nodeBox(page, id));
-            await expect.poll(() => cornerCheck(page, id), `${name} 乗せる前`).toBe(true);
+            await expect.poll(() => placementCheck(page, id, 'fit', fold), `${name} 乗せる前`).toBe(true);
             const before = (await geometryOf(page, id)).link;
             if (!before) throw new Error(`${name}: 線を引く点の丸がない`);
             // 丸の中心が線を引く点の上 (ほかのつまみや帯に隠れていない)
@@ -685,11 +732,11 @@ test.describe('線を引く点 (F-06)', () => {
         await mount(page, DOC);
         await useSelectTool(page);
         const measures: string[] = [];
-        for (const { id, name } of NODES) {
+        for (const { id, name, fold: hasFold } of NODES) {
             await selectNode(page, id);
             for (const zoom of ZOOMS) {
                 await zoomOn(page, id, zoom);
-                await expect.poll(() => placementCheck(page, id, zoom), `${name} 倍率 ${zoom}`).toBe(true);
+                await expect.poll(() => placementCheck(page, id, zoom, hasFold), `${name} 倍率 ${zoom}`).toBe(true);
                 const geometry = await geometryOf(page, id);
                 const { child, sibling, link, fold } = geometry;
                 if (!child || !sibling || !link) throw new Error(`${name} 倍率 ${zoom}: つまみか点の丸がない`);

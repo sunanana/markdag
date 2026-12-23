@@ -1,0 +1,484 @@
+{
+  "graph": {
+    "rootId": 1,
+    "nodes": [
+      {
+        "id": 1,
+        "label": "新機能",
+        "width": 40,
+        "height": 20,
+        "groups": [],
+        "depth": 1,
+        "treeParent": null,
+        "folded": false
+      },
+      {
+        "id": 2,
+        "label": "設計",
+        "width": 32,
+        "height": 20,
+        "groups": [
+          "phase",
+          "owner"
+        ],
+        "depth": 2,
+        "treeParent": 1,
+        "folded": false
+      },
+      {
+        "id": 3,
+        "label": "画面設計",
+        "width": 48,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 2,
+        "folded": false
+      },
+      {
+        "id": 4,
+        "label": "API設計",
+        "width": 56,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 2,
+        "folded": false
+      },
+      {
+        "id": 5,
+        "label": "実装",
+        "width": 32,
+        "height": 20,
+        "groups": [],
+        "depth": 2,
+        "treeParent": 1,
+        "folded": false
+      }
+    ],
+    "edges": [
+      {
+        "kind": "tree",
+        "source": 1,
+        "target": 2,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 2,
+        "target": 3,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 2,
+        "target": 4,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "join",
+        "source": 3,
+        "target": 5,
+        "memberRelationIndexes": [
+          0
+        ],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "join",
+        "source": 4,
+        "target": 5,
+        "memberRelationIndexes": [
+          1
+        ],
+        "proxied": false,
+        "excludedFromLayout": false
+      }
+    ],
+    "layoutParent": [
+      [
+        2,
+        1
+      ],
+      [
+        3,
+        2
+      ],
+      [
+        4,
+        2
+      ],
+      [
+        5,
+        2
+      ]
+    ]
+  },
+  "frames": [
+    {
+      "group": "phase",
+      "members": [
+        2,
+        3,
+        4
+      ],
+      "level": 1,
+      "outline": {
+        "x": -100.5,
+        "y": 74,
+        "width": 201,
+        "height": 158
+      },
+      "room": {
+        "bottom": 40
+      }
+    },
+    {
+      "group": "owner",
+      "members": [
+        2,
+        3,
+        4
+      ],
+      "level": 0,
+      "outline": {
+        "x": -78.5,
+        "y": 96,
+        "width": 157,
+        "height": 96
+      }
+    }
+  ],
+  "rects": [
+    [
+      1,
+      {
+        "x": -28,
+        "y": 0,
+        "width": 56,
+        "height": 20
+      }
+    ],
+    [
+      2,
+      {
+        "x": -24,
+        "y": 104,
+        "width": 48,
+        "height": 20
+      }
+    ],
+    [
+      3,
+      {
+        "x": -70.5,
+        "y": 164,
+        "width": 64,
+        "height": 20
+      }
+    ],
+    [
+      4,
+      {
+        "x": -1.5,
+        "y": 164,
+        "width": 72,
+        "height": 20
+      }
+    ],
+    [
+      5,
+      {
+        "x": -24,
+        "y": 272,
+        "width": 48,
+        "height": 20
+      }
+    ]
+  ],
+  "gaps": [
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      3,
+      0
+    ],
+    [
+      4,
+      0
+    ],
+    [
+      5,
+      0
+    ]
+  ],
+  "edges": [
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 1,
+        "target": 2,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        0,
+        31.45
+      ],
+      "target": [
+        0,
+        104
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 2,
+        "target": 3,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        0,
+        135.075
+      ],
+      "target": [
+        -38.5,
+        164
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 2,
+        "target": 4,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        0,
+        135.075
+      ],
+      "target": [
+        34.5,
+        164
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "join",
+        "source": 3,
+        "target": 5,
+        "memberRelationIndexes": [
+          0
+        ],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        -38.5,
+        184.6875
+      ],
+      "target": [
+        0,
+        272
+      ],
+      "isLayoutLink": false,
+      "points": [
+        [
+          -38.5,
+          184.6875
+        ],
+        [
+          0,
+          212
+        ],
+        [
+          0,
+          272
+        ]
+      ],
+      "direction": "TB",
+      "aggregate": 0
+    },
+    {
+      "edge": {
+        "kind": "join",
+        "source": 4,
+        "target": 5,
+        "memberRelationIndexes": [
+          1
+        ],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        34.5,
+        184.6875
+      ],
+      "target": [
+        0,
+        272
+      ],
+      "isLayoutLink": false,
+      "points": [
+        [
+          34.5,
+          184.6875
+        ],
+        [
+          0,
+          212
+        ],
+        [
+          0,
+          272
+        ]
+      ],
+      "direction": "TB",
+      "aggregate": 0
+    }
+  ],
+  "bounds": {
+    "x": -70.5,
+    "y": 0,
+    "width": 141,
+    "height": 292
+  },
+  "plannedX": [
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      3,
+      60
+    ],
+    [
+      4,
+      60
+    ],
+    [
+      5,
+      272
+    ]
+  ],
+  "nodeSize": [
+    [
+      1,
+      [
+        56,
+        60
+      ]
+    ],
+    [
+      2,
+      [
+        48,
+        60
+      ]
+    ],
+    [
+      3,
+      [
+        64,
+        60
+      ]
+    ],
+    [
+      4,
+      [
+        72,
+        60
+      ]
+    ],
+    [
+      5,
+      [
+        48,
+        60
+      ]
+    ]
+  ],
+  "passes": 1,
+  "nodeDirections": [
+    [
+      1,
+      "TB"
+    ],
+    [
+      2,
+      "TB"
+    ],
+    [
+      3,
+      "TB"
+    ],
+    [
+      4,
+      "TB"
+    ],
+    [
+      5,
+      "TB"
+    ]
+  ],
+  "aggregates": [
+    {
+      "key": "aggregate:0>5",
+      "target": 5,
+      "sources": [
+        3,
+        4
+      ],
+      "edges": [
+        3,
+        4
+      ],
+      "commonParent": 2,
+      "frame": 0,
+      "inner": "TB",
+      "outer": "TB",
+      "point": [
+        0,
+        212
+      ],
+      "route": [
+        [
+          0,
+          212
+        ],
+        [
+          0,
+          272
+        ]
+      ]
+    }
+  ]
+}

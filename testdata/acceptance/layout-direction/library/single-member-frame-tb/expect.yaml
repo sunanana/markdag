@@ -1,0 +1,12 @@
+kind: 境界
+checks: メンバー 1 つの枠に TB (全体 LR)。並びは左から右のまま、API の範囲の向きだけ TB。API へ入る線は外の向き (R→L)
+combos: [ 2-11 ]
+decisions: [ design.md 4.8 の 5 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    directions: { 新機能: LR, 設計: LR, 画面: LR, API: TB, 実装: LR }
+    places: { 新機能: 右縦, 設計: 右縦 }
+    frames: [ { group: one, members: [ API ], inside: [] } ]
+    edges: { tree:新機能>設計: R>L, tree:設計>画面: R>L, tree:設計>API: R>L, tree:新機能>実装: R>L }

@@ -1,0 +1,16 @@
+kind: 正常
+checks: >-
+    上から下の図で、上から下の範囲のノード (設計) の線を引く点を見積までドラッグすると、相手に枠を出し、離すと relations の depends に 1 行足して線を選ぶ。
+    枠の根 (準備) から自分の子 (見積) へ引くと、もう線があるので引かず理由を知らせる
+mount: { mode: edit }
+states: [R01.E09, R06.E09]
+decisions: [範囲の確認 3/8 a (線を引くドラッグの予告の線も向きに合わせる)]
+steps:
+    - click: { node: 設計 }
+    - drag: { from: { handle: link }, to: { node: 見積 }, release: false }
+      expect: { link_preview: true, drop_target: 見積 }
+    - up: true
+      expect: { source: after-link.md, selection: edge:depends:設計>見積, notice: { kind: info, text: 「設計」から「見積」へ線を引きました } }
+    - click: { node: 準備 }
+    - drag: { from: { handle: link }, to: { node: 見積 } }
+      expect: { source: after-link.md, notice: { kind: error, text: この 2 つのノードの間には、同じ向きの線がもうあります } }

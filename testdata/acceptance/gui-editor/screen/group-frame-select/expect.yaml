@@ -1,7 +1,7 @@
 kind: 正常
 decided: [U-11]
 checks: >-
-    選択の道具で枠を押すとグループを選び (ほかを薄くし、グループの帯 (名前、グループ解除) を出す)、同じ枠をもう 1 度押すと解く。手のひらでは枠を押しても選ばない。
+    選択の道具で枠を押すとグループを選び (ほかを薄くし、グループの帯 (名前、向き、グループ解除) を出す)、同じ枠をもう 1 度押すと解く。手のひらでは枠を押しても選ばない。
     Enter と枠のラベルのダブルクリックで名前の入力を開き、Esc でやめる。名前を変えてから凡例の色の四角を押すと、名前は決まるがピッカーは開かない (U-11 で決まった)。
     帯の「グループ解除」で印と定義を外す
 behaviors: [B-112, B-113, B-114, B-051, B-116, B-166]
@@ -13,7 +13,7 @@ steps:
           selection: group:g1
           bar: group
           bar_title: グループ「設計」
-          bar_buttons: [rename-group, ungroup]
+          bar_buttons: [rename-group, group-direction, ungroup]
           faded_nodes: [実装, フロント, バック]
           legend_selected: [g1]
           hint: { contains: 同じ枠をもう 1 度押しても解ける }

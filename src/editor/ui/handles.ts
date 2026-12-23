@@ -1,16 +1,19 @@
 // 選んだノードのまわりに出す点とつまみ。1 つを選んでいるときはそのノードの選択の枠の右下の角に線を引く点 (link) を、2 つ以上のときは
-// 選んだノードの全体の右に選択全体の点 (join) を 1 つだけ出す。1 つを選んでいるときは、呼ぶ側が求めたものだけ、子を足す + (child。ノードの右の縦の中央) と
-// 兄弟を足す + (sibling。ノードの下) も出す。
+// 選んだノードの全体の右に選択全体の点 (join) を 1 つだけ出す。1 つを選んでいるときは、呼ぶ側が求めたものだけ、子を足す + (child) と
+// 兄弟を足す + (sibling) も出す。+ の置き場はノードのいる範囲の向きで決める: 左から右 (LR) なら子は右の縦の中央、兄弟は下の横の中央、
+// 上から下 (TB) なら子は下の横の中央、兄弟は右の縦の中央 (子へ進む向きに子の +、兄弟の並ぶ向きに兄弟の +)。
 // + と線を引く点は図の選択の枠 (図の倍率で太る) に合わせて置き、大きさはどの倍率でも画面の px のまま。図の倍率が変わるたびに setZoom で置き場を直す。
 // + は丸の縁を選択の枠の線の外側から少し離し、線を引く点は丸の中心を枠の右下の角 (線の中ほど) に置く。縮小して出している + と
 // 丸どうしが近づきすぎる倍率では、線を引く点を右下 45° へ必要な分だけずらす (呼ぶ側は点を出すとき、そのノードで出せる + を全部出す。
-// + を隠す間は点も隠すので、出し直した点は前と同じ所に出る)。
+// + を隠す間は点も隠すので、出し直した点は前と同じ所に出る)。開閉の丸を持つノードでは、図の開閉の丸も同じ仕組みで避ける
+// (左から右の範囲では丸の中心が箱の右下の角のすぐ右なので、点は角から離れる。丸のないノードは角のまま)。
 // 子の +、兄弟の +、線を引く点は、絵のまわりへ広げた当たり判定を持つ (選択の枠の線の外側だけ。広げた所どうしが重なる所は絵に近いほう)。
+// 当たり判定は図の開閉の丸とそのまわりを覆わない (選んでいる間も丸を押して枝を開け閉めできるように)。
 // 範囲は自分の絵の大きさと、選んだノードの箱の画面の大きさと図の倍率から作り、つまみを出したとき、倍率と箱の大きさが変わったときに作り直す。
 // 点とつまみは図の重ね置きの層に置き、相手の位置に合わせるのは図の側 (重ねる口) に任せる。角に置く口はないので、線を引く点は
 // ノードの箱を覆う入れ物に入れて、その中で角に置く。
 // 押されたことを知らせるだけで、ドラッグと書き換えと、出すかどうか (道具、モード、選んでいるもの、開いている入力、足せるか) は呼ぶ側が決める
-import type { OverlayAnchor, OverlayPlacement, OverlayTarget } from '../../core';
+import type { Direction, OverlayAnchor, OverlayPlacement, OverlayTarget } from '../../core';
 import type { Point } from '../navigation';
 import { SVG_NS } from './icons';
 
@@ -29,8 +32,8 @@ interface HandleListeners {
     onPlus(kind: PlusHandleKind): void;
 }
 
-// 選んだノードの箱の画面の大きさ (px)。見えていなければ null
-type MeasureBox = (id: number) => { width: number; height: number } | null;
+// 選んだノードの箱の画面の大きさ (px) と、図の開閉の丸の中心の箱の左上からの位置 (丸がなければ null)。見えていなければ null
+type MeasureBox = (id: number) => { width: number; height: number; fold: Point | null } | null;
 
 // 当たり判定を広げるつまみ
 type HitKind = 'link' | PlusHandleKind;
@@ -75,7 +78,10 @@ const KINDS: readonly HandleKind[] = ['child', 'sibling', 'link', 'join'];
 const PLUS_KINDS: readonly PlusHandleKind[] = ['child', 'sibling'];
 
 // 線を引く点はノードの箱を覆う入れ物ごと重ねる。+ の選択の枠からの離れは setZoom が付けるので、重ねる口の間は 0 にする
-const PLACE: Record<HandleKind, OverlayPlacement> = { link: 'cover', join: 'right', child: 'right', sibling: 'bottom' };
+const PLACE: Record<Direction, Record<HandleKind, Extract<OverlayPlacement, 'cover' | 'right' | 'bottom'>>> = {
+    LR: { link: 'cover', join: 'right', child: 'right', sibling: 'bottom' },
+    TB: { link: 'cover', join: 'right', child: 'bottom', sibling: 'right' },
+};
 
 // 相手の辺から点までの間 (画面の px)。選択全体の点は、複数の選択の外枠の破線の外に出す
 const GAP: Record<HandleKind, number> = { link: 0, join: 12, child: 0, sibling: 0 };
@@ -97,6 +103,14 @@ const PLUS = { size: 19.2, ring: 2, arm: 3.5, stroke: 1.5 };
 const PLUS_OUTER = PLUS.size / 2;
 // + の丸の縁と、選択の枠の線の外側の間 (画面の px)
 const PLUS_GAP = 1;
+// 図の開閉の丸 (図の px)。半径と、上から下の範囲で中心を下線から下げる量 (半径の 7 割)、丸が占める半径 (図の側が強調で太らせる線の半分を含む)。
+// 図の側の値に合わせる。丸の中心は図の側が測って渡す
+const FOLD = { radius: 6, hang: 6 * 0.7, outer: 6 + 3 / 2 };
+// 上から下の範囲の開閉の丸の下の端の、ノードの下線からの距離 (図の px)。
+// 下に置く子の + は、開閉の丸を持つノードではこの下へ離して丸を隠さない
+const TB_FOLD_BOTTOM = FOLD.hang + FOLD.radius;
+// 当たり判定から抜く、開閉の丸のまわりの余り (画面の px)。押した位置は整数の px に丸めて当たりを調べられることがあるので、その分より広く抜く
+const FOLD_HIT_MARGIN = 1.5;
 
 // 線を引く点の絵 (画面の px。丸の中心が原点)。丸は半径 6 の円を太さ 2.4 で描く。線は丸の縁の右下 45° から出て浅く下へ膨らみ、
 // 水平に寄って右向きの塗りの三角 (矢尻) で終わる。線は 3 次のベジェ曲線 (始点、制御点 2 つ、終点)、矢尻は三角の頂点
@@ -131,7 +145,7 @@ const HIT_SEAM = 0.05;
 // 広げた四角が重なり、絵までの距離が同じ所を取る順 (上に重ねるものが先)
 const HIT_ORDER: readonly HitKind[] = ['link', 'sibling', 'child'];
 
-// 線を引く点の丸と、出している + の丸の間 (縁から縁。画面の px) の下限。縮小して狭くなる倍率では、点を右下 45° へずらして空ける
+// 線を引く点の丸と、出している + の丸や開閉の丸の間 (縁から縁。画面の px) の下限。狭くなる倍率では、点を右下 45° へずらして空ける
 const LINK_CLEARANCE = 2;
 
 const EPSILON = 1e-9;
@@ -210,18 +224,23 @@ function linkDrawing(): SVGSVGElement {
     return svg;
 }
 
-// 線を引く点を、選択の枠の右下の角 corner から右下 45° へずらす量 (横と縦それぞれ。画面の px)。出している + の丸 (中心 pluses) と
+// 線を引く点が避ける丸 (中心と外側の半径。画面の px)
+interface Obstacle extends Point {
+    radius: number;
+}
+
+// 線を引く点を、選択の枠の右下の角 corner から右下 45° へずらす量 (横と縦それぞれ。画面の px)。避ける丸 (出している + と開閉の丸) と
 // 線を引く点の丸の間が LINK_CLEARANCE 以上になる、いちばん小さい量。間が足りる間は 0 (角のまま)
-function linkShift(corner: Point, pluses: readonly Point[]): number {
-    const reach = LINK_CLEARANCE + LINK_OUTER + PLUS_OUTER;
+function linkShift(corner: Point, obstacles: readonly Obstacle[]): number {
     let amount = 0;
     // 丸の中心どうしの距離が reach より短い量の区間 (横と縦に t ずらすと、距離の 2 乗は t の 2 次式) に入っていれば、その区間の終わりへ進める。
-    // 進めた先で別の + の区間に入ることがあるので、+ の数だけ繰り返す
-    for (let round = 0; round <= pluses.length; round += 1) {
+    // 進めた先で別の丸の区間に入ることがあるので、丸の数だけ繰り返す
+    for (let round = 0; round <= obstacles.length; round += 1) {
         let moved = false;
-        for (const plus of pluses) {
-            const dx = plus.x - corner.x;
-            const dy = plus.y - corner.y;
+        for (const obstacle of obstacles) {
+            const reach = LINK_CLEARANCE + LINK_OUTER + obstacle.radius;
+            const dx = obstacle.x - corner.x;
+            const dy = obstacle.y - corner.y;
             const half = (dx + dy) / 2;
             const discriminant = half * half - (dx * dx + dy * dy - reach * reach) / 2;
             if (discriminant <= 0) continue;
@@ -277,13 +296,24 @@ function equalDistanceAt(a: HitSource, b: HitSource, ay: number, by: number): nu
     return found;
 }
 
-// 高さ y の行の、つまみごとの区間。選択の枠の線の内側を除き、その点を含む四角のうち絵の外接矩形までの距離がいちばん近いつまみが取る
-function rowRuns(sources: readonly HitSource[], frame: RoundBox, y: number): HitRun[] {
+// 円の、高さ y での横の区間 (かからなければ null)
+function circleSpanAt(circle: Obstacle | null, y: number): [number, number] | null {
+    if (circle === null) return null;
+    const dy = y - circle.y;
+    if (Math.abs(dy) >= circle.radius) return null;
+    const half = Math.sqrt(circle.radius * circle.radius - dy * dy);
+    return [circle.x - half, circle.x + half];
+}
+
+// 高さ y の行の、つまみごとの区間。選択の枠の線の内側と開閉の丸のまわり (hole) を除き、その点を含む四角のうち絵の外接矩形までの距離が
+// いちばん近いつまみが取る
+function rowRuns(sources: readonly HitSource[], frame: RoundBox, hole: Obstacle | null, y: number): HitRun[] {
     const active = sources.filter((source) => y > source.area.top && y < source.area.bottom);
     if (active.length === 0) return [];
     const offsets = active.map((source) => Math.max(source.drawing.top - y, 0, y - source.drawing.bottom));
     const inside = spanAt(frame, y);
-    const cuts = [...active.flatMap((source) => [source.area.left, source.area.right, source.drawing.left, source.drawing.right]), ...(inside ?? [])];
+    const holed = circleSpanAt(hole, y);
+    const cuts = [...active.flatMap((source) => [source.area.left, source.area.right, source.drawing.left, source.drawing.right]), ...(inside ?? []), ...(holed ?? [])];
     for (let first = 0; first < active.length; first += 1) {
         for (let second = first + 1; second < active.length; second += 1) {
             const a = active[first];
@@ -296,6 +326,7 @@ function rowRuns(sources: readonly HitSource[], frame: RoundBox, y: number): Hit
     const xs = cuts.filter((x) => x >= left && x <= right).sort((p, q) => p - q);
     const ownerAt = (x: number): HitKind | null => {
         if (inside && x > inside[0] && x < inside[1]) return null;
+        if (holed && x > holed[0] && x < holed[1]) return null;
         let owner: HitKind | null = null;
         let nearest = Infinity;
         for (const [index, source] of active.entries()) {
@@ -327,10 +358,10 @@ function rowRuns(sources: readonly HitSource[], frame: RoundBox, y: number): Hit
 const sameRuns = (a: readonly HitRun[], b: readonly HitRun[]): boolean =>
     a.length === b.length && a.every((run, index) => run.kind === b[index]?.kind && Math.abs(run.left - (b[index]?.left ?? 0)) < EPSILON && Math.abs(run.right - (b[index]?.right ?? 0)) < EPSILON);
 
-// 広げた当たり判定を、つまみごとの長方形の並びにする。drawings は出しているつまみの絵の外接矩形、frame は選択の枠の線の外側 (どちらも同じ座標)。
-// 行の境目は、四角と絵の上下の辺 (距離の式が変わる所) と選択の枠の上下の辺と角の丸みの始まりで、その間を HIT_ROW 以下の行に割る。
-// 区間が前の行と同じなら、前の長方形を下へ伸ばす
-function hitRects(drawings: ReadonlyArray<{ kind: HitKind; drawing: Box }>, frame: RoundBox): Map<HitKind, HitRect[]> {
+// 広げた当たり判定を、つまみごとの長方形の並びにする。drawings は出しているつまみの絵の外接矩形、frame は選択の枠の線の外側、
+// hole は抜く開閉の丸のまわり (どれも同じ座標)。行の境目は、四角と絵の上下の辺 (距離の式が変わる所) と選択の枠の上下の辺と角の丸みの始まりと
+// 抜く丸の上下の端で、その間を HIT_ROW 以下の行に割る。区間が前の行と同じなら、前の長方形を下へ伸ばす
+function hitRects(drawings: ReadonlyArray<{ kind: HitKind; drawing: Box }>, frame: RoundBox, hole: Obstacle | null): Map<HitKind, HitRect[]> {
     const sources: HitSource[] = [...drawings]
         .sort((a, b) => HIT_ORDER.indexOf(a.kind) - HIT_ORDER.indexOf(b.kind))
         .map(({ kind, drawing }) => ({ kind, drawing, area: grow(drawing, HIT_EXPAND) }));
@@ -344,6 +375,7 @@ function hitRects(drawings: ReadonlyArray<{ kind: HitKind; drawing: Box }>, fram
         frame.bottom,
         frame.top + frame.radius,
         frame.bottom - frame.radius,
+        ...(hole ? [hole.y - hole.radius, hole.y + hole.radius] : []),
     ]
         .filter((y) => y >= top && y <= bottom)
         .sort((a, b) => a - b);
@@ -361,7 +393,7 @@ function hitRects(drawings: ReadonlyArray<{ kind: HitKind; drawing: Box }>, fram
         for (let row = 0; row < count; row += 1) {
             const rowTop = from + ((to - from) * row) / count;
             const rowBottom = from + ((to - from) * (row + 1)) / count;
-            const runs = rowRuns(sources, frame, (rowTop + rowBottom) / 2);
+            const runs = rowRuns(sources, frame, hole, (rowTop + rowBottom) / 2);
             if (sameRuns(open, runs)) continue;
             close(open, openTop, rowTop);
             open = runs;
@@ -384,6 +416,9 @@ export class Handles {
     private single: number | null = null;
     // 置き場を合わせた図の倍率
     private zoom = Number.NaN;
+    // + を出しているノードのいる範囲の向きと、そのノードが開閉の丸を持つか
+    private direction: Direction = 'LR';
+    private folds = false;
     // 線を引く点の置き場と当たり判定を作ったときの、箱の大きさと倍率と出している + (同じなら作り直さない)
     private laidOut = '';
 
@@ -439,17 +474,34 @@ export class Handles {
     setZoom(k: number): void {
         if (k === this.zoom || !Number.isFinite(k)) return;
         this.zoom = k;
-        const plus = SELECTION_FRAME.outer * k + PLUS_GAP;
-        // 図の側は要素の大きさを整数の px で読んで辺の中央にそろえるので、端数の分を戻して丸の中心を辺の中央に合わせる
-        const centering = (Math.round(PLUS.size) - PLUS.size) / 2;
-        // 離す量は translate で付ける (margin で付けると、図の側の transform と端数の位置が重なり、firefox で中の当たり判定の長方形が細る)
-        this.elements.child.style.translate = `${plus}px ${centering}px`;
-        this.elements.sibling.style.translate = `${centering}px ${plus}px`;
+        this.placePluses();
         this.layout();
     }
 
-    // 選んでいるノードの id に合わせて点を出し (空なら外す)、1 つのときは plus の + も出す。線を引く点をずらす量は plus で決める
-    show(ids: readonly number[], plus: readonly PlusHandleKind[] = []): void {
+    // 下に置く + の、ノードの下線から丸の外接矩形の上の辺までの距離 (画面の px)。上から下の範囲で開閉の丸を持つノードでは丸の下へ離す
+    private belowGap(): number {
+        const clear = this.direction === 'TB' && this.folds ? Math.max(SELECTION_FRAME.outer, TB_FOLD_BOTTOM) : SELECTION_FRAME.outer;
+        return clear * this.zoom + PLUS_GAP;
+    }
+
+    // + を選択の枠から離す量を、今の倍率と向きの置き場 (右か下) に合わせる
+    private placePluses(): void {
+        const right = SELECTION_FRAME.outer * this.zoom + PLUS_GAP;
+        const below = this.belowGap();
+        // 図の側は要素の大きさを整数の px で読んで辺の中央にそろえるので、端数の分を戻して丸の中心を辺の中央に合わせる
+        const centering = (Math.round(PLUS.size) - PLUS.size) / 2;
+        // 離す量は translate で付ける (margin で付けると、図の側の transform と端数の位置が重なり、firefox で中の当たり判定の長方形が細る)
+        for (const kind of PLUS_KINDS) this.elements[kind].style.translate = PLACE[this.direction][kind] === 'right' ? `${right}px ${centering}px` : `${centering}px ${below}px`;
+    }
+
+    // 選んでいるノードの id に合わせて点を出し (空なら外す)、1 つのときは plus の + も出す。線を引く点をずらす量は plus で決める。
+    // direction は 1 つを選んでいるときのそのノードのいる範囲の向き (+ の置き場)、folds はそのノードが開閉の丸を持つか
+    show(ids: readonly number[], plus: readonly PlusHandleKind[] = [], direction: Direction = 'LR', folds = false): void {
+        if (direction !== this.direction || folds !== this.folds) {
+            this.direction = direction;
+            this.folds = folds;
+            this.placePluses();
+        }
         const wanted = new Map<HandleKind, OverlayTarget>();
         const [first] = ids;
         if (ids.length === 1 && first !== undefined) {
@@ -459,7 +511,7 @@ export class Handles {
             wanted.set('join', { nodes: [...ids] });
         }
         this.single = ids.length === 1 && first !== undefined ? first : null;
-        const key = ids.join(',');
+        const key = `${ids.join(',')}:${direction}:${folds}`;
         for (const kind of KINDS) {
             const shown = this.shown.get(kind);
             const target = wanted.get(kind);
@@ -471,7 +523,7 @@ export class Handles {
             if (shown?.key === key) continue;
             shown?.detach();
             const element = kind === 'link' ? this.linkAnchor : this.elements[kind];
-            this.shown.set(kind, { key, detach: this.attach(element, { target, place: PLACE[kind], gap: GAP[kind] }) });
+            this.shown.set(kind, { key, detach: this.attach(element, { target, place: PLACE[direction][kind], gap: GAP[kind] }) });
         }
         // すぐあとの押下が広げた範囲に当たるよう、出したのと同じ時に当たり判定を作る
         this.layout();
@@ -481,8 +533,8 @@ export class Handles {
         this.show([]);
     }
 
-    // 線を引く点の置き場 (縮小したときのずらし) と、子の +、兄弟の +、線を引く点の当たり判定を、出している + と
-    // 選んだノードの箱の画面の大きさと図の倍率に合わせる。座標は箱の左上からの画面の px
+    // 線を引く点の置き場 (+ と開閉の丸を避けるずらし) と、子の +、兄弟の +、線を引く点の当たり判定を、出している + と
+    // 選んだノードの箱の画面の大きさと図の倍率と開閉の丸に合わせる。座標は箱の左上からの画面の px
     private layout(): void {
         const id = this.single;
         const size = id === null ? null : this.measure(id);
@@ -493,20 +545,24 @@ export class Handles {
             return;
         }
         const k = this.zoom;
-        const key = [size.width, size.height, k, ...pluses].join(',');
+        const key = [size.width, size.height, size.fold?.x, size.fold?.y, k, this.direction, this.folds, ...pluses].join(',');
         if (key === this.laidOut) return;
         this.laidOut = key;
         const { width, height } = size;
         const outer = SELECTION_FRAME.outer * k;
         const middle = ((SELECTION_FRAME.inner + SELECTION_FRAME.outer) / 2) * k;
-        // + の絵の左上 (丸の外接矩形の左上)
+        // + の絵の左上 (丸の外接矩形の左上)。右に置くものは右の辺の縦の中央、下に置くものは下の辺の横の中央
+        const right = { x: width + outer + PLUS_GAP, y: height / 2 - PLUS_OUTER };
+        const below = { x: width / 2 - PLUS_OUTER, y: height + this.belowGap() };
         const plusOrigin: Record<PlusHandleKind, Point> = {
-            child: { x: width + outer + PLUS_GAP, y: height / 2 - PLUS_OUTER },
-            sibling: { x: width / 2 - PLUS_OUTER, y: height + outer + PLUS_GAP },
+            child: PLACE[this.direction].child === 'right' ? right : below,
+            sibling: PLACE[this.direction].sibling === 'right' ? right : below,
         };
-        const plusCenter = (kind: PlusHandleKind): Point => ({ x: plusOrigin[kind].x + PLUS_OUTER, y: plusOrigin[kind].y + PLUS_OUTER });
+        const plusCircle = (kind: PlusHandleKind): Obstacle => ({ x: plusOrigin[kind].x + PLUS_OUTER, y: plusOrigin[kind].y + PLUS_OUTER, radius: PLUS_OUTER });
+        // 図の開閉の丸。中心は左から右の範囲では配置の矩形の右下 (箱の右の辺より少し右)、上から下の範囲では下線の中央の下
+        const fold: Obstacle | null = size.fold ? { ...size.fold, radius: FOLD.outer * k } : null;
         const corner = { x: width + middle, y: height + middle };
-        const amount = linkShift(corner, pluses.map(plusCenter));
+        const amount = linkShift(corner, [...pluses.map(plusCircle), ...(fold ? [fold] : [])]);
         const dot = { x: corner.x + amount, y: corner.y + amount };
         this.elements.link.style.left = this.elements.link.style.top = `calc(100% + ${middle + amount - LINK_OUTER}px)`;
 
@@ -517,7 +573,8 @@ export class Handles {
         ];
         const frame = { left: -outer, top: -outer, right: width + outer, bottom: height + outer };
         const radius = Math.min(SELECTION_FRAME.radius * k, (frame.right - frame.left) / 2, (frame.bottom - frame.top) / 2);
-        const rects = hitRects(drawings, { ...frame, radius });
+        const hole = fold ? { ...fold, radius: fold.radius + FOLD_HIT_MARGIN } : null;
+        const rects = hitRects(drawings, { ...frame, radius }, hole);
         for (const kind of HIT_ORDER) this.paintHits(kind, rects.get(kind) ?? [], origins[kind]);
     }
 

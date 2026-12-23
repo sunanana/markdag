@@ -1,0 +1,11 @@
+kind: 正常
+checks: >-
+    左から右の図の中の TB を書いた枠 (設計チーム) を選んでコンテキストメニューの「向き」を押すと、LR に書き換える
+mount: { mode: edit }
+states: [R23.E12]
+decisions: [範囲の確認 4/8 b, GUI 編集を触る 13/13]
+steps:
+    - click: { frame_label: design }
+      expect: { selection: group:design, bar_buttons: [rename-group, group-direction, ungroup] }
+    - click: { bar: group-direction }
+      expect: { source: after-design-lr.md, notice: { kind: info, text: グループ「設計チーム」の向きを左から右にしました }, selection: group:design }

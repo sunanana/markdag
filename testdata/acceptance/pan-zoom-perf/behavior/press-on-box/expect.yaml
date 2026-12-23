@@ -19,17 +19,18 @@ conditions:
   steps:
     - "setTransform({ x: 20, y: 540, k: 0.15 })"
     - 箱そのものが当たる点 / 文字の中心で、押して (40, 20) 動かして離す
+# 直す 11 (2026-12-21): 入力の計画書に集約点が入って図の高さが変わったので、y の値だけ新しい配置の値に直した (layout-direction の deviations.md F11-16)。measured は 0.13.0 で測った記録のまま
 expect:
   boxView:
     moved: true
     point:
       x: 124
-      y: 782
+      y: 785
   boxEdit:
     moved: false
     point:
       x: 124
-      y: 782
+      y: 785
   textView:
     moved: false
   textEdit:

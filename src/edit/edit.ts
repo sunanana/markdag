@@ -4,6 +4,7 @@
 // 操作の失敗 (断る、変えない) は戻り値の status で返す。入力の形が読めないときは MarkdagError を投げる。
 // wasm を init する前に呼ぶと WasmNotReadyError を投げる。
 import type { RelationKind } from '../layout/input-types';
+import type { Direction } from '../model/model';
 import { callJson } from '../wasm/boundary';
 
 // 書き換えが指すノード。id と refText は描いている解析の結果 (view.getDocument()) のもの。
@@ -13,11 +14,13 @@ export interface NodeTarget {
     refText: string;
 }
 
-// 選んだ線。kind が tree の線は木の親子 (source が親)
+// 選んだ線。kind が tree の線は木の親子 (source が親)。aggregate は、join の集約点から行き先への 1 本 (と集約点の丸) を選んだときだけの
+// 集約のキー (aggregate:<join の行の最初の relation の添字>><行き先>)。そのとき kind と両端は、まとめた線の最初の線
 export interface EdgeTarget {
     kind: 'tree' | RelationKind;
     source: number;
     target: number;
+    aggregate?: string;
 }
 
 export type EditOp =
@@ -42,6 +45,9 @@ export type EditOp =
     | { kind: 'renameGroup'; group: string; label: string }
     | { kind: 'setGroupColor'; group: string; color: string }
     | { kind: 'setGroupBoundary'; group: string; boundary: boolean }
+    // 向きの行を書く。null は行を消す (グループは外側の向きを継ぎ、図全体は左から右に戻る)
+    | { kind: 'setGroupDirection'; group: string; direction: Direction | null }
+    | { kind: 'setDirection'; direction: Direction | null }
     | { kind: 'ungroup'; group: string };
 
 // 書き換えたあとに選ぶもの。ノードは書き換えたあとの原文を解析し直した id と refText

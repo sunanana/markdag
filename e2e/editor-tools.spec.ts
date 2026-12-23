@@ -48,7 +48,7 @@ const DOC_MORE = docWith(EDIT, BODY_MORE);
 const DOC_MORE2 = docWith(EDIT, BODY_MORE2);
 
 // 道具箱の並び (選択を上、手のひらをその下にした)。sep は区切り
-const TOOLBOX_ORDER = ['select', 'hand', 'join', 'group', 'tag-add', 'tag-select', 'details', 'sep', 'undo', 'redo', 'fit'];
+const TOOLBOX_ORDER = ['select', 'hand', 'join', 'group', 'tag-add', 'tag-select', 'details', 'direction', 'sep', 'undo', 'redo', 'fit'];
 // ボタンの名前
 const TOOL_NAMES: Record<string, string> = {
     hand: '手のひら',
@@ -58,6 +58,7 @@ const TOOL_NAMES: Record<string, string> = {
     'tag-add': 'タグ追加',
     'tag-select': 'タグ選択',
     details: '詳細表示',
+    direction: '向き',
     undo: '戻る',
     redo: '進む',
     fit: 'ズームリセット',

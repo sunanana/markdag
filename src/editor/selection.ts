@@ -1,10 +1,11 @@
 // 選んでいるものの値の操作 (DOM を使わない)。選択は EditorSelection の値で持ち、ノードは図の id と refText (NodeTarget) で指す。
 // ノードの並びは選んだ順で、最後が「最後に選んだノード」(複数を選んでいるときに矢印キーで動く起点)。
-// 線は図の線の種類と両端の id (EdgeTarget) で指し、図の強調 (selectEdge) にはそこから作った線のキーを渡す。
+// 線は図の線の種類と両端の id (EdgeTarget) で指し、図の強調 (selectEdge) にはそこから作った線のキーを渡す。join の集約点から行き先への
+// 1 本は、まとめた線の最初の線に集約のキーを添えて指し、キーは集約のキーにする (図はまとめた線を全部と 1 本を強調する)。
 // グループはグループの名前 (markdag.groups のキー) で指し、図の強調 (selectGroups) にもその名前を渡す。1 つは { kind: 'group' }、
 // 2 つ以上は { kind: 'groups' } (選んだ順) で持ち、外して 1 つになれば { kind: 'group' } に、なくなれば選択なしに戻す。
 // 描き直したあとは、同じ id で refText も同じノードだけを選んだままにし、線とグループはその文書にまだあるときだけ選んだままにする
-// (行がずれた文書で、別のノードを選ばないため)。閉じた枝の中に隠れたもの (ノード、メンバーが全部隠れたグループ、端が隠れた線) は
+// (行がずれた文書で、別のノードを選ばないため。集約の 1 本は集約が配置にまだあるときだけ)。閉じた枝の中に隠れたもの (ノード、メンバーが全部隠れたグループ、端が隠れた線) は
 // 選択から外せる (いつ外すかは呼ぶ側)。
 // ルートを複数の選択に入れない決まりと、選んだあとの見せ方は呼ぶ側が受け持つ
 import type { EdgeTarget, EditSelection, GraphModel, NodeTarget, OutlineNode, ViewDocument } from '../core';
@@ -14,15 +15,17 @@ export type EditorSelection = EditSelection | { kind: 'groups'; ids: string[] };
 
 export const NO_SELECTION: EditorSelection = { kind: 'none' };
 
-// 選び直しを確かめる、描いている文書の中身 (ノード、関係の線、グループの名前)
+// 選び直しを確かめる、描いている文書の中身 (ノード、関係の線、グループの名前と、渡したときだけ配置の集約のキー)
 export interface DrawnParts {
     nodes: readonly Pick<OutlineNode, 'id' | 'refText' | 'parent'>[];
     relations: readonly Pick<GraphModel['relations'][number], 'kind' | 'source' | 'target'>[];
     groups: readonly string[];
+    aggregates?: readonly string[];
 }
 
-export function drawnParts(document: ViewDocument | null): DrawnParts {
-    return { nodes: document?.parsed.nodes ?? [], relations: document?.model.relations ?? [], groups: document?.model.groups.map((group) => group.id) ?? [] };
+export function drawnParts(document: ViewDocument | null, aggregates?: readonly string[]): DrawnParts {
+    const parts: DrawnParts = { nodes: document?.parsed.nodes ?? [], relations: document?.model.relations ?? [], groups: document?.model.groups.map((group) => group.id) ?? [] };
+    return aggregates === undefined ? parts : { ...parts, aggregates };
 }
 
 // 図のノードを指す値にする
@@ -37,9 +40,10 @@ export function nodesSelection(targets: readonly NodeTarget[]): EditorSelection 
     return nodes.size === 0 ? NO_SELECTION : { kind: 'nodes', nodes: [...nodes.values()] };
 }
 
-// 線の選択 (図の線の欄から、種類と両端だけを取る)
+// 線の選択 (図の線の欄から、種類と両端と、あれば集約のキーだけを取る)
 export function edgeSelection(edge: EdgeTarget): EditorSelection {
-    return { kind: 'edge', edge: { kind: edge.kind, source: edge.source, target: edge.target } };
+    const { kind, source, target, aggregate } = edge;
+    return { kind: 'edge', edge: aggregate === undefined ? { kind, source, target } : { kind, source, target, aggregate } };
 }
 
 export function groupSelection(id: string): EditorSelection {
@@ -81,9 +85,9 @@ export function toggleGroup(selection: EditorSelection, id: string): EditorSelec
     return groupsSelection(groups.includes(id) ? groups.filter((group) => group !== id) : [...groups, id]);
 }
 
-// 図の線のキー (selectEdge に渡す形。種類:始点>終点)
+// 図の線のキー (selectEdge に渡す形)。集約の 1 本は集約のキー、ほかは 種類:始点>終点
 export function edgeKeyOf(edge: EdgeTarget): string {
-    return `${edge.kind}:${edge.source}>${edge.target}`;
+    return edge.aggregate ?? `${edge.kind}:${edge.source}>${edge.target}`;
 }
 
 export function lastSelectedNode(selection: EditorSelection): NodeTarget | null {
@@ -111,7 +115,7 @@ export function sameNodeSet(a: EditorSelection, b: EditorSelection): boolean {
 export function sameSelection(a: EditorSelection, b: EditorSelection): boolean {
     if (a.kind === 'none' || b.kind === 'none') return a.kind === b.kind;
     if (a.kind === 'nodes' && b.kind === 'nodes') return a.nodes.length === b.nodes.length && a.nodes.every((node, index) => node.id === b.nodes[index]?.id && node.refText === b.nodes[index]?.refText);
-    if (a.kind === 'edge' && b.kind === 'edge') return a.edge.kind === b.edge.kind && a.edge.source === b.edge.source && a.edge.target === b.edge.target;
+    if (a.kind === 'edge' && b.kind === 'edge') return edgeKeyOf(a.edge) === edgeKeyOf(b.edge);
     if (a.kind === 'groups' && b.kind === 'groups') return a.ids.length === b.ids.length && a.ids.every((id, index) => id === b.ids[index]);
     return a.kind === 'group' && b.kind === 'group' && a.id === b.id;
 }
@@ -149,9 +153,14 @@ export function withoutFolded(
 }
 
 // 描き直した文書で選び直す。ノードは同じ id で refText も同じものだけを残し、線とグループは文書にまだあれば残す
-// (2 つ以上のグループは残ったものだけにし、1 つになれば { kind: 'group' } にする)
+// (2 つ以上のグループは残ったものだけにし、1 つになれば { kind: 'group' } にする)。
+// 集約の 1 本は、集約のキーを渡したときに集約がなくなっていれば、選んでいたもの (集約) が図にないので選択を解く
 export function keepDrawn(selection: EditorSelection, drawn: DrawnParts): EditorSelection {
-    if (selection.kind === 'edge') return hasEdge(selection.edge, drawn) ? edgeSelection(selection.edge) : NO_SELECTION;
+    if (selection.kind === 'edge') {
+        const aggregate = selection.edge.aggregate;
+        if (aggregate !== undefined && drawn.aggregates !== undefined && !drawn.aggregates.includes(aggregate)) return NO_SELECTION;
+        return hasEdge(selection.edge, drawn) ? edgeSelection(selection.edge) : NO_SELECTION;
+    }
     if (selection.kind === 'group' || selection.kind === 'groups') return groupsSelection(selectedGroups(selection).filter((id) => drawn.groups.includes(id)));
     if (selection.kind !== 'nodes') return selection;
     const refTexts = new Map(drawn.nodes.map((node) => [node.id, node.refText]));

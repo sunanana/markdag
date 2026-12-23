@@ -7,6 +7,6 @@ call:
     icons: 渡さない
 expect:
     diagnostics:
-        - { code: group-invalid, severity: warning, at: "8:13+6", message_has: "(label, color, boundary, members)", hint_has: もしかして「color」 }
+        - { code: group-invalid, severity: warning, at: "8:13+6", message_has: "(label, color, boundary, members, direction)", hint_has: もしかして「color」 }
     groups:
         ops: gh

@@ -33,6 +33,9 @@ export interface GroupDef {
     // 枠のラベルの前と凡例に出すロゴ (markdag.groups.<name>.icon)。markdag.icons の alias か、: を含む set:name。
     // 書いていなければ欄がない。引くときは iconDefOf を使う
     icon?: string;
+    // 枠の中の並べ方の向き (markdag.groups.<name>.direction)。LR と TB でない値は入らない。
+    // boundary: true でないグループに書いた値も入る (範囲にするかは配置が決める)。書いていなければ欄がない
+    direction?: Direction;
 }
 
 // ノードに添えるもの (詳細、タグ) の見せ方。always = 最初からノードの中に出す。hover = ノードに重ねたときに出す。click = 印のクリックで出す
@@ -57,6 +60,9 @@ export const DEFAULT_LEGEND: LegendItem[] = ['groups', 'branches'];
 
 // 凡例を置く、図の領域の隅。先頭が既定
 export type LegendPosition = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+
+// 並べ方の向き。LR は左から右 (親の右に子)、TB は上から下 (親の下に子)
+export type Direction = 'LR' | 'TB';
 
 // GUI 編集の使い方。view は閲覧のみ、edit は GUI 編集のみ、switch は閲覧と GUI 編集を切り替えられる
 export type EditorModeSetting = 'view' | 'edit' | 'switch';
@@ -127,6 +133,8 @@ export interface GraphModel {
     icons: IconTable;
     // GUI 編集の設定 (frontmatter の markdag.editor)
     editor: EditorSettings;
+    // 図全体の並べ方の向き (frontmatter の markdag.direction)。LR と TB でない値は入らない。書いていなければ欄がない (左から右)
+    direction?: Direction;
     diagnostics: Diagnostic[];
 }
 
@@ -234,6 +242,7 @@ function graphModelOf(raw: RawGraphModel, hookRefs: Record<string, unknown> | nu
         hooks: resolvedHooksOf(raw.hooks, hookRefs),
         icons: raw.icons === undefined ? emptyIcons() : { color: raw.icons.color, aliases: new Map(raw.icons.aliases) },
         editor: raw.editor ?? defaultEditorSettings(),
+        ...(raw.direction === undefined ? {} : { direction: raw.direction }),
         diagnostics: raw.diagnostics,
     };
 }

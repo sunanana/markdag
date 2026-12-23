@@ -1,0 +1,20 @@
+kind: 正常
+checks: >-
+    左から右の図の中の上から下の枠の中のノード (画面) を選ぶとヒントの兄弟の文は「右」。子の + で子 (#### の見出し)、兄弟の + で兄弟 (### の見出し) を足し、Esc でやめる。
+    枠の外のノード (実装) のヒントの兄弟の文は「下」(左から右の範囲)
+mount: { mode: edit }
+states: [R02.E06, R02.E07, R02.E10, R04.E10]
+decisions: [範囲の確認 3/8 a]
+steps:
+    - click: { node: 画面 }
+      expect: { handles: [child, link, sibling], hint: { contains: [兄弟を右に足す, 下と右の + で子と兄弟を足す] } }
+    - click: { handle: child }
+      expect: { source: after-child.md, input: name, input_value: 新しいノード, notice: { kind: info, text: 子を足しました } }
+    - key: Escape
+      expect: { source: input.md, input: none, selection: nodes:画面 }
+    - click: { handle: sibling }
+      expect: { source: after-sibling.md, input: name, input_value: 新しいノード, notice: { kind: info, text: 兄弟を足しました } }
+    - key: Escape
+      expect: { source: input.md, input: none, selection: nodes:画面 }
+    - click: { node: 実装 }
+      expect: { hint: { contains: [兄弟を下に足す, 右と下の + で子と兄弟を足す] } }

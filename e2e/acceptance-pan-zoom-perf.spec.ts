@@ -871,14 +871,15 @@ function compareScans(a: CursorScan, b: CursorScan): { points: number; different
 
 // 例の手順の 4 つの組: 計画書と、枠とタスクのある小さな文書を、そのままの頁と zu の上書きの頁で。今のビルドと 0.13.0 で同じ点を比べる
 const CURSOR_PAGES = [
-    { label: '計画書', document: 'document', conditions: 'sceneConditions', zu: false },
-    { label: '計画書 (zu の上書き)', document: 'document', conditions: 'sceneConditions', zu: true },
+    // 計画書の組は join の行を外した写しで比べる (集約点の入らない入力。0.13.0 と配置が同じ。layout-direction の deviations.md F11-28)
+    { label: '計画書', document: 'documentNoJoin', conditions: 'sceneConditions', zu: false },
+    { label: '計画書 (zu の上書き)', document: 'documentNoJoin', conditions: 'sceneConditions', zu: true },
     { label: '小さな文書', document: 'framesDocument', conditions: 'framesConditions', zu: false },
     { label: '小さな文書 (zu の上書き)', document: 'framesDocument', conditions: 'framesConditions', zu: true },
 ] as const;
 
 async function cursorHit({ browser, example, spec, size }: RunContext): Promise<string[]> {
-    requireInputs('baselinePage', 'sceneConditions', 'framesDocument', 'framesConditions');
+    requireInputs('baselinePage', 'documentNoJoin', 'sceneConditions', 'framesDocument', 'framesConditions');
     const expected = spec.expect ?? {};
     const problems = unknownKeys(expected, ['違い'], 'expect');
     const allowed = pointsOf('違い', expected.違い);
@@ -898,11 +899,12 @@ async function cursorHit({ browser, example, spec, size }: RunContext): Promise<
     let presses = 0;
     for (const pair of CURSOR_PAGES) {
         const current = await currentPageHtml(pair.document);
-        const baseline = pair.document === 'document' ? baselineHtml() : baselineHtmlWithData(current);
+        // どの組の 0.13.0 の頁も、0.13.0 の頁の素材だけをその組の文書の素材に替えて作る
+        const baseline = baselineHtmlWithData(current);
         const name = `${pair.document}${pair.zu ? '-zu' : ''}`;
         const urls = {
             current: write(`${name}-current.html`, pair.zu ? zuPageHtml(current) : current),
-            baseline: pair.zu || pair.document !== 'document' ? write(`${name}-0.13.0.html`, pair.zu ? zuPageHtml(baseline) : baseline) : baselinePageUrl(),
+            baseline: write(`${name}-0.13.0.html`, pair.zu ? zuPageHtml(baseline) : baseline),
         };
         const result = await cursorPair(browser, size, pair.label, pair.conditions, urls);
         console.log(`${example.id} ${pair.label}: 全体の倍率と倍率 1 の止まっている間 2 x ${Math.ceil(size.width / 10) * Math.ceil(size.height / 10)} 点、押している間 ${result.presses} 点、違う点 ${result.different}`);
@@ -1149,20 +1151,43 @@ function expectedLodOf(event: string, recorded: unknown, actual: { before: boole
     return { expected: recorded, note: '' };
 }
 
-async function sweep({ browser, example, spec, current, size }: RunContext): Promise<string[]> {
+// 0.13.0 の頁を join の行を外した写しで作って比べる sweep (layout-direction の deviations.md F11-29〜38)。
+// 書かない図でも join に集約点が入るようになり、元の計画書では 0.13.0 と配置が違うため。ほかの sweep は元の計画書と measure.html のまま
+const SWEEP_WITHOUT_JOIN = new Set(['sweep-L1', 'sweep-L2', 'sweep-S1', 'sweep-S2', 'sweep-S3', 'sweep-S4', 'sweep-S5', 'sweep-S6', 'sweep-S7', 'sweep-S8']);
+
+// sweep で比べる 2 つの頁の URL。SWEEP_WITHOUT_JOIN の例は、写しを今のビルドで単体の HTML にした頁と、measure.html の素材だけを写しの素材に替えた頁
+async function sweepPages(example: BehaviorExample, current: string): Promise<{ current: string; baseline: string; problems: string[] }> {
+    if (!SWEEP_WITHOUT_JOIN.has(example.name)) return { current, baseline: baselinePageUrl(), problems: [] };
+    requireInputs('documentNoJoin');
+    const problems: string[] = [];
+    // 素材の形が 0.13.0 と同じこと (素材を替えて 0.13.0 の頁を作れること) を、元の計画書の素材で確かめる (cursor-hit と同じ)
+    if (dataBlockOf(await currentPageHtml('document')) !== dataBlockOf(baselineHtml())) problems.push('今のビルドで作った計画書の素材が 0.13.0 の頁の素材と違う (素材を替えて 0.13.0 の頁を作れない)');
+    const html = await currentPageHtml('documentNoJoin');
+    const write = (name: string, content: string): string => {
+        const file = test.info().outputPath(name);
+        writeFileSync(file, content);
+        return pathToFileURL(file).href;
+    };
+    return { current: write('nojoin-current.html', html), baseline: write('nojoin-0.13.0.html', baselineHtmlWithData(html)), problems };
+}
+
+async function sweep({ browser, example, spec, current: currentPage, size }: RunContext): Promise<string[]> {
     requireInputs('baselinePage');
     const expected = spec.expect ?? {};
-    const problems = unknownKeys(expected, SWEEP_EXPECT_KEYS, 'expect');
+    const pagesOf = await sweepPages(example, currentPage);
+    const current = pagesOf.current;
+    const baselineUrl = pagesOf.baseline;
+    const problems = [...pagesOf.problems, ...unknownKeys(expected, SWEEP_EXPECT_KEYS, 'expect')];
     const { state, cells } = sweepCells(example);
     const resized = readText('conditions.出来事', spec.conditions?.出来事, /E10 はページの領域を (\d+) x (\d+) に/);
     const resizeTo = { width: Number(resized[1]), height: Number(resized[2]) };
     // LoD の付け外し (states.md の L 表) は expect の欄にないので、承認した記録 (measured.rows の lod) と比べる
     const rows = new Map<string, { lod?: unknown }>(((spec.measured?.rows ?? []) as Array<{ cell: string; lod?: unknown }>).map((row) => [row.cell, row]));
-    const opened = { current: await openPage(browser, current, size), baseline: await openPage(browser, baselinePageUrl(), size) };
+    const opened = { current: await openPage(browser, current, size), baseline: await openPage(browser, baselineUrl, size) };
     try {
         for (const cell of cells) {
             const imp = await readCell(opened.current, current, size, state, cell.event, resizeTo);
-            const base = await readCell(opened.baseline, baselinePageUrl(), size, state, cell.event, resizeTo);
+            const base = await readCell(opened.baseline, baselineUrl, size, state, cell.event, resizeTo);
             const check = layerCheck(imp.after);
             const row: Record<string, unknown> = {
                 transformSameAs0130: JSON.stringify(imp.after.transform) === JSON.stringify(base.after.transform),

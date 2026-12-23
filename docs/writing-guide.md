@@ -163,6 +163,7 @@ markdag:
 - A term in double quotes is one name: `-->`, `&` and `/` inside it are not operators or separators, and a leading `$` or `(` is part of the name (`"R & D" --> "A --> B"`). Write `\"` for a `"` and `\\` for a `\` inside the quotes. `/*` and `/**` go after the closing quote (`"A --> B"/*`), and a path can quote one segment (`Parent/"CI/CD"`). A `"` that does not start a term (`say "hi" --> B`) is an ordinary character. In YAML, a line that starts with `"` must be wrapped in single quotes as a whole: `- '"名前 <!-- メモ -->" --> 確認'` (a `'` inside is written `''`).
 - `A & B --> C & D` makes four lines (every left term to every right term). `A --> B --> C` makes `A --> B` and `B --> C`.
 - The expected shapes are: `join` = two or more nodes `-->` one node; `fork` = one node `-->` two or more nodes; `chain` = every term is one node. A different shape still draws, with a `shape-mismatch` warning.
+- When one `join` line brings two or more visible nodes to the same target, their lines meet at a small dot first, and one line with the arrow goes from the dot to the target (`B/* --> C`). The dot is inside the frame that contains all the sources and not the target, or before the target when there is no such frame. With `Design/* --> Build`, `Build` is placed after the children of `Design`, in line with `Design`. When a heading above the target is the target of a `join` too (`Design/* --> Build` and `Design/* --> Build/Integration`), only that heading moves: `Integration` stays with the children of `Build`. When the sources are closed into one node, the line is drawn without a dot. There is no dot either when the target is in a frame that comes before the sources.
 - Relations are processed in the order they are written. A line that would close a cycle is skipped with a `cycle` error, and the rest of the expression is still drawn.
 
 ### Selectors (how a term points at nodes)
@@ -200,13 +201,63 @@ markdag:
 - The key is the group name, used in the body as `%backend`.
 - `label` is the name shown in the legend, on the frame and in the text label of a group without a color. `color` is a CSS color. `boundary: true` draws a frame around the members.
 - A frame surrounds only its members. Membership is inherited by descendants, so the members of a frame are whole subtrees. Nodes that are not members are placed outside the frame and its label, and two frames with no member in common do not overlap. A frame whose members are all members of another frame is drawn inside it. Two groups with the same members give two nested frames; the group written first in `groups` is the outer one.
-- A relation from a member to a top-level node outside the group places that node to the right of the frame (and of any frame around it), outside it. When that node starts another framed group, the whole frame of that group is placed to the right. When the node also has a relation back into the same frame (`A/x --> N --> A/y`), placing it on the right would make a loop, so it is placed on a row below the frame instead, and the frame gets wider.
-- Members that are not connected get one frame each. Members are connected when one is the parent of the other, or when they are next to each other under the same parent in the diagram (a relation can move a top-level node under another node; see section 6). A node that is not a member between two members (`## Design %a`, `## Review`, `## Build %a`) splits the group into two frames, and a group on two branches (`%sec` in two sections, or `A/*` and `B/*` in `members`) gets a frame in each branch with the same label. Only visible members count: visible members next to each other share a frame, and a visible member with no other visible member next to it (also when the node is closed) gets a frame of its own with the same label. A group with no visible member gets no frame.
+- A relation from a member to a top-level node outside the group places that node to the right of the frame (and of any frame around it), outside it. When that node starts another framed group, the whole frame of that group is placed to the right. Where the diagram runs top to bottom, read "below" for "to the right" (see [direction](#direction)). When the node also has a relation back into the same frame (`A/x --> N --> A/y`), placing it on the right would make a loop, so it is placed on a row below the frame instead, and the frame gets wider. In a diagram with `direction: TB` or a `join` dot, the node can stay after the frame, and the line back then runs against the flow.
+- Members that are not connected get one frame each. Members are connected when one is the parent of the other, when a `chain` connects them as top-level headings (`A --> B --> C` with all three in the group is one frame; with a heading outside the group between them they are separate frames), or when they are next to each other under the same parent in the diagram (a relation can move a top-level node under another node; see section 6). Use `chain` for this, not `depends`: `depends` puts such headings in one frame only in some diagrams. A node that is not a member between two members (`## Design %a`, `## Review`, `## Build %a`) splits the group into two frames, and a group on two branches (`%sec` in two sections, or `A/*` and `B/*` in `members`) gets a frame in each branch with the same label. Only visible members count: visible members next to each other share a frame, and a visible member with no other visible member next to it (also when the node is closed) gets a frame of its own with the same label. A group with no visible member gets no frame.
 - Two frames that share some members, where neither frame contains the other, may cross. The frame with fewer members (with the same number, the group written first in `groups`) is laid out as one rectangle, and the other frame is drawn slightly to the right so that the two frames read as crossing. In this case a node that is not a member can remain inside the other frame: the layout is repeated a few times to reduce this, but it is not always removed.
 - The frame of a group with a `color` is as wide as its members. A `label` longer than the members can extend past the right edge of the frame.
 - `members` adds nodes by selector instead of by the `%name` mark. Membership given by `members` is inherited by descendants, the same as a mark. `(X)` cannot be used in `members`.
 - A group name made only of digits cannot be used as a mark (`%2024` is not a mark). Put such a group in `members`.
 - `icon` is a logo shown before the label of the frame (`boundary: true`) and next to the color chip in the legend. It is not shown on the member nodes. Write an alias of `markdag.icons` (`icon: aws`) or a `set:name` directly (`icon: simple-icons:figma`). An SVG path or an emoji cannot be written here directly (`icon: 🔥` is `icon-invalid`); define an alias for it instead. An alias whose value is an emoji (`fire: 🔥`, then `icon: fire`) shows the emoji before the label of the frame and next to the color chip in the legend. The emoji keeps its own colors (`color` does not apply to it). An alias that is not in `markdag.icons` is `icon-unknown`, also in a document without `markdag.icons`, but not while a file in `markdag.icons.$ref` is unresolved.
+- `direction` lays out the members of the group left to right or top to bottom. See [direction](#direction).
+
+### direction
+
+`markdag.direction` sets the direction of the whole diagram, and `markdag.groups.<name>.direction` the direction inside one group. Three short documents show the common combinations: [direction-tb.md](examples/direction-tb.md) (the whole diagram from top to bottom, no groups), [direction-lr-in-tb.md](examples/direction-lr-in-tb.md) (from top to bottom, with the groups from left to right, connected by a `chain`) and [direction-tb-in-lr.md](examples/direction-tb-in-lr.md) (from left to right, with the groups from top to bottom, connected by `join`).
+
+```yaml
+markdag:
+    direction: TB
+    groups:
+        design:
+            label: Design team
+            boundary: true
+            direction: LR
+        build:
+            label: Build team
+            boundary: true
+    relations:
+        chain:
+            - Design --> Build --> Release
+```
+
+- `LR` is left to right: children are to the right of their parent, and siblings are stacked. `TB` is top to bottom: children are below their parent, and siblings are side by side. Write the values in capital letters. Any other value (`tb`, `BT`, `RL`) is ignored with a warning: `option-invalid` for the diagram, `group-invalid` for a group.
+- Without `markdag.direction` the diagram is `LR`. Without `direction` a group takes the direction around it: that of the closest group around it that has one, otherwise that of the diagram. In the example above `Build` and its children run top to bottom.
+- The members of a group with its own direction are laid out first and placed in the diagram as one block. A line between two nodes follows the direction of the innermost group that contains both: with `LR` the target is to the right, with `TB` it is below. In the example `Design`, `Build` and `Release` are placed from top to bottom, and the children of `Design` are to the right of `Design`.
+- `direction` also works in a group without `boundary: true`. No frame or label is drawn, and only the placement of the members changes.
+- `direction` also works in a group that holds some siblings but not their parent. The siblings are laid out in that direction inside the group.
+- A chain can be folded into rows or columns: connect the headings with one `chain`, put each run of headings in a group with `boundary: true`, and give the groups the direction the diagram does not have. With `direction: TB` for the diagram and `direction: LR` for the groups, each group is a row, and the rows start at the same left edge.
+
+    ```yaml
+    markdag:
+        direction: TB
+        groups:
+            prepare: { label: Prepare, boundary: true, direction: LR }
+            publish: { label: Publish, boundary: true, direction: LR }
+        relations:
+            chain:
+                - Branch --> Implement --> Review --> Build --> Smoke test --> Release
+    ```
+
+    ```markdown
+    ## Branch %prepare
+    ## Implement %prepare
+    ## Review %prepare
+    ## Build %publish
+    ## Smoke test %publish
+    ## Release %publish
+    ```
+
+- A `direction` that has no effect is reported as `direction-unused` (warning). There are three cases. (1) The group shares only some of its members with another group, so it cannot be laid out as one block. (2) Another group has the same members and its own direction, and it is the inner of the two (the one written later in `groups`, or the one without a frame): the inner group decides. (3) `markdag.direction` in a document where a group with another direction contains the root.
 
 ### types
 
@@ -393,6 +444,7 @@ The other keys under `markdag`:
 
 | Key | Values | Default |
 | --- | --- | --- |
+| `direction` | `LR` (left to right), `TB` (top to bottom) (see [direction](#direction) above) | `LR` |
 | `details.display` | `always` (open inside the node), `hover` (a popover when the pointer is over the node), `click` (a popover from the `i` button) | `hover` |
 | `legend.position` | `top-right`, `top-left`, `bottom-right`, `bottom-left` (the corner of the diagram area where the legend is placed) | `top-right` |
 | `legend.display` | `false`, or a list of `groups` and `branches` | both |
@@ -479,8 +531,9 @@ When the frontmatter fails to parse as YAML, all of it is ignored, including eve
   `Summary table` (or `$sum`) references the first node, `$note` the second (its first line is empty), and `"<b>Important</b> task"` (quoted because of the `/`) or `$important` the third, which shows `<b>Important</b> task` as text. `Item` and `Read this first` do not reference anything.
 - Under one heading, do not mix list items with deeper headings. When a heading has list items and is then followed by a deeper heading, the parser drops those list items without a diagnostic. Give the list its own subheading.
 
-## 7. Not supported yet
+## 7. Not supported
 
+- The directions bottom to top (`BT`) and right to left (`RL`). `direction` takes only `LR` and `TB`.
 - `(X)` (treat the branch of X as one unit and draw a frame around it). It is parsed, reports a `not-supported` warning, and behaves as `X`.
 - A dedicated warning for full-width spaces. In a relation, the expression fails with `relation-syntax`. At the end of a node line, the group mark, tag or `$id` silently stays as text.
 - Filtering the diagram by tags. Tags are extracted and shown, and applications can read them, but the view has no filter yet.
@@ -494,6 +547,8 @@ When the frontmatter fails to parse as YAML, all of it is ignored, including eve
 ## 8. Guidelines for a readable diagram
 
 - Use `chain` for the backbone of the process, `join` where several results meet at a milestone, `fork` where one decision starts several things at once, and `depends` for the remaining cross dependencies. `depends` lines are the ones that cross other lines most, so keep them few.
+- Leave out `direction` at first: left to right suits most outlines, because each sibling takes only one line of height. Use `TB` when the diagram gets too wide for the place where it is shown, which happens with a long `chain`. Siblings are side by side in `TB`, so a parent with many children or with long texts makes the diagram wide again. Keep such a group `LR` inside a `TB` diagram.
+- Combine the two directions to keep a long process on one screen. Nine headings in one `chain` measure about 2000 x 20 px left to right, 170 x 640 px top to bottom, and 580 x 280 px as three `LR` groups of three headings in a `TB` diagram.
 - Set `tags.display` to `hover` or `click` in a document with many tags: the tags then move into the details popover, the nodes stay narrow, and the layout stays close to the one without tags.
 - In a large document set `markdag.initialExpandLevel` (3 works well). Closed nodes merge the lines of their descendants into one line with a count badge, so the first view stays readable. [examples/large-project.md](examples/large-project.md) uses this.
 - Choose 6 to 10 branch starts. The palette has 10 colors and repeats after that. Using the top-level phases as branch starts makes the color of a line tell which phase it comes from.

@@ -1,0 +1,26 @@
+kind: 正常
+checks: 上から下の範囲では開閉の丸が下線の中央にある。設計の丸を押して閉じ、もう 1 度押して開くと初めと同じ枠と並び。木の線に矢じりはない
+combos: [ 1-7 ]
+decisions: [ 直す 1 (上から下の範囲の開閉の丸は下線の中央) ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark }) を 1800x1100 の要素に描き、描いた要素 (path.mdag-edge の両端と marker-end、circle.mdag-fold、文字の矩形) を測る。開閉は開閉の丸を実際に押す"
+steps: [ { measure: 初め }, { click_fold: 設計 }, { measure: 閉じたあと }, { click_fold: 設計 }, { measure: 開き直したあと } ]
+expect:
+    diagnostics: []
+    初め:
+        visible: 8
+        fold_circles: { 新機能: 中央, 設計: 中央, 実装: 中央 }
+        arrowheads: 0
+        frames: [ { group: design, members: [ 設計, 画面, API ], inside: [] } ]
+        intrusions: 0
+        label_on_text: []
+        line_crosses: { text: [], frame_label: [], badge: [] }
+    閉じたあと:
+        visible: 6
+        fold_circles: { 新機能: 中央, 設計: 中央, 実装: 中央 }
+        frames: [ { group: design, members: [ 設計 ], inside: [] } ]
+    開き直したあと:
+        visible: 8
+        places: { 新機能: 下横, 設計: 下横, 実装: 下横 }
+        frames: [ { group: design, members: [ 設計, 画面, API ], inside: [] } ]
+        intrusions: 0

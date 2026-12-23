@@ -1,0 +1,13 @@
+kind: 境界
+checks: LR だけを書いた図は書かない図と同じ経路。全部左から右、子は右に縦、木の線は下線の右端から下線の左端へ
+combos: [ 1-5, 1-2, 1-4 ]
+decisions: [ 審判 I0, 18/18 分岐の案 B ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    direction: LR
+    direction_counts: { LR: 8 }
+    places: { 新機能: 右縦, 設計: 右縦, 実装: 右縦 }
+    frames: [ { group: design, members: [ 設計, 画面, API ], inside: [] } ]
+    edge_summary: { tree R>L: 7 }

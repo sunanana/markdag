@@ -22,6 +22,7 @@ conditions:
     - "setOptions({ animate: true })、setFolded([38])"
     - 60ms 後に押して 6 コマで (90, 30) 動かして離す
     - 600ms 待つ
+# 直す 11 (2026-12-21): 入力の計画書に集約点が入って図の高さが変わったので、y の値だけ新しい配置の値に直した (layout-direction の deviations.md F11-15)。measured は 0.13.0 で測った記録のまま
 expect:
   transform:
     x: 335
@@ -35,13 +36,13 @@ expect:
       - 643.5
     "2":
       - 380.15
-      - 380.106
+      - 383.565
     "3":
       - 401.75
-      - -121.354
+      - -117.894
     "38":
       - 864.8
-      - 901.328
+      - 903.285
 measured:
   improved:
     transform:

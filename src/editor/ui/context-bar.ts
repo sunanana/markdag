@@ -1,15 +1,18 @@
 // 選んだノードかグループの近くに出す操作の帯。1 つのノードなら 名前、子の追加、兄弟追加、詳細編集、タグ追加、タグ選択、タスク化、(区切り)、削除、
 // 2 つ以上なら 選んだ数、合流ノードを作る、既存のノードへ合流、グループ、タグ追加、タグ選択、タスク化、(区切り)、削除、
-// グループなら グループの名前、名前、グループ解除 を並べる。
+// グループなら グループの名前、名前、向き、グループ解除 を並べる。向きは選択肢を開かず、押すたびにグループの向きを切り替える
+// (名前と絵は今効いている向きで替える。切り替えの書き換えは呼ぶ側)。
+// 子の追加と兄弟追加の絵は、選んだノードのいる範囲の向きで替える (上から下の範囲では子の + が箱の下、兄弟の + が箱の右)。
 // ルートには兄弟追加と削除を出さない。1 つのノードのボタンは、原文の事実 (inspectNode の can*) で押せるかを決め、事実がなければどれも押せない。
 // タスク化のボタンは、呼ぶ側が渡す状態で名前と絵を「タスク化」と「タスク解除」に替える (1 つでも 2 つ以上でも)。書き換えられるノードがなければ
 // 無効の見た目にするが、ほかの押せないボタンと違って押せる (押したら呼ぶ側が書き換えずに理由を知らせる。GUI だけで操作する人に理由を見せるため)。
 // 名前が替わってもボタンの幅は変えない (今でない名前を見えない字で同じ所に重ね、2 つの長いほうの幅にする)。
 // 押されたボタンを知らせるだけで、操作はしない。帯を図のどこに置くかと、押したあとのフォーカスの戻し先は呼ぶ側が決める
-import type { InspectNodeResult } from '../../core';
+import type { Direction, InspectNodeResult } from '../../core';
+import { directionButtonName, directionIcon } from './direction-toggle';
 import { createIcon, type IconName } from './icons';
 
-export type BarCommand = 'rename' | 'child' | 'sibling' | 'details' | 'tag-add' | 'tag-select' | 'task' | 'delete' | 'join-new' | 'join-existing' | 'group' | 'rename-group' | 'ungroup';
+export type BarCommand = 'rename' | 'child' | 'sibling' | 'details' | 'tag-add' | 'tag-select' | 'task' | 'delete' | 'join-new' | 'join-existing' | 'group' | 'rename-group' | 'group-direction' | 'ungroup';
 
 // タスク化のボタンの状態。name は名前と絵 (add はタスク化、remove はタスク解除)。enabled は書き換えられるノード
 // (タスクにできて読み取りだけのグループに入らない) を選んでいるか (偽なら無効の見た目)
@@ -18,8 +21,16 @@ export interface BarTask {
     enabled: boolean;
 }
 
-// 帯に出すもの。node の facts は選んだノードの原文の事実 (図と原文が合っていなければ null)。group の label はグループの表示の名前
-type BarContent = { for: 'node'; root: boolean; facts: InspectNodeResult | null; task: BarTask } | { for: 'nodes'; count: number; task: BarTask } | { for: 'group'; label: string };
+// 帯に出すもの。node の facts は選んだノードの原文の事実 (図と原文が合っていなければ null)、direction はそのノードのいる範囲の向き
+// (省くと左から右)。group の label はグループの表示の名前、direction はグループに今効いている向き (書いていなければ外側から受け継いだ向き。
+// 省くと左から右)
+type BarContent =
+    | { for: 'node'; root: boolean; facts: InspectNodeResult | null; task: BarTask; direction?: Direction }
+    | { for: 'nodes'; count: number; task: BarTask }
+    | { for: 'group'; label: string; direction?: Direction };
+
+// 上から下の範囲で替える絵
+const TB_ICONS: Partial<Record<IconName, IconName>> = { child: 'childBelow', sibling: 'siblingRight' };
 
 type CanFact = 'canRename' | 'canAddChild' | 'canAddSibling' | 'canHaveDetails' | 'canMark' | 'canDelete';
 
@@ -64,6 +75,7 @@ const NODES_LAYOUT: readonly LayoutEntry[] = [
 
 const GROUP_LAYOUT: readonly LayoutEntry[] = [
     { command: 'rename-group', label: '名前', icon: 'rename', title: 'グループの名前を変える (Enter / 枠のラベルのダブルクリック)' },
+    { command: 'group-direction', label: '向き', icon: directionIcon('LR'), title: directionButtonName('LR') },
     { command: 'ungroup', label: 'グループ解除', icon: 'ungroup', title: '枠と印を外す (ノードは残る)' },
 ];
 
@@ -98,7 +110,13 @@ export class ContextBar {
         const layout = (content.for === 'node' ? NODE_LAYOUT : content.for === 'nodes' ? NODES_LAYOUT : GROUP_LAYOUT).flatMap((entry): Array<BarButton | 'separator'> => {
             if (entry === 'separator') return [entry];
             if (entry === 'task') return content.for === 'group' ? [] : [TASK_BUTTONS[content.for][content.task.name]];
-            return content.for === 'node' && content.root && entry.notForRoot ? [] : [entry];
+            if (content.for === 'node' && content.root && entry.notForRoot) return [];
+            if (content.for === 'group' && entry.command === 'group-direction') {
+                const current = content.direction ?? 'LR';
+                return [{ ...entry, icon: directionIcon(current), title: directionButtonName(current) }];
+            }
+            const turned = content.for === 'node' && content.direction === 'TB' ? TB_ICONS[entry.icon] : undefined;
+            return [turned === undefined ? entry : { ...entry, icon: turned }];
         });
         const enabled = (entry: BarButton): boolean => {
             if (entry.task !== undefined) return content.for !== 'group' && content.task.enabled;
@@ -106,7 +124,7 @@ export class ContextBar {
         };
         // 先頭の欄 (2 つ以上なら選んだ数、グループなら名前)
         const heading = content.for === 'nodes' ? `${content.count} 個を選択` : content.for === 'group' ? `グループ「${content.label}」` : null;
-        const key = [content.for, heading ?? '', ...layout.map((entry) => (entry === 'separator' ? '|' : `${entry.command}:${enabled(entry)}:${entry.label}`))].join(' ');
+        const key = [content.for, heading ?? '', ...layout.map((entry) => (entry === 'separator' ? '|' : `${entry.command}:${enabled(entry)}:${entry.label}:${entry.icon}`))].join(' ');
         if (key === this.shown) return;
         this.shown = key;
         this.element.dataset.for = content.for;
@@ -135,6 +153,7 @@ export class ContextBar {
         button.className = 'mdag-editor-bar-button';
         button.dataset.command = entry.command;
         button.title = entry.title;
+        if (entry.command === 'group-direction') button.setAttribute('aria-label', entry.title);
         // タスク化のボタンは無効でも押下を受ける (disabled は押下を受けないので、無効は aria-disabled で示す)
         if (entry.task === undefined) button.disabled = !enabled;
         else if (!enabled) button.setAttribute('aria-disabled', 'true');

@@ -1,11 +1,11 @@
 {
     "type": "object",
-    "description": "markdag の frontmatter のスキーマ。JSON Schema 2020-12 の部分集合で、使うキーワードは type, enum, const, pattern, minLength, items, properties, additionalProperties, uniqueItems, oneOf, $ref, description に限る (実行時はこのスキーマを直接読んで検証するため)。x- で始まるキーワードは日本語の診断を組み立てるための注釈で、検証には影響しない。x-hint は直し方の手がかり (Diagnostic.hint)、x-code は診断のコード (既定は additionalProperties の違反が option-unknown、それ以外が option-invalid)、x-severity は重大度 (既定は warning)。最上位は additionalProperties を閉じない。markdag の記法を読まない文書の title など、ほかの道具のキーを許すため",
+    "description": "markdag の frontmatter のスキーマ。JSON Schema 2020-12 の部分集合で、使うキーワードは type, enum, const, pattern, minLength, items, properties, additionalProperties, uniqueItems, oneOf, $ref, description に限る (実行時はこのスキーマを直接読んで検証するため)。x- で始まるキーワードは日本語の診断を組み立てるための注釈で、検証には影響しない。x-hint は直し方の手がかり (Diagnostic.hint)、x-code は診断のコード (既定は additionalProperties の違反が option-unknown、それ以外が option-invalid)、x-severity は重大度 (既定は warning)。x-near-skip-swap は enum の値の誤りの「もしかして」から、文字を並べ替えただけの候補を外す (BT に TB を勧めるような、逆の意味の案内をしないため。外したときは x-hint を出す)。最上位は additionalProperties を閉じない。markdag の記法を読まない文書の title など、ほかの道具のキーを許すため",
     "properties": {
         "markdag": {
             "type": ["object", "null"],
             "description": "markdag 固有の指定のすべて。ツリーに足す線 (relations)、グループ (groups)、タグ (tags)、表示のオプション。値を書かずにキーだけを置いてもよい (指定はすべて既定のまま、グループやタグや $id の抽出だけが有効になる)",
-            "x-hint": "markdag: の下に relations, groups, tags, rules, hooks, tasks, details, legend, branches, edgeHighlight, groupHighlight, initialExpandLevel, editor を字下げして書きます",
+            "x-hint": "markdag: の下に relations, groups, tags, rules, hooks, tasks, details, legend, branches, edgeHighlight, groupHighlight, initialExpandLevel, editor, direction を字下げして書きます",
             "properties": {
                 "relations": {
                     "type": "object",
@@ -19,7 +19,7 @@
                     "type": "object",
                     "description": "グループの定義。キーがグループの名前で、本文では %名前 で付ける。ここに定義のないグループは、色のない文字のラベルになる",
                     "x-code": "group-invalid",
-                    "x-hint": "groups: の下にグループの名前を字下げして書き、さらにその下に label, color, boundary, members を書きます",
+                    "x-hint": "groups: の下にグループの名前を字下げして書き、さらにその下に label, color, boundary, members, direction を書きます",
                     "additionalProperties": { "$ref": "#/$defs/group" }
                 },
                 "types": {
@@ -335,6 +335,13 @@
                         }
                     },
                     "additionalProperties": { "$ref": "#/$defs/iconAlias" }
+                },
+                "direction": {
+                    "type": "string",
+                    "description": "図全体の並べ方の向き。LR は左から右 (親の右に子)、TB は上から下 (親の下に子)。指定がなければ LR。ルートを含むグループに別の向きを書くと使われない (warning の direction-unused が出る)",
+                    "x-hint": "LR (左から右) か TB (上から下) を大文字で書きます",
+                    "x-near-skip-swap": true,
+                    "enum": ["LR", "TB"]
                 }
             },
             "additionalProperties": false
@@ -410,7 +417,7 @@
             "type": "object",
             "description": "1 つのグループの定義",
             "x-code": "group-invalid",
-            "x-hint": "グループの名前の下に label, color, boundary, members を字下げして書きます",
+            "x-hint": "グループの名前の下に label, color, boundary, members, direction を字下げして書きます",
             "properties": {
                 "label": {
                     "type": "string",
@@ -446,6 +453,14 @@
                     "x-code": "icon-invalid",
                     "x-hint": "markdag.icons に定義した alias の名前 (aws) か、set:name の形 (logos:aws) を書きます",
                     "x-unlisted": true
+                },
+                "direction": {
+                    "type": "string",
+                    "description": "グループのメンバーの並べ方の向き。LR は左から右、TB は上から下。枠のないグループでは枠を描かずに並べ方だけが変わる。指定がなければ外の向きを継ぐ。親を含まずに兄弟だけを囲むグループでも、その中を書いた向きで並べる。ほかのグループとメンバーの一部だけが重なる、同じメンバーの内側のグループに隠れる形では使われない (warning の direction-unused が出る)",
+                    "x-code": "group-invalid",
+                    "x-hint": "LR (左から右) か TB (上から下) を大文字で書きます",
+                    "x-near-skip-swap": true,
+                    "enum": ["LR", "TB"]
                 }
             },
             "additionalProperties": false

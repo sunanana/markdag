@@ -1,9 +1,10 @@
 // 線を引くドラッグと合流させるドラッグの途中に出す、引く線。始点のそれぞれから 1 点 (ポインタ) へ集まる曲線と、その点の印を描く。
 // 入れ物は図の領域と同じ位置と大きさの層に置き、座標はその層の左上から測る。押下は受けない (ポインタの下のノードを隠さない)。
-// どこから引くか (始点の位置) とどこまで引くかは呼ぶ側が決める
+// どこから引くか (始点の位置と、始点のノードのいる範囲の向き) とどこまで引くかは呼ぶ側が決める
+import type { Direction } from '../../core';
 import { SVG_NS } from './icons';
 
-// 曲線を始点から横へ張り出させる最小の量 (px)
+// 曲線を始点から張り出させる最小の量 (px)
 const MIN_BEND = 40;
 
 // 終わりの点の印の半径 (px)
@@ -12,6 +13,11 @@ const END_RADIUS = 3;
 export interface PreviewPoint {
     x: number;
     y: number;
+}
+
+// 始点。direction は始点のノードのいる範囲の向き (省くと左から右)
+export interface PreviewStart extends PreviewPoint {
+    direction?: Direction;
 }
 
 export class LinkPreview {
@@ -29,7 +35,7 @@ export class LinkPreview {
     }
 
     // starts のそれぞれから end へ線を引く (前の線は引き直す)
-    show(starts: readonly PreviewPoint[], end: PreviewPoint): void {
+    show(starts: readonly PreviewStart[], end: PreviewPoint): void {
         while (this.lines.length < starts.length) {
             const line = document.createElementNS(SVG_NS, 'path');
             line.setAttribute('class', 'mdag-editor-link-preview');
@@ -50,8 +56,12 @@ export class LinkPreview {
     }
 }
 
-// 始点から右へ出て、終わりの点へ横から入る曲線
-function curve(start: PreviewPoint, end: PreviewPoint): string {
+// 左から右の始点からは右へ出て終わりの点へ横から入る曲線、上から下の始点からは下へ出て終わりの点へ上から入る曲線
+function curve(start: PreviewStart, end: PreviewPoint): string {
+    if (start.direction === 'TB') {
+        const bend = Math.max(MIN_BEND, Math.abs(end.y - start.y) / 2);
+        return `M${start.x},${start.y} C${start.x},${start.y + bend} ${end.x},${end.y - bend} ${end.x},${end.y}`;
+    }
     const bend = Math.max(MIN_BEND, Math.abs(end.x - start.x) / 2);
     return `M${start.x},${start.y} C${start.x + bend},${start.y} ${end.x - bend},${end.y} ${end.x},${end.y}`;
 }

@@ -1,0 +1,18 @@
+kind: 誤り
+checks: 箱にできない枠 (前半と後半が Y を共有) の後半に書いた LR は使われず warning direction-unused 1 件。配置は全部上から下
+combos: [ 2-14 ]
+decisions: [ U16, design.md 4.8 の b ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics:
+        - code: direction-unused
+          severity: warning
+          at: 20:13+9
+          message: グループ「b」はほかのグループとメンバーの一部だけが重なるので、1 つのかたまりに並べられず、direction は使われません。メンバーは外の向きで並びます
+    direction_counts: { TB: 10 }
+    frames:
+        - { group: a, members: [ X, x1, x2, Y, y1, y2 ], inside: [] }
+        - { group: b, members: [ Y, y1, y2, Z, z1, z2 ], inside: [] }
+    overlap: { disjoint: 0, crossing: 1, nodes: 0 }
+    intrusions: 0

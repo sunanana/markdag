@@ -250,7 +250,7 @@
       {
         "severity": "warning",
         "code": "group-invalid",
-        "message": "markdag.groups.a のキー「colour」は使えません (label, color, boundary, members)",
+        "message": "markdag.groups.a のキー「colour」は使えません (label, color, boundary, members, direction)",
         "at": {
           "line": 11,
           "column": 13,

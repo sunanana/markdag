@@ -33,7 +33,25 @@ const ICONS = {
         ['rect', { x: '5', y: '4', width: '14', height: '6', rx: '1.5' }],
         ['path', { d: 'M12 13v7M8.5 16.5h7' }],
     ],
+    // 上から下の範囲の版。子の追加は箱の下に +、兄弟追加は縦長の箱の右に + (左から右の版を 90° 回した並び)
+    childBelow: [
+        ['rect', { x: '8', y: '2', width: '8', height: '8', rx: '2' }],
+        ['path', { d: 'M12 13V20M8.5 16.5H15.5' }],
+    ],
+    siblingRight: [
+        ['rect', { x: '4', y: '5', width: '6', height: '14', rx: '1.5' }],
+        ['path', { d: 'M13 12h7M16.5 8.5v7' }],
+    ],
     trash: [['path', { d: 'M4 7h16M10 7V4h4v3M6 7l1 13h10l1-13' }]],
+    // 向き (今の並べ方の向き)。左から右は左の箱から右へ出る矢印、上から下は上の箱から下へ出る矢印 (左から右の版を 90° 回した並び)
+    directionLR: [
+        ['rect', { x: '2', y: '8', width: '7', height: '8', rx: '1.5' }],
+        ['path', { d: 'M9 12h11M17 9l3 3-3 3' }],
+    ],
+    directionTB: [
+        ['rect', { x: '8', y: '2', width: '8', height: '7', rx: '1.5' }],
+        ['path', { d: 'M12 9v11M9 17l3 3 3-3' }],
+    ],
     chevronDown: [['path', { d: 'M6 9l6 6 6-6' }]],
     group: [
         ['rect', { x: '3', y: '5', width: '18', height: '15', rx: '2', 'stroke-dasharray': '3 2.5' }],

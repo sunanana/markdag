@@ -11,9 +11,12 @@
 use std::collections::BTreeSet;
 
 use super::blocks::{ParsedSource, display_name, model_of};
-use super::frontmatter::{MapAppend, Marking, remove_value, set_value, split_key_line, yaml_value};
+use super::frontmatter::{
+    MapAppend, Marking, remove_value, set_value, split_key_line, value_at, writes_direction,
+    yaml_value,
+};
 use super::headings::with_atx_headings;
-use super::lines::{LinePlan, split_carriage};
+use super::lines::{LinePlan, composed, split_carriage};
 use super::names::normalize_label;
 use super::verify::{Correspondence, Expectation, keeps_structure, target_of};
 use super::{STALE_NODE, STRUCTURE_CHANGED, refused, unchanged};
@@ -22,8 +25,8 @@ use crate::model::schema::check_frontmatter;
 use crate::model::util::JsValue;
 use crate::parse::trailing_marks;
 use crate::types::{
-    EditReasonCode, EditRename, EditSelection, EditSourceResult, GraphModel, GroupDef, NodeKind,
-    NodeTarget, OutlineNode, PathStep,
+    Direction, EditReasonCode, EditRename, EditSelection, EditSourceResult, GraphModel, GroupDef,
+    NodeKind, NodeTarget, OutlineNode, PathStep,
 };
 
 /// 新しいグループの色。group<番号> は番号から 1 を引いた位置の色で、6 色を巡る
@@ -257,6 +260,153 @@ pub(super) fn set_group_boundary(source: &str, group: &str, boundary: bool) -> E
         definition,
     };
     set_field(source, &before, &model, group, field)
+}
+
+/// グループの向き (markdag.groups.<名前>.direction) を書く。Some は行を足すか値を置き換え (定義、markdag のキー、frontmatter が
+/// なければ作る)、None は行を消す。同じかは原文に書いた値の字で決める (書き間違えた値は Some で置き換わり、None で消える)。グループを選ぶ
+pub(super) fn set_group_direction(
+    source: &str,
+    group: &str,
+    direction: Option<Direction>,
+) -> EditSourceResult {
+    let before = ParsedSource::read(source);
+    let path = ["markdag", "groups", group, "direction"];
+    let written = value_at(&before.parsed.frontmatter, &path);
+    // markdag キーのない文書では本文の %印が読まれないので、キーを足した原文でグループを探す
+    let marking = match Marking::of(source, &before) {
+        Ok(marking) => marking,
+        Err(result) => return result,
+    };
+    let marked = ParsedSource::read(&marking.text);
+    let model = model_of(&marked);
+    let Some(current) = known(&model, group) else {
+        return group_unknown(group);
+    };
+    let Some(direction) = direction else {
+        if written.is_none() {
+            return unchanged(
+                EditReasonCode::NothingToChange,
+                "グループの向きは書いていないので、外すものがありません",
+            );
+        }
+        // 行があれば markdag キーもあるので、原文のまま消す
+        return remove_group_direction(source, &before, &model_of(&before), current);
+    };
+    if writes_direction(written, direction) {
+        return unchanged(
+            EditReasonCode::NothingToChange,
+            "グループの向きが今と同じです",
+        );
+    }
+    let definition = GroupDef {
+        direction: Some(direction),
+        defined: true,
+        ..current.clone()
+    };
+    let field = Field {
+        name: "direction",
+        written: direction.as_str().to_string(),
+        definition,
+    };
+    match set_field(&marking.text, &marked, &model, group, field) {
+        EditSourceResult::Edited {
+            splices,
+            select,
+            rename,
+            notes: _,
+        } => EditSourceResult::Edited {
+            splices: composed(source, &marking.plan.splices(), &splices),
+            select,
+            rename,
+            notes: marking.notes(&before),
+        },
+        other => other,
+    }
+}
+
+// グループの direction の行を消す。direction だけの定義は、本文に %印があれば定義ごと消して定義のないグループに戻し、
+// 印がなければ (定義だけのグループ) 空の写像 `{}` を残す (定義を消すとグループがなくなるため)
+fn remove_group_direction(
+    source: &str,
+    before: &ParsedSource<'_>,
+    model: &GraphModel,
+    current: &GroupDef,
+) -> EditSourceResult {
+    let group = current.id.as_str();
+    let only_direction = matches!(
+        value_at(&before.parsed.frontmatter, &["markdag", "groups", group]),
+        Some(JsValue::Object(definition)) if definition.len() == 1
+    );
+    let marked_in_body = before
+        .parsed
+        .nodes
+        .iter()
+        .any(|node| node.groups.iter().any(|name| name == group));
+    let mut plan = LinePlan::new(&before.lines);
+    let mut definition = GroupDef {
+        direction: None,
+        ..current.clone()
+    };
+    let removed = if only_direction && marked_in_body {
+        definition = GroupDef {
+            id: current.id.clone(),
+            label: current.id.clone(),
+            color: None,
+            boundary: false,
+            defined: false,
+            icon: current.icon.clone(),
+            direction: None,
+        };
+        remove_value(source, &mut plan, &definition_path(group), 1)
+    } else {
+        let mut steps = definition_path(group);
+        steps.push(PathStep::Key("direction".to_string()));
+        remove_value(source, &mut plan, &steps, 3).map(|()| {
+            if only_direction {
+                empty_definition(source, &mut plan, group);
+            }
+        })
+    };
+    if let Err(reason) = removed {
+        return EditSourceResult::Refused { reason };
+    }
+    let aim = Aim {
+        group,
+        definition: Some(definition),
+        membership: Membership::Same,
+    };
+    if let Err(result) = verified(before, model, &plan, &aim, &[]) {
+        return result;
+    }
+    EditSourceResult::Edited {
+        splices: plan.splices(),
+        select: EditSelection::Group {
+            id: group.to_string(),
+        },
+        rename: None,
+        notes: Vec::new(),
+    }
+}
+
+// 定義のキーの行を `<名前>: {}` にする (中身を消したあとも、写像の定義として読ませる)
+fn empty_definition(source: &str, plan: &mut LinePlan<'_>, group: &str) {
+    let locator = FrontmatterLocator::new(Some(source));
+    let path = definition_path(group);
+    let (Some(key_line), Some(position)) = (
+        locator.block(&path).and_then(|block| block.key_line),
+        locator.key(&path),
+    ) else {
+        return;
+    };
+    let Some(line) = plan.line(key_line as usize) else {
+        return;
+    };
+    let key_column = position.column.saturating_sub(1) as usize;
+    let Some((head, _)) = split_key_line(line, key_column) else {
+        return;
+    };
+    let carriage = split_carriage(line).1.to_string();
+    plan.rewrite(key_line as usize, format!("{head} {{}}{carriage}"));
 }
 
 /// グループを解除する: 全部のノードの 1 行目からその %印を外し、定義を外す (空になった groups のキーも外す)。ノードは残す。選択を解く
@@ -540,6 +690,7 @@ fn new_group(model: &GraphModel) -> (String, GroupDef) {
         boundary: true,
         defined: true,
         icon: None,
+        direction: None,
     };
     (id, definition)
 }

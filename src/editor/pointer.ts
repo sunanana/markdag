@@ -5,14 +5,15 @@
 // どのドラッグも 4px より動いてから始め (図のクリックの判定と同じ)、それまでに離したらクリックとして扱う。
 // 矩形は離したときに矩形にかかった (箱が一部でも重なる) ノードを知らせる。付け替えは、ポインタに名前の影を付け、ポインタの下のノードを
 // 移す先の枠の相手として知らせ、離したときにポインタの下のノード (ノードの外なら null) を知らせる。
-// 線を引くドラッグと合流させるドラッグは、始点のそれぞれからポインタへ集まる線を出し、始点でないポインタの下のノードを枠の相手として知らせ、
+// 線を引くドラッグと合流させるドラッグは、始点のそれぞれ (左から右の範囲のノードは右の辺の縦の中央、上から下の範囲のノードは下の辺の横の中央) から
+// ポインタへ集まる線を出し、始点でないポインタの下のノードを枠の相手として知らせ、
 // 離したときにポインタの下のノード (ノードの外なら null) を知らせる。
 // どのドラッグも、pointercancel とウィンドウのフォーカスが外れたときは何も知らせずにやめる。Esc でもやめられる (cancelDrag。矩形は、やめたあとに離したときのクリックでも選択を変えない)。
 // 指のドラッグと、手のひらと中ボタンと Space のドラッグは図のパンに任せ、矩形にも付け替えにもしない。
 // 修飾キーは Shift と ⌘、macOS 以外では Ctrl も。macOS の Ctrl +クリックはブラウザのメニューを出す副ボタンのクリックなので、選択に使わない。
 // どのノードを選ぶか (ルートを入れない決まりなど)、どのノードを動かせて、どこへ枠を出すか、離したら何をするかは知らせた先が決める
-import type { EdgeTarget, NodeTarget, OutlineNode, Rect, ViewListeners } from '../core';
-import { LinkPreview, type PreviewPoint } from './ui/link-preview';
+import type { Direction, EdgeTarget, NodeTarget, OutlineNode, PlacedEdge, Rect, ViewListeners } from '../core';
+import { LinkPreview, type PreviewStart } from './ui/link-preview';
 
 interface PointerHandlers {
     // 押下を選択に読み替えるか (GUI 編集のとき)
@@ -27,6 +28,8 @@ interface PointerHandlers {
     clickBlank(): void;
     // 見えているノードの矩形 (図の領域の左上からの画面の座標)
     nodeRects(): ReadonlyMap<number, Rect>;
+    // ノードのいる範囲の向き
+    nodeDirection(id: number): Direction;
     // 押したノードを付け替えで動かすなら、描いている図のそのノード。動かさないノード (ルート、描いている図にないノード) は null
     moveSource(node: OutlineNode): NodeTarget | null;
     // ポインタの下のノードに、移す先の枠を出すか
@@ -35,7 +38,7 @@ interface PointerHandlers {
     showDropTarget(id: number | null): void;
     // 付け替えのドラッグを離した。id は離した所のノード (ノードの外なら null)
     dropNode(source: NodeTarget, id: number | null): void;
-    // 線のクリック (図の線の種類と両端)
+    // 線のクリック (図の線の種類と両端。集約の 1 本か集約点の丸なら集約のキーも)
     clickEdge(edge: EdgeTarget): void;
     // 線を引くドラッグ (始点が 1 つ) か合流させるドラッグ (始点が 2 つ以上) を離した。id は離した所のノード (ノードの外なら null)
     linkTo(sources: readonly NodeTarget[], id: number | null): void;
@@ -115,6 +118,9 @@ export class PointerInput {
     // 押下の中の描き直しで押した要素が外れたときや、ノードの端を押して箱の外の近くで離したときは、
     // 図の領域そのものへクリックが届き、図はそれを何もないところのクリックとして渡すため
     private blankPress = false;
+    // 直前の押下が集約の 1 本か集約点の丸の上なら、その線 (まとめた線の最初の線) と集約のキー。図の線のクリックは線しか渡さないので、
+    // 押下の相手 (CanvasTarget) で集約を見分けて、続くクリックに付ける
+    private pressedAggregate: { edge: PlacedEdge; key: string } | null = null;
 
     // layer は矩形、影、引く線を描く入れ物で、図の領域と同じ位置と大きさのもの
     constructor(
@@ -150,6 +156,7 @@ export class PointerInput {
             onCanvasPointerDown: (event, target) => {
                 this.marqueeEnded = false;
                 this.blankPress = target.kind === 'blank';
+                this.pressedAggregate = target.kind === 'edge' && target.aggregate !== undefined ? { edge: target.edge, key: target.aggregate } : null;
                 if (!handlers.editing() || !handlers.selectDrag() || event.button !== 0 || event.pointerType === 'touch' || isSecondaryClick(event)) return;
                 // ドラッグがノードの文字の上を通っても、文字を選ばない
                 event.preventDefault();
@@ -164,7 +171,10 @@ export class PointerInput {
                 handlers.clickBlank();
             },
             onEdgeClick: (edge) => {
-                if (handlers.editing()) handlers.clickEdge(edge.edge);
+                const pressed = this.pressedAggregate;
+                this.pressedAggregate = null;
+                if (!handlers.editing()) return;
+                handlers.clickEdge(pressed !== null && pressed.edge === edge ? { ...edge.edge, aggregate: pressed.key } : edge.edge);
             },
         };
     }
@@ -326,7 +336,8 @@ export class PointerInput {
         if (started) this.handlers.dropNode(drag.source, this.nodeAt(this.local(event)));
     }
 
-    // 線のドラッグの途中: 始点のそれぞれ (箱の右の辺の中ほど) からポインタへ線を引き、ポインタの下のノードが始点でなければ枠を付ける
+    // 線のドラッグの途中: 始点のそれぞれ (左から右の範囲は箱の右の辺の中ほど、上から下の範囲は下の辺の中ほど) からポインタへ線を引き、
+    // ポインタの下のノードが始点でなければ枠を付ける
     private stretch(drag: LinkDrag, event: PointerEvent): void {
         if (!drag.drawing) {
             if (!moved(drag, event)) return;
@@ -334,9 +345,11 @@ export class PointerInput {
         }
         const point = this.local(event);
         const rects = this.handlers.nodeRects();
-        const starts = drag.sources.flatMap((source): PreviewPoint[] => {
+        const starts = drag.sources.flatMap((source): PreviewStart[] => {
             const rect = rects.get(source.id);
-            return rect ? [{ x: rect.x + rect.width, y: rect.y + rect.height / 2 }] : [];
+            if (!rect) return [];
+            const direction = this.handlers.nodeDirection(source.id);
+            return [direction === 'TB' ? { x: rect.x + rect.width / 2, y: rect.y + rect.height, direction } : { x: rect.x + rect.width, y: rect.y + rect.height / 2 }];
         });
         this.preview.show(starts, point);
         const id = this.nodeAt(point);

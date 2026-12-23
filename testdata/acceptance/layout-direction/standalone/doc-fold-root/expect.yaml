@@ -1,0 +1,23 @@
+kind: 境界
+checks: 文書で集約の元を囲む枠の根 (実装) を閉じた図を単体 HTML で開く。集約点なし、実装→検証 は 1 本
+combos: [ 4-5 ]
+decisions: [ 集約 6 ]
+call:
+    api: "buildStandaloneHtml({ source: input.md }) を開き、1800x1100 で測る (図の座標は view.nodeRects を getTransform で戻したもの)。diagnostics と folded は window.markdagStandalone から読む"
+expect:
+    diagnostics: []
+    folded: [ 実装 ]
+    visible: 9
+    frames:
+        - { group: design, members: [ 設計, 画面, 一覧, 登録, API ], inside: [] }
+        - { group: build, members: [ 実装 ], inside: [] }
+    aggregate_points: 0
+    drawn_edges:
+        tree:新機能>要件: B>T
+        tree:設計>画面: R>L
+        tree:画面>一覧: R>L
+        tree:画面>登録: R>L
+        tree:設計>API: R>L
+        chain:要件>設計: B>T
+        chain:設計>実装: B>T
+        join:実装>検証: B>T

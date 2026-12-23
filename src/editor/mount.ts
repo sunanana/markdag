@@ -58,6 +58,7 @@ import {
     inspectNode,
     render,
     type Diagnostic,
+    type Direction,
     type DisplayMode,
     type DragToPan,
     type EdgeTarget,
@@ -80,7 +81,7 @@ import { EditCommands, isDropCandidate } from './commands';
 import { carriedFolds } from './folds';
 import { commandForKey, isComposingKey, type KeyCommand, type KeyPlatform } from './keys';
 import { initialLegendOpen, legendContent, sameLegendDisplay } from './legend';
-import { arrowTarget, startNode, type ArrowKey, type Point } from './navigation';
+import { arrowTargetAcross, childKeyOf, siblingDirection, startNode, type ArrowKey, type Point } from './navigation';
 import { isAdditive, isApplePlatform, PointerInput } from './pointer';
 import {
     addNodes,
@@ -111,6 +112,7 @@ import { Tools } from './tools';
 import { ColorPicker } from './ui/color-picker';
 import { ContextBar, type BarCommand, type BarTask } from './ui/context-bar';
 import { Corners } from './ui/corners';
+import { toggledDirection } from './ui/direction-toggle';
 import { Handles, type DragHandleKind, type PlusHandleKind } from './ui/handles';
 import { Hint, type HintSelection } from './ui/hint';
 import { LegendPanel, type LegendAction } from './ui/legend-panel';
@@ -293,6 +295,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     // 書き換えと元に戻す / やり直すの描き直しの途中で、枝の開閉を置き直しているか (閉じていた枝を閉じたままにする、戻したノードを見せるために開く)。
     // その間の開閉の変化では選択を外さない (選び直しはそのあとに描き直した文書で行う)
     let refolding = false;
+    // 編集の層の操作か元に戻す / やり直すの描き直しで、図全体の向き (markdag.direction) が変わったか。描き直したあとの全体表示し直しに使う
+    let directionTurned = false;
     // document、window、図の要素に付けた受け口をまとめて外す
     const teardown = new AbortController();
 
@@ -321,7 +325,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         onNotice: (message, kind) => snackbar.show(message, kind),
         onChange: options.onChange,
         onHistoryChange: showHistory,
-        beforeRedraw: keepFolds,
+        beforeRedraw,
     });
     const diagram = render(
         container,
@@ -357,6 +361,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         attachToLegend,
         // 編集の層は図の領域と同じ位置と大きさ
         area: () => layer.getBoundingClientRect(),
+        aggregates: () => view.aggregateKeys(),
     });
 
     // 編集の層の要素は図の要素の中の最後に置く (図の領域、吹き出し、凡例のあと)
@@ -381,6 +386,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         onCancel: () => closePicker(),
     });
     layer.append(toolbox.element);
+    showDirection();
     corners.place(hint.element, 'bottom-center', 'hint');
     corners.place(snackbar.element, 'bottom-center', 'snackbar');
     showHistory();
@@ -395,6 +401,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             boxNodes,
             clickBlank,
             nodeRects: () => view.nodeRects(),
+            nodeDirection: (id) => view.nodeDirection(id),
             moveSource,
             canDropOn: (source, id) => isDropCandidate(view.getDocument()?.parsed.nodes ?? [], source.id, id),
             showDropTarget: (id) => view.setDropTarget(id),
@@ -408,7 +415,10 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     // 置き場と広げた当たり判定は選択の枠 (選んだノードの箱) に合わせるので、図の倍率が変わるたびに直す
     const handles = new Handles(
         (element, anchor) => view.attachOverlay(element, anchor),
-        (id) => view.nodeRects([id]).get(id) ?? null,
+        (id) => {
+            const rect = view.nodeRects([id]).get(id);
+            return rect ? { width: rect.width, height: rect.height, fold: view.foldOffset(id) } : null;
+        },
         { onDragStart: pressHandle, onPlus: pressPlus },
         teardown.signal,
     );
@@ -493,7 +503,13 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         const count = selectedNodes(selection).length;
         const selected: HintSelection =
             selection.kind === 'edge' || selection.kind === 'group' || selection.kind === 'groups' ? selection.kind : count === 0 ? 'none' : count === 1 ? 'node' : 'nodes';
-        hint.show(tools.state, selected, commands.inputKind);
+        const node = singleNode();
+        if (node === null) {
+            hint.show(tools.state, selected, commands.inputKind);
+            return;
+        }
+        const { outer, inner } = directionsAt(node.id);
+        hint.show(tools.state, selected, commands.inputKind, inner, siblingDirection(outer, node.id, view.siblingFrames()));
     }
 
     // 選んだノードの点と + は、GUI 編集の選択の道具のときだけ出す (手のひらと、合流先を選ぶ途中では出さない)。
@@ -501,7 +517,13 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     // 全部出すので、線を引く点をずらす量は出せる + で決まり、閉じて出し直した点は開く前と同じ所に出る
     function showHandles(): void {
         const ids = mode === 'edit' && tools.state === 'select' && commands.inputKind === null ? selectedNodes(selection).map((target) => target.id) : [];
-        handles.show(ids, ids.length === 1 ? plusKinds() : []);
+        const [only] = ids;
+        if (ids.length !== 1 || only === undefined) {
+            handles.show(ids);
+            return;
+        }
+        const folds = view.getDocument()?.parsed.nodes.some((node) => node.parent === only) ?? false;
+        handles.show(ids, plusKinds(), view.nodeDirection(only), folds);
     }
 
     // 選んでいる 1 つのノードで出せる + 。原文の事実で足せないもの (図と原文が合っていなければどちらも) と、ルートの兄弟は出さない
@@ -733,6 +755,25 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         corners.place(segment.element, corner, 'segment');
     }
 
+    // 編集の層の操作か元に戻す / やり直すで原文を差し替える前に、閉じている枝と図全体の向きを控える。返す関数は描き直したあとに、
+    // 閉じた枝を置き直し、図全体の向きが変わったかを控える (向きを変える UI によらず、書き換えた結果の向きで決める)
+    function beforeRedraw(): () => void {
+        const folds = keepFolds();
+        const direction = view.getDocument()?.model.direction ?? null;
+        return () => {
+            folds();
+            directionTurned = (view.getDocument()?.model.direction ?? null) !== direction;
+        };
+    }
+
+    // 図全体の向きが変わった描き直しのあと、GUI 編集なら全体表示し直す (向きが変わると図の縦横が入れ替わり、前の表示位置では収まらないため)。
+    // グループの向きの変更とその元に戻すでは図全体の向きは変わらないので、表示位置はそのまま
+    function refitTurned(): void {
+        const turned = directionTurned;
+        directionTurned = false;
+        if (turned && !destroyed && mode === 'edit') fitView();
+    }
+
     // 編集の層の操作か元に戻す / やり直すで原文を差し替える前に、閉じている枝を控える。返す関数は描き直したあとに、控えた枝のうち
     // 書き換えたあとの文書に残るものを閉じたままにし、ほかは開く (図は木の形が変わると開閉を文書の初めの閉じ方に戻すため。
     // 関係のない閉じた枝を開かず、開いていた枝を閉じない。閉じた枝が 1 つもなくても置き直す)。
@@ -793,11 +834,13 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         followLegendDisplay();
         followDocument();
         showLegend();
+        showDirection();
         if (redraw.cause === 'edit') {
             commands.refreshTags();
+            refitTurned();
             return;
         }
-        const drawn = drawnParts(view.getDocument());
+        const drawn = drawnParts(view.getDocument(), view.aggregateKeys());
         select(mode === 'edit' ? keepDrawn(redraw.cause === 'history' ? redraw.restored : selection, drawn) : NO_SELECTION, true);
         // 元に戻す / やり直すで選び直したノードは、閉じた枝の中に隠さない (祖先を開く。図は動かさない)。
         // 閉じた枝は書き換える前のまま閉じておくので、戻したノードが見えないまま選ばれて、消せてしまわないように
@@ -806,6 +849,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             refold(() => {
                 for (const node of selectedNodes(selection)) view.revealNode(node.id);
             });
+            refitTurned();
             return;
         }
         // 外からの差し替えと図の側の書き換え (フック) で木の形が変わると、図は開閉を文書の初めの状態に戻し、そのことを知らせない。
@@ -873,7 +917,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
                 removeBar();
                 return;
             }
-            bar.show({ for: 'group', label: groupLabel(group) });
+            bar.show({ for: 'group', label: groupLabel(group), direction: groupDirectionInEffect(group) });
             const frame = pressedFrame?.group === group ? pressedFrame.frame : null;
             attachBar(frame === null ? { group } : { group, frame }, `group:${group}:${frame ?? 0}`, BAR_GAP);
             return;
@@ -897,7 +941,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         }
         if (targets.length === 1) {
             const node = view.getDocument()?.parsed.nodes.find((item) => item.id === first.id);
-            bar.show({ for: 'node', root: node?.parent === null, facts: factsOf(first), task: barTask(targets) });
+            bar.show({ for: 'node', root: node?.parent === null, facts: factsOf(first), task: barTask(targets), direction: view.nodeDirection(first.id) });
         } else bar.show({ for: 'nodes', count: targets.length, task: barTask(targets) });
         // 2 つ以上のときは外枠の破線の外に離す
         attachBar(target, ids.join(','), targets.length === 1 ? BAR_GAP : BAR_GAP_AROUND_BOUNDS);
@@ -1083,7 +1127,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         if (parent) commands.moveNode(source, targetOf(parent));
     }
 
-    // 線のクリック。同じ線をもう 1 度押したら選択を解き、そうでなければその線を選ぶ (道具によらない)
+    // 線のクリック。同じ線をもう 1 度押したら選択を解き、そうでなければその線を選ぶ (道具によらない)。集約の 1 本と、まとめた線の
+    // 1 本 (集約点までの線) はキーが違うので、片方を選んでいてもう片方を押すと、押したほうだけの選択に替わる
     function clickEdge(edge: EdgeTarget): void {
         if (destroyed || mode !== 'edit') return;
         const current = selectedEdge(selection);
@@ -1303,6 +1348,57 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         focusContainer();
     }
 
+    // 図全体に今効いている向き (書いていなければ左から右)
+    function directionInEffect(): Direction {
+        return view.getDocument()?.model.direction ?? 'LR';
+    }
+
+    // 道具箱の「向き」。図全体に今効いている向きの逆を markdag.direction に書く (行を消さない)
+    function toggleDirection(): void {
+        commands.setDirection(toggledDirection(directionInEffect()));
+    }
+
+    // 帯の「向き」。グループに今効いている向きの逆を direction に書く (行を消さない)
+    function toggleGroupDirection(group: string): void {
+        commands.setGroupDirection(group, toggledDirection(groupDirectionInEffect(group)));
+    }
+
+    // 道具箱の「向き」の名前と絵を、描いている文書の図全体の向きに合わせる
+    function showDirection(): void {
+        toolbox.showDirection(directionInEffect());
+    }
+
+    // グループに今効いている向き。書いた向きがあればそれ、なければ外側から受け継いだ向きを、メンバーのうち根にいちばん近いノードの
+    // 描いた範囲の向きで読む (向きを書いたほかのグループの中にいるメンバーは、そのグループの向きになるので避ける)。
+    // メンバーが見えていなければ図全体の向き
+    function groupDirectionInEffect(id: string): Direction {
+        const drawn = view.getDocument();
+        if (!drawn) return 'LR';
+        const written = drawn.model.groups.find((group) => group.id === id)?.direction;
+        if (written !== undefined) return written;
+        const directed = new Set(drawn.model.groups.filter((group) => group.id !== id && group.direction !== undefined).map((group) => group.id));
+        const byId = new Map(drawn.parsed.nodes.map((node) => [node.id, node]));
+        const folded = new Set(view.getFolded());
+        // 根からの深さ。閉じた枝の中に隠れたノードは null
+        const depthOf = (nodeId: number): number | null => {
+            let depth = 0;
+            for (let at = byId.get(nodeId)?.parent ?? null; at !== null; at = byId.get(at)?.parent ?? null) {
+                if (folded.has(at)) return null;
+                depth += 1;
+            }
+            return depth;
+        };
+        const members = drawn.parsed.nodes
+            .filter((node) => drawn.model.groupsOf.get(node.id)?.includes(id))
+            .flatMap((node) => {
+                const depth = depthOf(node.id);
+                return depth === null ? [] : [{ id: node.id, depth, nested: drawn.model.groupsOf.get(node.id)?.some((group) => directed.has(group)) ?? false }];
+            })
+            .sort((a, b) => Number(a.nested) - Number(b.nested) || a.depth - b.depth);
+        const top = members[0];
+        return top === undefined ? directionInEffect() : view.nodeDirection(top.id);
+    }
+
     // 描いている図に、同じ id で同じ refText のノードがあるか
     function isDrawn(target: { id: number; refText: string }): boolean {
         return view.getDocument()?.parsed.nodes.some((node) => node.id === target.id && node.refText === target.refText) ?? false;
@@ -1320,9 +1416,19 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         return nodesSelection(selectedNodes(current).filter((target) => nodes.find((node) => node.id === target.id)?.parent !== null));
     }
 
+    // ノードの子が並ぶ向き (inner) と、親の範囲の向き (outer。ルートは自分の向き)
+    function directionsAt(id: number): { outer: Direction; inner: Direction } {
+        const inner = view.nodeDirection(id);
+        const parent = view.getDocument()?.parsed.nodes.find((node) => node.id === id)?.parent ?? null;
+        return { outer: parent === null ? inner : view.nodeDirection(parent), inner };
+    }
+
     // 矢印キー。何も選んでいなければカーソルにいちばん近いノード (カーソルがウィンドウの外ならルート) を選ぶ。
-    // 選んでいれば最後に選んだノードから動き、1 つの選択にする。動く前に、選んだノードが閉じた枝の中なら開き (閉じた枝に隠れた選んだノードは
-    // 選択から外すので、ふつうは開くものはない)、→ ではそのノードの枝も開く。
+    // 選んでいれば最後に選んだノードから動き、1 つの選択にする。キーの割り当ては、親へ戻るキーと兄弟へ進むキーは起点のノードの親の範囲の向き (外側。ルートは自分の向き)、
+    // 子へ進むキーは起点のノードの子が並ぶ向き (内側) で決める (向きの違う範囲の境目の決まりは arrowTargetAcross)。
+    // 親を含まない枠 (兄弟だけを囲む枠) の根では、枠を親の範囲とみなす (同じく arrowTargetAcross)。
+    // 動く前に、選んだノードが閉じた枝の中なら開き (閉じた枝に隠れた選んだノードは選択から外すので、ふつうは開くものはない)、
+    // 子へ進むキー (内側が左から右なら →、上から下なら ↓。親を含まない枠の根では枠の向きで決める) ではそのノードの枝も開く。
     // 並びは動き終えたあとの位置で決め、選んだノードが図の領域の外なら見える所まで動かす
     function moveSelection(key: ArrowKey): void {
         const nodes = view.getDocument()?.parsed.nodes;
@@ -1333,8 +1439,9 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             next = startNode(pointerInArea(), nodes, view.nodeRects());
         } else {
             view.revealNode(from.id);
-            if (key === 'ArrowRight' && view.getFolded().includes(from.id)) view.setFolded(view.getFolded().filter((id) => id !== from.id));
-            next = arrowTarget(key, from.id, nodes, view.nodeRects(undefined, { settled: true }));
+            const { outer, inner } = directionsAt(from.id);
+            if (key === childKeyOf(siblingDirection(inner, from.id, view.siblingFrames())) && view.getFolded().includes(from.id)) view.setFolded(view.getFolded().filter((id) => id !== from.id));
+            next = arrowTargetAcross({ outer, inner }, key, from.id, nodes, view.nodeRects(undefined, { settled: true }), view.siblingFrames());
         }
         const node = next === null ? undefined : nodes.find((item) => item.id === next);
         if (!node) return;
@@ -1350,7 +1457,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     }
 
     // 操作の帯のボタン。名前、子の追加、兄弟追加、詳細編集は選んだノード (1 つ) に、削除、合流、グループ、タグ追加、タグ選択、タスク化は選んだノードの全部に、
-    // グループの名前とグループ解除は選んだグループに当てる。
+    // グループの名前、向き、グループ解除は選んだグループに当てる。
     // 合流先を選ぶ途中なら、やめてからボタンの操作をする。名前の入力か詳細の入力かタグのパネルを開いたらフォーカスはその中に置き、そうでなければ図の要素へ戻す
     function pressBar(command: BarCommand): void {
         if (destroyed) return;
@@ -1369,6 +1476,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
                 if (command === 'rename-group') commands.renameGroup(group);
                 else commands.ungroup(group);
             }
+        } else if (command === 'group-direction') {
+            if (group !== null) toggleGroupDirection(group);
         } else if (command === 'tag-add' || command === 'tag-select') openTagPanel(command === 'tag-add' ? 'add' : 'select');
         else if (command === 'task') pressBarTask();
         else if (node !== null) {
@@ -1381,7 +1490,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
 
     // 道具箱のボタン。合流先を選ぶ途中なら、やめてからボタンの操作をする。合流は 2 つ以上を選んでいれば新しいノードへ合流させ、
     // グループはノードを選んでいればまとめ、タグ追加とタグ選択はノードを選んでいればタグのパネルを開き、そうでなければ選び方を案内する。
-    // 詳細表示は選択肢の開閉だけ (道具箱が受け持つ)。元に戻すとやり直すは、タグのパネルを閉じてから行う。
+    // 詳細表示は選択肢の開閉だけ (道具箱が受け持つ)。向きは図全体の向きを切り替える。元に戻すとやり直すは、タグのパネルを閉じてから行う。
     // 押したあとはフォーカスを図の要素へ戻す (ボタンにフォーカスの枠を残さない。名前の入力を開いたら入力に、タグのパネルが開いていればパネルの欄に置く)
     function pressToolbox(item: ToolboxItem): void {
         if (destroyed || mode !== 'edit') return;
@@ -1391,6 +1500,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         else if (item === 'fit') fitView();
         else if (item === 'group') groupSelected();
         else if (item === 'tag-add' || item === 'tag-select') openTagPanel(item === 'tag-add' ? 'add' : 'select');
+        else if (item === 'direction') toggleDirection();
         else if (item !== 'details' && (item !== 'join' || !joinNew())) {
             const notice = IDLE_NOTICES[item];
             if (notice) snackbar.show(notice, 'info');

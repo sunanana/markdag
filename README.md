@@ -43,15 +43,18 @@ Everything needed to use markdag is under `docs/`. If you are an AI agent:
 
 ```
 docs/
-├── writing-guide.md        How to write a document: notation, frontmatter, pitfalls, what is not supported yet
-├── validation.md           How to check a document (`npm run check` or the `markdag` command), how to read the diagnostics, the list of diagnostic codes
-├── mcp.md                  The MCP server (`markdag-mcp`): how to build it, register it with Claude Code, and its tools
-├── usage.md                How to install the library and render a diagram in a page: API, options, styling, driving the view from an application
+├── writing-guide.md           How to write a document: notation, frontmatter, pitfalls, what is not supported
+├── validation.md              How to check a document (`npm run check` or the `markdag` command), how to read the diagnostics, the list of diagnostic codes
+├── mcp.md                     The MCP server (`markdag-mcp`): how to build it, register it with Claude Code, and its tools
+├── usage.md                   How to install the library and render a diagram in a page: API, options, styling, driving the view from an application
 └── examples/
-    ├── notation.md         Every notation in one short document
-    ├── large-project.md    A large document (138 nodes, 33 groups)
-    ├── hooks.md            A document that uses the built-in rules and declares hooks
-    └── task-guard.hooks.js The hooks it declares
+    ├── notation.md            Every notation in one short document
+    ├── direction-tb.md        A tree laid out from top to bottom
+    ├── direction-lr-in-tb.md  A flow from top to bottom, with groups laid out from left to right
+    ├── direction-tb-in-lr.md  A flow from left to right, with groups laid out from top to bottom and lines gathered by `join`
+    ├── large-project.md       A large document (138 nodes, 33 groups)
+    ├── hooks.md               A document that uses the built-in rules and declares hooks
+    └── task-guard.hooks.js    The hooks it declares
 ```
 
 The examples are written in Japanese. `docs/writing-guide.md` has an English one.

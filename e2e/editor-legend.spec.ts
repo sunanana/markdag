@@ -824,7 +824,7 @@ async function expectGroupBar(page: Page, label: string, area: () => Promise<Box
             const target = await area();
             return { count: 1, for: bar.for, items: bar.items, titled: bar.title.includes(label), placed: isAbove(bar.rect, target) || isBelow(bar.rect, target) };
         }, message)
-        .toEqual({ count: 1, for: 'group', items: ['title', 'rename-group', 'ungroup'], titled: true, placed: true });
+        .toEqual({ count: 1, for: 'group', items: ['title', 'rename-group', 'group-direction', 'ungroup'], titled: true, placed: true });
 }
 
 interface NameInputState {

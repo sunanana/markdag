@@ -1,0 +1,17 @@
+kind: 境界
+checks: direction を書かない入れ子の枠。全部左から右で、0.14.0 と同じ枠の入れ子 (始める前の dist と全欄同じ)
+combos: [ 2-4 ]
+decisions: [ 審判 I0 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    direction: null
+    direction_counts: { LR: 11 }
+    places: { 新機能: 右縦, 設計: 右縦, 実装: 右縦, フロント: 右縦, バック: 右縦 }
+    frames:
+        - { group: dev, members: [ 実装, フロント, 一覧, 登録, バック, 検索API, 登録API ], inside: [] }
+        - { group: fe, members: [ フロント, 一覧, 登録 ], inside: [ dev ] }
+    overlap: { disjoint: 0, crossing: 0, nodes: 0 }
+    intrusions: 0
+    edge_summary: { tree R>L: 10 }

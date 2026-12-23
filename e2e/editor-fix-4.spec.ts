@@ -1,8 +1,9 @@
 // GUI 編集で依頼者が図を触って出した指摘のうち、子の +、兄弟の +、線を引く点の当たり判定を広げることと、
 // 縮小したときに線を引く点を右下へずらすことを、ビルドした配布物の markdag/editor で確かめる。
 // 決まったこと: 当たり判定は選択の枠の線の外側にだけ、絵のまわりに 6px 広げ、広げた所どうしが重なる所は絵に近いほうが取る。
-// 子のあるノードの開閉の丸と重なる所は + と線を引く点を先にする。+ と点はどの倍率でも画面の大きさのまま。線を引く点はふだん
-// 選択の枠の右下の角に置き、子の + か兄弟の + との丸どうしの間が 2px 未満になる倍率では、2px 以上になるまで右下 45° へずらす。
+// 子のあるノードの開閉の丸とそのまわり (丸の半径 + 1.5px) はどのつまみも取らず、選んでいる間も開閉の丸が押下を受ける。
+// + と点はどの倍率でも画面の大きさのまま。線を引く点はふだん選択の枠の右下の角に置き、子の + か兄弟の + (子のあるノードでは開閉の丸も) との
+// 丸どうしの間が 2px 未満になる倍率では、2px 以上になるまで右下 45° へずらす。
 // 見た目そのもの (丸と + の大きさの値、色、形) は見ない。見るのは、押した所で起きる操作、点の上で反応するつまみ、
 // 乗せたときのカーソルと強調の有無、丸どうしの間と置き場の関係、どの倍率でも丸の画面の大きさが同じこと。
 // 絵の外接矩形は、つまみ (.mdag-editor-handle[data-handle]) の中の SVG の図形のうち、塗りか線のあるものの範囲 (線の太さの半分を含む)。
@@ -47,16 +48,25 @@ interface Circle {
 // 当たり判定の決まり。絵の外接矩形を expand 広げた四角。外接矩形の外 near までは必ず反応し、far より外は反応しない。
 // 境目の近くは決めない。点で読むのは点を中心にした 1px の四角に掛かる要素 (chromium のマウスも同じ) なので、その分 (0.5px) と、
 // 作りが範囲を細かい格子で割り当てたときの丸めの分を見る: near と far は 6px の境目から内へ 0.5px と外へ 1px、
-// frameBand は選択の枠の線の外側の境目からの距離、tieBand は 2 つの四角が重なる所の、絵の外接矩形までの距離の差
+// frameBand は選択の枠の線の外側の境目 (と開閉の丸のまわりの抜きの境目、+ の描いた丸と線を引く点の要素の縁) からの距離、tieBand は 2 つの四角が重なる所の、
+// 絵の外接矩形までの距離の差。開閉の丸のまわりの抜きは、中心から foldOuter × 倍率 (丸の半径 6 に強調で太らせた線の半分 1.5 を足した、
+// 丸が占める半径) + foldMargin (画面の px) まで。抜くのは広げた当たり判定で、+ の描いた丸 (塗った円) と線を引く点の要素そのもの
+// (丸の範囲の四角) はその中でもそのつまみが受ける
 interface HitRules {
     expand: number;
     near: number;
     far: number;
     frameBand: number;
     tieBand: number;
+    foldOuter: number;
+    foldMargin: number;
+    foldBand: number;
 }
 
-const HIT_RULES: HitRules = { expand: 6, near: 5.5, far: 7, frameBand: 1, tieBand: 1.5 };
+// 開閉の丸が占める半径 (図の px)
+const FOLD_OUTER = 6 + 1.5;
+
+const HIT_RULES: HitRules = { expand: 6, near: 5.5, far: 7, frameBand: 1, tieBand: 1.5, foldOuter: FOLD_OUTER, foldMargin: 1.5, foldBand: 1 };
 
 // chromium 以外のブラウザ (サブピクセルの当たり判定と置き場の丸めが違う) では、境目のまわりをもう 1px 決めない
 const engineSlack = (): number => (test.info().project.name === 'chromium' ? 0 : 1);
@@ -75,6 +85,8 @@ interface HitScene {
     drawings: Partial<Record<HandleKind, Box>>;
     // 丸 (画面の座標)
     circles: Partial<Record<HandleKind, Circle>>;
+    // 線を引く点の要素そのものの矩形 (丸の範囲の四角。画面の座標。点が出ていなければ null)
+    linkBox: Box | null;
     // 選んだノードの開閉の丸 (子がなければ null)
     fold: Circle | null;
 }
@@ -87,8 +99,9 @@ interface Survey {
     mismatches: string[];
     // 2 つ以上の広げた四角が重なる所で、決まりから取るものが決まり、そのとおりだった点の数 (組ごと)
     overlaps: Record<string, number>;
-    // 開閉の丸の上で、つまみか点が取るはずの点のうち、そのとおりだった数と合わなかった数
-    fold: { handled: number; mismatched: number } | null;
+    // 開閉の丸の描いた丸の内側 (縁から foldBand 内) で、+ の描いた丸と線を引く点の要素そのものに掛からない点の数と、そのうちつまみが反応した点の数と、
+    // 開閉の丸が受ける点の数
+    fold: { inside: number; handled: number; onFold: number } | null;
 }
 
 interface SidePoint extends Point {
@@ -108,7 +121,8 @@ interface Probe {
     cursorAt(x: number, y: number): string;
     // つまみの丸の塗り (乗せたときの強調を読む)
     ringFill(kind: HandleKind): string | null;
-    // 開閉の丸の上で、決まりから kind が取る点のうち、開閉の丸の中心にいちばん近い点
+    // 開閉の丸の上で、前の決まり (開閉の丸のまわりを抜かない) から kind が取っていて、今の決まりではどのつまみも取らない点のうち、
+    // 開閉の丸の中心にいちばん近い点
     foldPoint(id: number, kind: HandleKind): Point | null;
 }
 
@@ -172,11 +186,11 @@ const ONE_LINE_HEIGHT = 20;
 // ポインタを図の外へ逃がす所 (図の領域 #a は 1000×600)
 const AWAY: Point = { x: 1200, y: 700 };
 
-// 子のないノード (Task A、Leaf) と子のあるノード (Design)
+// 子のないノード (Task A、Leaf) と子のあるノード (Design。開閉の丸を持つ)
 const NODES = [
-    { id: TASK_A, name: 'Task A (子なし)' },
-    { id: LEAF, name: 'Leaf (子なし)' },
-    { id: DESIGN, name: 'Design (子あり)' },
+    { id: TASK_A, name: 'Task A (子なし)', fold: false },
+    { id: LEAF, name: 'Leaf (子なし)', fold: false },
+    { id: DESIGN, name: 'Design (子あり)', fold: true },
 ] as const;
 
 test.beforeAll(() => {
@@ -283,7 +297,9 @@ function installProbe(rules: HitRules): void {
             if (circle) circles[kind] = circle;
         }
         const fold = container.querySelector(`.mdag-fold[data-id="${id}"]`);
+        const linkRect = handleOf('link')?.getBoundingClientRect();
         return {
+            linkBox: linkRect && linkRect.width > 0 ? { left: linkRect.left, top: linkRect.top, right: linkRect.right, bottom: linkRect.bottom } : null,
             k,
             box: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
             frame: { inner: offset * k, outer: (offset + width) * k, radius: (radius + offset + width) * k },
@@ -306,6 +322,25 @@ function installProbe(rules: HitRules): void {
         return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;
     };
 
+    // 点が子の + か兄弟の + の描いた丸 (塗った円) か線を引く点の要素そのもの (丸の範囲の四角) の上ならそのつまみ、
+    // 縁から band 内なら skip、どれの外なら none
+    const ownElementAt = (current: HitScene, x: number, y: number, band: number = rules.frameBand): Expected => {
+        for (const kind of ['child', 'sibling'] as const) {
+            const circle = current.circles[kind];
+            if (!circle) continue;
+            const outside = Math.hypot(x - circle.cx, y - circle.cy) - circle.r;
+            if (outside < -band) return kind;
+            if (outside < band) return 'skip';
+        }
+        const square = current.linkBox;
+        if (square) {
+            const outside = Math.max(square.left - x, x - square.right, square.top - y, y - square.bottom);
+            if (outside < -band) return 'link';
+            if (outside < band) return 'skip';
+        }
+        return 'none';
+    };
+
     // 絵の外接矩形からの距離。inf は四角を広げた形 (広げた四角に入るか)、euc はふつうの距離 (どちらが近いか)
     const distances = (current: HitScene, x: number, y: number): Array<{ kind: HandleKind; inf: number; euc: number }> =>
         KINDS.flatMap((kind) => {
@@ -316,9 +351,19 @@ function installProbe(rules: HitRules): void {
             return [{ kind, inf: Math.max(dx, dy), euc: Math.hypot(dx, dy) }];
         });
 
-    // 決まり: 絵の外接矩形を広げた四角から、選択の枠の線の上と内側を除き、重なる所は絵の外接矩形に近いほうが取る。
-    // 選択の枠の線の上と内側は、絵そのものの所 (今の当たり判定) を見ない
-    const expected = (current: HitScene, x: number, y: number): Expected => {
+    // 決まり: 絵の外接矩形を広げた四角から、選択の枠の線の上と内側と、開閉の丸のまわり (hole が true のとき) を除き、
+    // 重なる所は絵の外接矩形に近いほうが取る。選択の枠の線の上と内側は、絵そのものの所 (今の当たり判定) を見ない。
+    // 開閉の丸のまわりでは、子の + か兄弟の + の描いた丸と線を引く点の要素そのものの上だけそのつまみが取り、ほかはどのつまみも取らない
+    const ruleOwner = (current: HitScene, x: number, y: number, hole: boolean): Expected => {
+        if (hole && current.fold) {
+            const outside = Math.hypot(x - current.fold.cx, y - current.fold.cy) - (rules.foldOuter * current.k + rules.foldMargin);
+            if (outside < rules.frameBand) {
+                const own = ownElementAt(current, x, y);
+                if (own !== 'none') return own;
+                if (outside < -rules.frameBand) return 'none';
+                return 'skip';
+            }
+        }
         const all = distances(current, x, y);
         const inFrame = frameDistance(current, x, y);
         if (inFrame < rules.frameBand) {
@@ -335,6 +380,7 @@ function installProbe(rules: HitRules): void {
         if (second && (second.euc - best.euc < rules.tieBand || second.inf - best.inf < rules.tieBand)) return 'skip';
         return best.kind;
     };
+    const expected = (current: HitScene, x: number, y: number): Expected => ruleOwner(current, x, y, true);
 
     // 点 (x, y) で読む要素。elementFromPoint が渡した点から右下の 1px の四角に掛かる要素を返すブラウザ (chromium、webkit) では、
     // 点を中心にした四角になるよう 0.5px 戻す。点そのものの要素を返すブラウザ (firefox) では戻さない。どちらかは小さな要素で確かめる
@@ -353,14 +399,23 @@ function installProbe(rules: HitRules): void {
         return handle && container.contains(handle) ? (handle.getAttribute('data-handle') ?? 'none') : 'none';
     };
 
+    // 点 (x, y) の要素がノード id の開閉の丸か
+    const onFoldAt = (id: number, x: number, y: number): boolean => {
+        const element = elementAt(x, y);
+        return element instanceof SVGCircleElement && element.matches(`.mdag-fold[data-id="${id}"]`) && container.contains(element);
+    };
+
     const round = (value: number): number => Math.round(value * 10) / 10;
+
+    // 開閉の丸の内側を見る点の間隔 (画面の px)
+    const FOLD_STEP = 0.25;
 
     const survey = (id: number, step: number): Survey => {
         const current = scene(id);
         const drawings = Object.values(current.drawings);
         const counts: Record<Expected, number> = { child: 0, sibling: 0, link: 0, none: 0, skip: 0 };
         const overlaps: Record<string, number> = {};
-        const fold = current.fold ? { handled: 0, mismatched: 0 } : null;
+        const fold = current.fold ? { inside: 0, handled: 0, onFold: 0 } : null;
         const mismatches: string[] = [];
         let mismatchCount = 0;
         if (drawings.length === 0) return { k: current.k, counts, mismatchCount, mismatches, overlaps, fold };
@@ -390,9 +445,17 @@ function installProbe(rules: HitRules): void {
                     const key = inside.join('+');
                     overlaps[key] = (overlaps[key] ?? 0) + 1;
                 }
-                if (fold && current.fold && Math.hypot(x - current.fold.cx, y - current.fold.cy) < current.fold.r - 0.5) {
-                    if (ok) fold.handled += 1;
-                    else fold.mismatched += 1;
+            }
+        }
+        // 縮小すると丸の半径は 3px ほどになり、境目の余裕を広くとると見る点が残らないので、開閉の丸の内側は、どのブラウザでも余裕を foldBand にして細かい間隔で見る
+        if (fold && current.fold) {
+            const { cx, cy, r } = current.fold;
+            for (let y = cy - r; y <= cy + r; y += FOLD_STEP) {
+                for (let x = cx - r; x <= cx + r; x += FOLD_STEP) {
+                    if (Math.hypot(x - cx, y - cy) >= r - rules.foldBand || ownElementAt(current, x, y, rules.foldBand) !== 'none') continue;
+                    fold.inside += 1;
+                    if (actual(x, y) !== 'none') fold.handled += 1;
+                    if (onFoldAt(id, x, y)) fold.onFold += 1;
                 }
             }
         }
@@ -441,7 +504,7 @@ function installProbe(rules: HitRules): void {
             for (let x = fold.cx - fold.r; x <= fold.cx + fold.r; x += 0.25) {
                 const distance = Math.hypot(x - fold.cx, y - fold.cy);
                 if (distance > fold.r - rules.frameBand || distance >= bestDistance) continue;
-                if (expected(current, x, y) !== kind) continue;
+                if (ruleOwner(current, x, y, false) !== kind || ruleOwner(current, x, y, true) !== 'none') continue;
                 best = { x, y };
                 bestDistance = distance;
             }
@@ -689,11 +752,16 @@ interface LinkPlacement {
     corner: Point;
     dx: number;
     dy: number;
-    // 線を引く点の丸を角に置いたときと、今の、子の + と兄弟の + との間のうち小さいほう
+    // 線を引く点の丸を角に置いたときと、今の、避ける丸 (子の + と兄弟の +。開閉の丸を持つノードでは開閉の丸も) との間のうち小さいほう
     cornerGap: number;
     gap: number;
-    // 角から右下 45° へ、間が 2px 以上になるまでに要るずらす量 (横と縦それぞれ)
+    // 角から右下 45° へ、避ける丸との間が 2px 以上になるまでに要るずらす量 (横と縦それぞれ)
     needed: number;
+    // 子の + と兄弟の + だけを見たときの、角に置いたときの間と要るずらす量 (開閉の丸のないノードでは cornerGap と needed と同じ)
+    plusCornerGap: number;
+    plusNeeded: number;
+    // 開閉の丸を持つか
+    fold: boolean;
     // 丸の中心が選択の枠の線の内側から外側までの範囲に入っている (角のまま)
     atCorner: boolean;
 }
@@ -704,25 +772,26 @@ async function linkPlacement(page: Page, id: number): Promise<LinkPlacement> {
     const link = circles.link;
     const pluses = [circles.child, circles.sibling].filter((circle): circle is Circle => circle !== undefined);
     if (!link || pluses.length === 0) throw new Error(`ノード ${id}: 線を引く点か + の丸がない`);
+    const obstacles = scene.fold ? [...pluses, { cx: scene.fold.cx, cy: scene.fold.cy, r: FOLD_OUTER * k }] : pluses;
     const middle = (frame.inner + frame.outer) / 2;
     const corner = { x: box.right + middle, y: box.bottom + middle };
-    const gapAt = (cx: number, cy: number): number => Math.min(...pluses.map((plus) => gapBetween(plus, { cx, cy, r: link.r })));
-    let needed = Infinity;
-    for (let t = 0; t <= 100; t += 0.05) {
-        if (gapAt(corner.x + t, corner.y + t) >= LINK_GAP.goal) {
-            needed = t;
-            break;
-        }
-    }
+    const gapTo = (circles: readonly Circle[], cx: number, cy: number): number => Math.min(...circles.map((circle) => gapBetween(circle, { cx, cy, r: link.r })));
+    const neededFor = (circles: readonly Circle[]): number => {
+        for (let t = 0; t <= 100; t += 0.05) if (gapTo(circles, corner.x + t, corner.y + t) >= LINK_GAP.goal) return t;
+        return Infinity;
+    };
     const within = (value: number): boolean => value >= frame.inner - CORNER_SLACK && value <= frame.outer + CORNER_SLACK;
     return {
         k,
         corner,
         dx: link.cx - corner.x,
         dy: link.cy - corner.y,
-        cornerGap: gapAt(corner.x, corner.y),
-        gap: gapAt(link.cx, link.cy),
-        needed,
+        cornerGap: gapTo(obstacles, corner.x, corner.y),
+        gap: gapTo(obstacles, link.cx, link.cy),
+        needed: neededFor(obstacles),
+        plusCornerGap: gapTo(pluses, corner.x, corner.y),
+        plusNeeded: neededFor(pluses),
+        fold: scene.fold !== null,
         atCorner: within(link.cx - box.right) && within(link.cy - box.bottom),
     };
 }
@@ -752,7 +821,8 @@ function samePlace(before: { k: number; dx: number; dy: number }, now: { k: numb
     );
 }
 
-// 置き場が決まりどおりか。角のままでよい倍率では角のまま、ずらす倍率では右下 45° へ必要な分だけずらす (どちらの場合も間は 1.9px 以上)
+// 置き場が決まりどおりか。角のままでよい倍率では角のまま、ずらす倍率では右下 45° へ必要な分だけずらす (どちらの場合も間は 1.9px 以上)。
+// 避ける丸は子の + と兄弟の + と、開閉の丸を持つノードでは開閉の丸
 function placementVerdict(placement: LinkPlacement): { place: true | string; gap: true | string } {
     const values = `k ${round1(placement.k * 1000) / 1000}、角に置いたときの間 ${round1(placement.cornerGap)}px、今の間 ${round1(placement.gap)}px、角からのずれ dx ${round1(placement.dx)}px dy ${round1(placement.dy)}px、要るずらす量 ${round1(placement.needed)}px`;
     const shifted = (): boolean => {
@@ -892,7 +962,7 @@ test.describe('+ と線を引く点の当たり判定 (F-12)', () => {
         expect(errors).toEqual([]);
     });
 
-    test('@editor 選んだノードのまわりの点で反応するつまみが決まりどおり: 絵の外接矩形の外 5.5px まではそのつまみ、7px より外はつまみでない (間は点を読む 1px の四角と丸めの分)。選択の枠の線の上と内側はつまみでない。2 つの四角が重なる所は絵に近いほう。開閉の丸の上も決まりどおりつまみと点が取る (子のないノードと子のあるノード。倍率は全体表示、1、0.6、0.4)', async ({ page }) => {
+    test('@editor 選んだノードのまわりの点で反応するつまみが決まりどおり: 絵の外接矩形の外 5.5px まではそのつまみ、7px より外はつまみでない (間は点を読む 1px の四角と丸めの分)。選択の枠の線の上と内側はつまみでない。2 つの四角が重なる所は絵に近いほう。開閉の丸のまわり (丸の半径 + 1.5px) は + の描いた丸と線を引く点の丸の範囲のほかはどのつまみも取らず、開閉の丸が受ける (子のないノードと子のあるノード。倍率は全体表示、1、0.6、0.4)', async ({ page }) => {
         test.setTimeout(120_000);
         await open(page);
         await mount(page, DOC);
@@ -913,8 +983,10 @@ test.describe('+ と線を引く点の当たり判定 (F-12)', () => {
                             matched: verdict(survey.mismatchCount === 0, `合わない点 ${survey.mismatchCount} (例: ${survey.mismatches.join('、')})。${summary}`),
                             // 倍率 1 では、子の + と線を引く点の広げた四角が重なる (絵に近いほうが取る所がある)
                             overlap: zoom === 1 ? verdict((survey.overlaps['child+link'] ?? 0) > 0, `子の + と線を引く点の重なる所で決まった点がない。${summary}`) : true,
-                            // 子のあるノードでは、開閉の丸の上につまみか点が取るはずの所があり、全部そのとおり
-                            fold: survey.fold ? verdict(survey.fold.handled > 0 && survey.fold.mismatched === 0, `開閉の丸 ${JSON.stringify(survey.fold)}`) : true,
+                            // 子のあるノードでは、開閉の丸の上の点 (+ の描いた丸と線を引く点の丸の範囲の上を除く) はどれもつまみが反応せず、全部開閉の丸が受ける
+                            fold: survey.fold
+                                ? verdict(survey.fold.inside > 0 && survey.fold.handled === 0 && survey.fold.onFold === survey.fold.inside, `開閉の丸 ${JSON.stringify(survey.fold)}`)
+                                : true,
                         };
                     }, label)
                     .toEqual({ covered: true, matched: true, overlap: true, fold: true });
@@ -1080,7 +1152,7 @@ test.describe('+ と線を引く点の当たり判定 (F-12)', () => {
             .toBe(round1(before.r));
     });
 
-    test('@editor 子のあるノードの開閉の丸と重なる所は + と線を引く点が取る: 開閉の丸の上の子の + が取る所を押すと子を足して開閉しない。線を引く点が取る所からドラッグすると線を引く (倍率 1、Design)', async ({ page }) => {
+    test('@editor 子のあるノードの開閉の丸の上は、前の決まりで子の + が取っていた所も開閉の丸が受ける: 押すと枝を開け閉めして子を足さない。子の + の絵を押すと子を足し、線を引く点からドラッグすると線を引く (倍率 1、Design)', async ({ page }) => {
         test.setTimeout(60_000);
         const errors = watchErrors(page);
         await open(page);
@@ -1088,28 +1160,58 @@ test.describe('+ と線を引く点の当たり判定 (F-12)', () => {
         await useSelectTool(page);
         const added = await edited(page, DOC, { kind: 'addChild', parent: target(DESIGN), label: NEW });
         const linked = await edited(page, DOC, { kind: 'addRelation', from: target(DESIGN), to: target(LEAF) });
+        const folded = (): Promise<boolean> => page.evaluate((id) => (window as unknown as EditorWindow).editors.a?.view.getFolded().includes(id) ?? false, DESIGN);
+
+        await prepare(page, DESIGN, 1, '開閉の丸の上');
+        const foldPoint = await page.evaluate((id) => (window as unknown as EditorWindow).fix4Probe.foldPoint(id, 'child'), DESIGN);
+        if (!foldPoint) throw new Error('開閉の丸の上に、前の決まりで子の + が取っていた点がない');
+        expect(await ownerAt(page, foldPoint), '開閉の丸の上の、前は子の + が取っていた所').toBe('none');
+        expect(await folded(), '押す前').toBe(false);
+        await press(page, pointer(foldPoint));
+        // 枝を閉じた: Design の子 (Task A と Task B) は見えない。子は足さない
+        await expect.poll(folded, '開閉の丸の上を押した').toBe(true);
+        await expect(visible(page, nodeSelector(TASK_A)), '開閉の丸の上を押した').toHaveCount(0);
+        await expect(visible(page, nodeSelector(TASK_B)), '開閉の丸の上を押した').toHaveCount(0);
+        await settle(page);
+        expect(await getSource(page), '開閉の丸の上を押した').toBe(DOC);
+        await expect(nameInputs(page), '開閉の丸の上を押した').toHaveCount(0);
+        expect(await markedIds(page), '開閉の丸の上を押した').toEqual([DESIGN]);
+        // もう 1 回押すと開く (閉じると配置が変わるので、閉じたあとの開閉の丸の上で同じように選んだ点を押す)
+        await waitStill(page, DESIGN);
+        const foldedPoint = await page.evaluate((id) => (window as unknown as EditorWindow).fix4Probe.foldPoint(id, 'child'), DESIGN);
+        if (!foldedPoint) throw new Error('閉じたあとの開閉の丸の上に、前の決まりで子の + が取っていた点がない');
+        expect(await ownerAt(page, foldedPoint), '閉じたあとの開閉の丸の上の、前は子の + が取っていた所').toBe('none');
+        await press(page, pointer(foldedPoint));
+        await expect.poll(folded, '開閉の丸の上をもう 1 回押した').toBe(false);
+        await expect(visible(page, nodeSelector(TASK_A)), '開閉の丸の上をもう 1 回押した').toHaveCount(1);
+        await expect(visible(page, nodeSelector(TASK_B)), '開閉の丸の上をもう 1 回押した').toHaveCount(1);
+        await settle(page);
+        expect(await getSource(page), '開閉の丸の上をもう 1 回押した').toBe(DOC);
 
         await prepare(page, DESIGN, 1, '子の +');
-        const childPoint = await page.evaluate((id) => (window as unknown as EditorWindow).fix4Probe.foldPoint(id, 'child'), DESIGN);
-        if (!childPoint) throw new Error('開閉の丸の上に、決まりから子の + が取る点がない');
-        expect(await ownerAt(page, childPoint), '開閉の丸の上の子の + が取る所').toBe('child');
+        const childDrawing = (await sceneOf(page, DESIGN)).drawings.child;
+        if (!childDrawing) throw new Error('子の + の絵がない');
+        const childPoint = { x: (childDrawing.left + childDrawing.right) / 2, y: (childDrawing.top + childDrawing.bottom) / 2 };
+        expect(await ownerAt(page, childPoint), '子の + の絵').toBe('child');
         await press(page, pointer(childPoint));
-        await expect.poll(() => getSource(page), '開閉の丸の上の子の + が取る所').toBe(added);
+        await expect.poll(() => getSource(page), '子の + の絵').toBe(added);
         // 開閉していない: Design の子 (Task A と Task B) は見えたまま
-        await expect(visible(page, nodeSelector(TASK_A)), '開閉の丸の上の子の + が取る所').toHaveCount(1);
-        await expect(visible(page, nodeSelector(TASK_B)), '開閉の丸の上の子の + が取る所').toHaveCount(1);
+        expect(await folded(), '子の + の絵').toBe(false);
+        await expect(visible(page, nodeSelector(TASK_A)), '子の + の絵').toHaveCount(1);
+        await expect(visible(page, nodeSelector(TASK_B)), '子の + の絵').toHaveCount(1);
         await page.keyboard.press('Escape');
         await expect.poll(() => getSource(page), '子の + の Esc').toBe(DOC);
 
         await prepare(page, DESIGN, 1, '線を引く点');
-        const linkPoint = await page.evaluate((id) => (window as unknown as EditorWindow).fix4Probe.foldPoint(id, 'link'), DESIGN);
-        if (!linkPoint) throw new Error('開閉の丸の上に、決まりから線を引く点が取る点がない');
+        const dot = (await sceneOf(page, DESIGN)).circles.link;
+        if (!dot) throw new Error('線を引く点の丸がない');
+        const linkPoint = { x: dot.cx, y: dot.cy };
         const leaf = await boxPoint(page, LEAF);
-        expect(await ownerAt(page, linkPoint), '開閉の丸の上の線を引く点が取る所').toBe('link');
+        expect(await ownerAt(page, linkPoint), '線を引く点の丸の中心').toBe('link');
         await dragThrough(page, pointer(linkPoint), [leaf], async () => {
-            await expect(previews(page), '開閉の丸の上の線を引く点が取る所からのドラッグ').toHaveCount(1);
+            await expect(previews(page), '線を引く点からのドラッグ').toHaveCount(1);
         });
-        await expect.poll(() => getSource(page), '開閉の丸の上の線を引く点が取る所からのドラッグ').toBe(linked);
+        await expect.poll(() => getSource(page), '線を引く点からのドラッグ').toBe(linked);
         await expect(visible(page, nodeSelector(TASK_A)), '線を引いたあと').toHaveCount(1);
         expect(await callUndo(page)).toBe(true);
         await expect.poll(() => getSource(page)).toBe(DOC);
@@ -1118,15 +1220,17 @@ test.describe('+ と線を引く点の当たり判定 (F-12)', () => {
 });
 
 test.describe('縮小したときの線を引く点 (F-16)', () => {
-    test('@editor 線を引く点は、角に置くと子の + か兄弟の + との丸どうしの間が 2px 未満になる倍率 (1、0.8、0.6、0.4) では、右下 45° へ間が 2px 以上になるまでずらし (ずらしすぎない: 間は 3px まで)、ずらさなくてよい倍率 (全体表示、1.2、1.122) では選択の枠の右下の角のまま (子のないノードと子のあるノード)', async ({ page }) => {
+    test('@editor 線を引く点は、角に置くと子の + か兄弟の + との丸どうしの間が 2px 未満になる倍率 (1、0.8、0.6、0.4) では、右下 45° へ間が 2px 以上になるまでずらし (ずらしすぎない: 間は 3px まで)、ずらさなくてよい倍率 (全体表示、1.2、1.122) では選択の枠の右下の角のまま (子のないノード)。子のあるノードはどの倍率でも、+ と開閉の丸との間が 2px 以上になるまでずらす (間は 3px まで)', async ({ page }) => {
         test.setTimeout(120_000);
         const errors = watchErrors(page);
         await open(page);
         await mount(page, DOC);
         await useSelectTool(page);
         const measures: string[] = [];
-        for (const { id, name } of NODES) {
+        for (const { id, name, fold } of NODES) {
             const shiftedZooms: Zoom[] = [];
+            // 子の + と兄弟の + だけで、角に置くと間が 2px 未満になる倍率と要るずらす量 (開閉の丸のないノードでは上と同じ)
+            const plusShiftedZooms: Zoom[] = [];
             const needs = new Map<Zoom, number>();
             let oneLine = false;
             for (const zoom of ZOOMS_F16) {
@@ -1134,22 +1238,26 @@ test.describe('縮小したときの線を引く点 (F-16)', () => {
                 await prepare(page, id, zoom, label);
                 await expect.poll(async () => placementVerdict(await linkPlacement(page, id)), label).toEqual({ place: true, gap: true });
                 const placement = await linkPlacement(page, id);
+                expect(placement.fold, `${label} の開閉の丸`).toBe(fold);
                 if (placement.cornerGap < LINK_GAP.goal) shiftedZooms.push(zoom);
-                needs.set(zoom, placement.needed);
+                if (placement.plusCornerGap < LINK_GAP.goal) plusShiftedZooms.push(zoom);
+                needs.set(zoom, placement.plusNeeded);
                 if (zoom === 1) {
                     const { box } = await sceneOf(page, id);
                     oneLine = Math.abs(box.bottom - box.top - ONE_LINE_HEIGHT) <= 0.5;
                 }
                 measures.push(
-                    `${label} (k ${round1(placement.k * 1000) / 1000}): 角に置いたときの間 ${round1(placement.cornerGap)}px、要るずらす量 ${round1(placement.needed)}px、角からのずれ dx ${round1(placement.dx)}px dy ${round1(placement.dy)}px、今の間 ${round1(placement.gap)}px`,
+                    `${label} (k ${round1(placement.k * 1000) / 1000}): 角に置いたときの間 ${round1(placement.cornerGap)}px、要るずらす量 ${round1(placement.needed)}px (+ だけでは ${round1(placement.plusNeeded)}px)、角からのずれ dx ${round1(placement.dx)}px dy ${round1(placement.dy)}px、今の間 ${round1(placement.gap)}px`,
                 );
             }
-            // 空振りの防ぎ: ずらす倍率とずらさない倍率の両方を確かめている
-            expect(shiftedZooms, `${name} の、角に置くと間が 2px 未満になる倍率`).toEqual(expect.arrayContaining([0.6, 0.4]));
-            expect(shiftedZooms, `${name} の、角に置くと間が 2px 未満になる倍率`).not.toContain('fit');
+            // 空振りの防ぎ: + だけで見て、ずらす倍率とずらさない倍率の両方を確かめている
+            expect(plusShiftedZooms, `${name} の、角に置くと + との間が 2px 未満になる倍率`).toEqual(expect.arrayContaining([0.6, 0.4]));
+            expect(plusShiftedZooms, `${name} の、角に置くと + との間が 2px 未満になる倍率`).not.toContain('fit');
+            // 開閉の丸を持つノードは、どの倍率でも開閉の丸を避けてずらす。持たないノードは + だけで決まる
+            expect(shiftedZooms, `${name} の、角に置くと間が 2px 未満になる倍率`).toEqual(fold ? [...ZOOMS_F16] : plusShiftedZooms);
             if (oneLine) {
-                // 依頼者の見本と同じ 1 行の箱: ずらす倍率の分け方と、要るずらす量 (測り方の確かめ。子の + との間で決まる) が見本と同じ
-                expect(shiftedZooms, `${name} の、角に置くと間が 2px 未満になる倍率`).toEqual([...SHIFTED_ZOOMS]);
+                // 依頼者の見本と同じ 1 行の箱: + だけで見たずらす倍率の分け方と、要るずらす量 (測り方の確かめ。子の + との間で決まる) が見本と同じ
+                expect(plusShiftedZooms, `${name} の、角に置くと + との間が 2px 未満になる倍率`).toEqual([...SHIFTED_ZOOMS]);
                 for (const reference of REFERENCE_SHIFT) {
                     const needed = needs.get(reference.zoom) ?? Infinity;
                     expect(Math.abs(needed - reference.shift), `${name} 倍率 ${reference.zoom} の要るずらす量 ${round1(needed)}px (見本 ${reference.shift}px)`).toBeLessThanOrEqual(REFERENCE_SLACK);

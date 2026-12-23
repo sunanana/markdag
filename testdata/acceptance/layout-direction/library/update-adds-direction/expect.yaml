@@ -1,0 +1,13 @@
+kind: 境界
+checks: "diagram.update で direction: TB を書いた原文に差し替えると、配置が上から下に変わる (書かない図の経路から向きつきの経路へ)"
+combos: [ 1-1, 1-7 ]
+decisions: [ A-1 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+    actions: [ { update: after.md } ]
+expect:
+    diagnostics: []
+    direction: TB
+    direction_counts: { TB: 8 }
+    places: { 新機能: 下横, 設計: 下横, 実装: 下横 }
+    edge_summary: { tree B>T: 7 }

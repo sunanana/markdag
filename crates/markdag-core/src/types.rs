@@ -304,6 +304,10 @@ pub struct GroupDef {
     /// 書いていなければ JSON から省く (既存の文書の出力の形を変えないため)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// 枠の中の並べ方の向き (markdag.groups.<name>.direction)。LR / TB でない値は入れない (診断はスキーマが出す)。
+    /// boundary: true でないグループに書いた値も入れる (範囲にするかは配置が決める)。書いていなければ JSON から省く
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Direction>,
 }
 
 /// ノードに添えるもの (詳細、タグ) の見せ方
@@ -374,6 +378,17 @@ str_enum_impl!(LegendPosition {
     BottomRight => "bottom-right",
     BottomLeft => "bottom-left",
 });
+
+/// 並べ方の向き。LR は左から右 (親の右に子)、TB は上から下 (親の下に子)
+// GraphModel、GroupDef、配置の LayoutOptions が参照するので types.rs に置く
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Direction {
+    #[serde(rename = "LR")]
+    Lr,
+    #[serde(rename = "TB")]
+    Tb,
+}
+str_enum_impl!(Direction { Lr => "LR", Tb => "TB" });
 
 // ---- GUI 編集の設定 (frontmatter の markdag.editor)。GraphModel の欄が参照する ----
 
@@ -560,6 +575,15 @@ pub enum EditOp {
     SetGroupBoundary {
         group: String,
         boundary: bool,
+    },
+    /// markdag.groups.<group>.direction を書く。None は行を消す (外側の向きを継ぐ)
+    SetGroupDirection {
+        group: String,
+        direction: Option<Direction>,
+    },
+    /// markdag.direction (図全体の向き) を書く。None は行を消す
+    SetDirection {
+        direction: Option<Direction>,
     },
     Ungroup {
         group: String,
@@ -1081,6 +1105,9 @@ pub struct GraphModel {
     /// GUI 編集の設定 (markdag.editor)。既定と同じなら JSON から省く (書いていない文書の出力の形を変えないため)
     #[serde(default, skip_serializing_if = "EditorSettings::is_default")]
     pub editor: EditorSettings,
+    /// 図全体の並べ方の向き (markdag.direction)。LR / TB でない値は入れない。書いていなければ JSON から省く
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Direction>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -1134,6 +1161,7 @@ mod tests {
             DimDisplayMode,
             LegendItem,
             LegendPosition,
+            Direction,
             Primitive,
             TagLintSeverity,
             TagLintUnknownKey,

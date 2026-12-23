@@ -175,7 +175,7 @@ describe('帯のタスクのボタン (ContextBar): spec.md「案 1」', () => {
     it('グループの帯には出さない', () => {
         const bar = new ContextBar(() => {});
         bar.show({ for: 'group', label: '組' });
-        expect(layoutOf(bar)).toEqual(['title', 'rename-group', 'ungroup']);
+        expect(layoutOf(bar)).toEqual(['title', 'rename-group', 'group-direction', 'ungroup']);
     });
 
     it('名前は状態で「タスク化」と「タスク解除」。どちらも title に X を書く (ノード 1 つと 2 つ以上)', () => {

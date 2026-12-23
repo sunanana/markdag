@@ -142,6 +142,18 @@ describe('線の選択 (軸 C の c5)', () => {
         expect(edgeKeyOf({ kind: 'tree', source: 1, target: 2 })).toBe('tree:1>2');
         expect(edgeKeyOf({ kind: 'join', source: 10, target: 3 })).toBe('join:10>3');
     });
+
+    it('集約の 1 本 (aggregate のある線) のキーは集約のキー。aggregate がなければ 種類:始点>終点 のまま (layout-direction design 8.5、B-11)', () => {
+        const aggregate: EdgeTarget = { kind: 'join', source: 4, target: 6, aggregate: 'aggregate:1>6' };
+        expect(edgeKeyOf(aggregate)).toBe('aggregate:1>6');
+        expect(edgeKeyOf({ kind: 'join', source: 4, target: 6 })).toBe('join:4>6');
+        const selection = edgeSelection(Object.freeze({ ...aggregate, points: [[0, 0]] }) as EdgeTarget);
+        expect(selection).toEqual({ kind: 'edge', edge: aggregate });
+        expect(edgeSelection({ kind: 'join', source: 4, target: 6 })).toEqual({ kind: 'edge', edge: { kind: 'join', source: 4, target: 6 } });
+        // 同じ線でも、集約の 1 本としての選択と、集約点までの線としての選択は別
+        expect(sameSelection(selection, edgeSelection({ kind: 'join', source: 4, target: 6 }))).toBe(false);
+        expect(sameSelection(selection, edgeSelection({ kind: 'join', source: 5, target: 6, aggregate: 'aggregate:1>6' }))).toBe(true);
+    });
 });
 
 describe('同じ選択か', () => {
@@ -206,6 +218,20 @@ describe('描き直したあとの選び直し (軸 C の c13〜c15、design 5.3
         // 行がずれて同じ id が別のノードになった文書でも選ばない
         expect(keepDrawn(selected, drawnOf('# R\n## 設計\n- 新しい行\n- 画面\n'))).toEqual(NONE);
         expect(keepDrawn(nodes(t(9, 'x')), drawnOf(DOC))).toEqual(NONE);
+    });
+
+    it('集約の 1 本: 集約のキーを渡したとき、集約が配置になければ選択を解く。あれば線の有無で決める。キーを渡さなければ線の有無だけで決める (layout-direction 段 8)', () => {
+        const relation = '---\nmarkdag:\n    relations:\n        depends:\n            - 画面 --> 公開\n---\n# R\n## 設計\n- 画面\n- API\n## 公開\n';
+        const aggregate = edgeSelection({ kind: 'depends', source: 3, target: 5, aggregate: 'aggregate:2>5' });
+        expect(keepDrawn(aggregate, drawnParts(documentOf(relation), ['aggregate:2>5']))).toEqual(aggregate);
+        expect(keepDrawn(aggregate, drawnParts(documentOf(relation), []))).toEqual(NONE);
+        expect(keepDrawn(aggregate, drawnParts(documentOf(relation)))).toEqual(aggregate);
+        // 線がなくなれば、集約のキーがあっても解く
+        expect(keepDrawn(aggregate, drawnParts(documentOf('# R\n## 設計\n- 画面\n## 公開\n'), ['aggregate:2>5']))).toEqual(NONE);
+        // 集約の 1 本でない線は集約のキーを見ない
+        const plain = edgeSelection({ kind: 'depends', source: 3, target: 5 });
+        expect(keepDrawn(plain, drawnParts(documentOf(relation), []))).toEqual(plain);
+        expect(drawnParts(null, ['aggregate:2>5'])).toEqual({ nodes: [], relations: [], groups: [], aggregates: ['aggregate:2>5'] });
     });
 
     it('ノード 2 つ以上: 残ったノードだけを選んだ順で保ち、1 つなら 1 つ、0 なら none (C3.c15)', () => {

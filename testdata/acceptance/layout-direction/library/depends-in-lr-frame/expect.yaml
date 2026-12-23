@@ -1,0 +1,22 @@
+kind: 正常
+checks: 全体 TB、枠 LR で同じ枠の兄弟の depends。行き先を右へ置き、線は下線の右端から下線の左端へ
+combos: [ 3-14 ]
+decisions: [ I5d ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    relation_places: { chain:要件>設計: 下, chain:設計>実装: 下, chain:実装>公開: 下, depends:画面>API: 右, depends:フロント>バック: 右 }
+    edges:
+        tree:新機能>要件: B>T
+        tree:設計>画面: R>L
+        tree:設計>API: R>L
+        tree:実装>フロント: R>L
+        tree:実装>バック: R>L
+        chain:要件>設計: B>T
+        chain:設計>実装: B>T
+        chain:実装>公開: B>T
+        depends:画面>API: R>L
+        depends:フロント>バック: R>L
+    overlap: { disjoint: 0, crossing: 0, nodes: 0 }
+    intrusions: 0

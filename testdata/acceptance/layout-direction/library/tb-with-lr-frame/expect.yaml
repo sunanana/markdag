@@ -1,0 +1,15 @@
+kind: 正常
+checks: 全体 TB の中の LR の枠。枠の中 (設計の子) だけ左から右で右に縦に並び、外は上から下
+combos: [ 1-8 ]
+decisions: [ A-2 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    direction: TB
+    directions: { 新機能: TB, 要件: TB, 設計: LR, 画面: LR, API: LR, 実装: TB, フロント: TB, バック: TB }
+    places: { 新機能: 下横, 設計: 右縦, 実装: 下横 }
+    frames: [ { group: design, members: [ 設計, 画面, API ], inside: [] } ]
+    overlap: { disjoint: 0, crossing: 0, nodes: 0 }
+    intrusions: 0
+    edge_summary: { tree B>T: 5, tree R>L: 2 }

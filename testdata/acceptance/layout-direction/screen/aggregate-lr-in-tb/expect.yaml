@@ -1,0 +1,26 @@
+kind: 正常
+checks: 集約に入る 2 本には矢じりを付けず、集約点から行き先への 1 本にだけ付ける。chain の 2 本にも付く。集約点は 1 つ。ラベルと線は重ならない
+combos: [ 3-6 ]
+decisions: [ C-7 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark }) を 1800x1100 の要素に描き、描いた要素 (path.mdag-edge の両端と marker-end、circle.mdag-fold、文字の矩形) を測る。開閉は開閉の丸を実際に押す"
+expect:
+    diagnostics: []
+    初め:
+        arrowheads: 3
+        arrow_edges: [ aggregate:実装, chain:実装>公開, chain:要件>設計 ]
+        aggregate_points: 1
+        drawn_edges:
+            tree:新機能>要件: B>T
+            tree:設計>画面: R>L
+            tree:設計>API: R>L
+            tree:実装>フロント: R>L
+            tree:実装>バック: R>L
+            chain:要件>設計: B>T
+            chain:実装>公開: B>T
+            join:画面>実装: R>P
+            join:API>実装: R>P
+            aggregate:実装: P>T
+        label_on_text: []
+        line_crosses: { text: [], frame_label: [], badge: [] }
+        intrusions: 0

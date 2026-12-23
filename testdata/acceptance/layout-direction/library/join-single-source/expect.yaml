@@ -1,0 +1,22 @@
+kind: 境界
+checks: 始点が 1 つの join は集約点を作らず 1 本 (API の下線の中央から実装の上の辺へ)。shape-mismatch の warning (前からの診断)
+combos: [ 3-10 ]
+decisions: [ 集約 6 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics:
+        - code: shape-mismatch
+          severity: warning
+          at: 10:15+13
+          message: "「設計/API --> 実装」: join は「2 ノード以上 --> 1 ノード」の形を想定しています"
+    aggregates: []
+    edges:
+        tree:新機能>要件: B>T
+        tree:設計>画面: R>L
+        tree:設計>API: R>L
+        tree:実装>フロント: R>L
+        tree:実装>バック: R>L
+        chain:要件>設計: B>T
+        chain:実装>公開: B>T
+        join:API>実装: B>T

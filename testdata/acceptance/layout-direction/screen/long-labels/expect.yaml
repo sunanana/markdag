@@ -1,0 +1,14 @@
+kind: 境界
+checks: ノードの名前と枠のラベルを長くした集約の図 (全体 TB、枠 LR)。枠のラベルは文字に重ならず、線は文字、枠のラベル、×N を通らない
+combos: []
+decisions: [ design.md 7.5, "7.6" ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark }) を 1800x1100 の要素に描き、描いた要素 (path.mdag-edge の両端と marker-end、circle.mdag-fold、文字の矩形) を測る。開閉は開閉の丸を実際に押す"
+expect:
+    diagnostics: []
+    初め:
+        aggregate_points: 1
+        intrusions: 0
+        overlap: { disjoint: 0, crossing: 0, nodes: 0 }
+        label_on_text: []
+        line_crosses: { text: [], frame_label: [], badge: [] }

@@ -1,0 +1,20 @@
+kind: 誤り
+checks: 小文字の tb (図全体) と BT (グループ) は warning で、正しい書き方を示す。どちらも使われず、図は左から右
+combos: [ G-17, G-19 ]
+decisions: [ 範囲の確認 1/8 a, 2/8 a ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics:
+        - code: option-invalid
+          severity: warning
+          at: 4:16+2
+          message: markdag.direction に指定できるのは LR, TB です ("tb")
+        - code: group-invalid
+          severity: warning
+          at: 9:24+2
+          message: markdag.groups.design.direction に指定できるのは LR, TB です ("BT")
+    direction: null
+    group_directions: { design: null }
+    direction_counts: { LR: 5 }
+    places: { 新機能: 右縦, 設計: 右縦 }

@@ -1,0 +1,16 @@
+kind: 境界
+checks: 文書で閉じた集約の元の項目 (フロント) の丸を押して開くと、集約の元が 3 つから 4 つになり、集約点は 1 つのまま。閉じている間も線は文字と ×N を通らない
+combos: [ 4-4, 4-2 ]
+decisions: []
+call:
+    api: "render(element, input.md, { animate: false, theme: dark }) を 1800x1100 の要素に描き、描いた要素 (path.mdag-edge の両端と marker-end、circle.mdag-fold、文字の矩形) を測る。開閉は開閉の丸を実際に押す"
+steps: [ { measure: 初め }, { click_fold: フロント }, { measure: 開いたあと } ]
+expect:
+    diagnostics: []
+    初め:
+        visible: 13
+        aggregate_points: 1
+        arrowheads: 3
+        line_crosses: { text: [], frame_label: [], badge: [] }
+        fold_circles: { 新機能: 右端, 設計: 中央, 画面: 中央, 実装: 中央, フロント: 中央, バック: 中央 }
+    開いたあと: { visible: 15, aggregate_points: 1, arrowheads: 3, line_crosses: { text: [], frame_label: [], badge: [] } }

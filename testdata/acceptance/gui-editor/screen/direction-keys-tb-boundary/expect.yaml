@@ -1,0 +1,50 @@
+kind: 境界
+checks: >-
+    上から下の図の中の左から右の枠 (開発チーム) の境。枠の根 (実装) は親と兄弟が外側の向き (↑ 新機能、← 設計、↓ 検証)、子が枠の中の向き (→ フロント)。
+    枠の中のタスクの葉 (フロント) は ↑ ↓ で兄弟 (端で回る)、← で親、→ では動かない。閉じた枠の根で → を押すと枝を開いて子へ、↓ は閉じたまま兄弟へ
+mount: { mode: edit }
+states: [R07.E01, R07.E02, R07.E03, R07.E04, R05.E01, R05.E02, R05.E03, R05.E04, R11.E02, R11.E04]
+decisions: [GUI 編集を触る 2/13 (境は見た目の向き。親と兄弟は外側、子は枠の中), もう 1 度見る 2/7]
+steps:
+    - click: { node: 実装 }
+    - key: ArrowUp
+      expect: { selection: nodes:新機能 }
+    - key: Escape
+    - click: { node: 実装 }
+    - key: ArrowDown
+      expect: { selection: nodes:検証 }
+    - key: Escape
+    - click: { node: 実装 }
+    - key: ArrowLeft
+      expect: { selection: nodes:設計 }
+    - key: Escape
+    - click: { node: 実装 }
+    - key: ArrowRight
+      expect: { selection: nodes:フロント }
+    - key: Escape
+    - click: { node: フロント }
+    - key: ArrowUp
+      expect: { selection: nodes:バック }
+    - key: Escape
+    - click: { node: フロント }
+    - key: ArrowDown
+      expect: { selection: nodes:バック }
+    - key: Escape
+    - click: { node: フロント }
+    - key: ArrowLeft
+      expect: { selection: nodes:実装 }
+    - key: Escape
+    - click: { node: フロント }
+    - key: ArrowRight
+      expect: { selection: nodes:フロント, source: input.md }
+    - key: Escape
+    - click: { fold: 実装 }
+      expect: { folded: [実装] }
+    - key: Escape
+    - click: { node: 実装 }
+    - key: ArrowDown
+      expect: { selection: nodes:検証, folded: [実装] }
+    - key: Escape
+    - click: { node: 実装 }
+    - key: ArrowRight
+      expect: { selection: nodes:フロント, folded: [] }

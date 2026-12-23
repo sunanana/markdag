@@ -465,6 +465,28 @@ pub mod js_f64 {
         }
     }
 
+    /// `Vec<[f64; 2]>` の欄 (点の列)。各要素を pair と同じく書く
+    pub mod pair_list {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(
+            value: &[[f64; 2]],
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(value.iter().map(|[a, b]| [Number(*a), Number(*b)]))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Vec<[f64; 2]>, D::Error> {
+            let points = Vec::<[Number; 2]>::deserialize(deserializer)?;
+            Ok(points
+                .into_iter()
+                .map(|[Number(a), Number(b)]| [a, b])
+                .collect())
+        }
+    }
+
     /// `Option<Vec<[f64; 2]>>` の欄 (中継点の列)。`#[serde(default, skip_serializing_if = "Option::is_none", with = "crate::model::util::js_f64::option_pair_list")]`
     pub mod option_pair_list {
         use super::*;

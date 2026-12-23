@@ -1,0 +1,15 @@
+kind: 境界
+checks: direction を書かなくても、chain でつないだ同じグループの見出しは 1 つの枠にまとまる (0.14.0 と違ってよい形)。全部右へ 1 行
+combos: [ 2-20 ]
+decisions: [ 18/18 (may-change の形) ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    direction: null
+    direction_counts: { LR: 7 }
+    places: { リリース: 右横 }
+    frames:
+        - { group: dev, members: [ ブランチ, 変更, レビュー ], inside: [] }
+        - { group: ci, members: [ ビルド, テスト ], inside: [] }
+    edge_summary: { tree R>L: 1, chain R>L: 5 }

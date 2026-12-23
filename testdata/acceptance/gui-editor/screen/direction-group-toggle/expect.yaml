@@ -1,0 +1,18 @@
+kind: 正常
+checks: >-
+    グループを選ぶとコンテキストメニューに「向き」が「名前」と「グループ解除」の間にある。LR を書いた開発チームで押すと TB に書き換え、表示位置は動かさず、グループを選んだまま。⌘Z で戻る。
+    direction を書いていない準備チーム (外は上から下) で押すと、外から受け継いだ向きの逆の LR を足す
+mount: { mode: edit }
+states: [R17.E12, R17.E15, R18.E12]
+decisions: [範囲の確認 4/8 b, GUI 編集を触る 13/13 (押すたびに切り替える), もう 1 度見る 3/7 (グループの向きでは動かさない)]
+steps:
+    - click: { frame_label: build }
+      expect: { selection: group:build, bar: group, bar_buttons: [rename-group, group-direction, ungroup] }
+    - click: { bar: group-direction }
+      expect: { source: after-build-tb.md, notice: { kind: info, text: グループ「開発チーム」の向きを上から下にしました }, selection: group:build, moved: false }
+    - key: ControlOrMeta+z
+      expect: { source: input.md, selection: group:build }
+    - click: { frame_label: same }
+      expect: { selection: group:same }
+    - click: { bar: group-direction }
+      expect: { source: after-same-lr.md, notice: { kind: info, text: グループ「準備チーム」の向きを左から右にしました }, selection: group:same }

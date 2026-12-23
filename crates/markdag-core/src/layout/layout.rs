@@ -18,7 +18,7 @@ use crate::layout::placement::{PlacementTree, Slot, layout_placement, placement_
 use crate::layout::project::{VisibleEdge, VisibleEdgeKind, VisibleGraph, VisibleNode};
 use crate::limits::check_layout_number;
 use crate::model::util::{js_max, js_min};
-use crate::types::{LayoutError, Rect};
+use crate::types::{Direction, LayoutError, Rect};
 
 /// 線の太さの式 `base + scale / 2^depth` の係数 (原文の `lineWidth: (depth) => number` をデータにしたもの。規則 2.6、DESIGN (c)(d))
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -56,6 +56,9 @@ pub struct LayoutOptions {
     /// 実験用: 折りたたみで生じた depends の代理エッジを、横位置の計算に入れない (線が右から左へ向くことがある)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore_proxied_depends: Option<bool>,
+    /// 図全体の並べ方の向き (モデルの direction)。None なら境界の JSON から省き、左から右に並べる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Direction>,
 }
 
 /// 原文の `extraSpacing: frameSpacing(frames, rects)` の引数。rects は前回の配置の結果で、最初の配置では None
@@ -76,6 +79,7 @@ pub const LAYOUT_DEFAULTS: LayoutOptions = LayoutOptions {
     },
     extra_spacing: None,
     ignore_proxied_depends: None,
+    direction: None,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,20 +98,30 @@ pub struct PlacedNode {
 #[serde(rename_all = "camelCase")]
 pub struct PlacedEdge {
     pub edge: VisibleEdge,
-    /// 始点の下線の右端と、終点の下線の左端
+    /// 線の端。LR の線は始点の下線の右端と、終点の下線の左端。TB の線は始点の下線の中央と、終点の上の辺の中央。
+    /// 集約した線の target は行き先の入る点。上へ戻る線は始点の上の辺の中央から出て終点の下線の中央へ入り、
+    /// 後ろへ戻る線は下線の左端から出て右端へ入り、兄弟の右の外を回る線は下線の右端で出入りする
     #[serde(with = "crate::model::util::js_f64::pair")]
     pub source: [f64; 2],
     #[serde(with = "crate::model::util::js_f64::pair")]
     pub target: [f64; 2],
     /// 配置上の親子を結ぶ線かどうか
     pub is_layout_link: bool,
-    /// 経路を自前で決める方式が返す中継点 (始点と終点を含む)。ない場合は、始点と終点を 1 本の曲線で結ぶ
+    /// 経路を自前で決める方式が返す中継点 (始点と終点を含む)。ない場合は、始点と終点を 1 本の曲線で結ぶ。
+    /// 集約した線では始点から集約点を経て行き先の入る点まで。兄弟の親から親を含まない枠 (兄弟だけを囲み、外と違う向き) の
+    /// メンバーへ入る木の線では [出る点, 入口, 角, 入る点] で、終点は枠の向きの辺 (上から下は上の辺の中央、左から右は左の辺の下の端)
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "crate::model::util::js_f64::option_pair_list"
     )]
     pub points: Option<Vec<[f64; 2]>>,
+    /// 線の向き (両端を含むいちばん内側の範囲の向き。集約した線は集約点のいる範囲の向き)。向きつきの経路だけ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Direction>,
+    /// 集約に入る線の、結果の aggregates の添字
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregate: Option<usize>,
 }
 
 /// flextree の spacing が受けた組と返した値 (呼ばれた順)
@@ -378,7 +392,7 @@ pub(crate) fn layout_predecessors(
 }
 
 // id から見えているノードを引く。反復しない Map (A-008) で、同じ id が 2 度あれば後勝ち (new Map と同じ)
-fn visible_node_getter<'a>(
+pub(crate) fn visible_node_getter<'a>(
     graph: &'a VisibleGraph,
 ) -> impl Fn(u32) -> Result<&'a VisibleNode, LayoutError> + 'a {
     let node_of: HashMap<u32, &VisibleNode> =
@@ -391,7 +405,7 @@ fn visible_node_getter<'a>(
 }
 
 // 兄弟の方向の間隔の基本。親が違う組 (枝の境目) は 2 倍空ける
-fn sibling_spacing(same_parent: bool, options: &LayoutOptions) -> f64 {
+pub(crate) fn sibling_spacing(same_parent: bool, options: &LayoutOptions) -> f64 {
     if same_parent {
         options.spacing_vertical
     } else {
@@ -400,7 +414,7 @@ fn sibling_spacing(same_parent: bool, options: &LayoutOptions) -> f64 {
 }
 
 // ノードの本体の幅 (左右の余白を含む)。幅のないノード (見えない大きさ、空のノード) には余白を足さない
-fn node_body(node: &VisibleNode, options: &LayoutOptions) -> f64 {
+pub(crate) fn node_body(node: &VisibleNode, options: &LayoutOptions) -> f64 {
     let padding = if node.width > 0.0 {
         options.padding_x * 2.0
     } else {
@@ -438,7 +452,7 @@ fn placed_node(
 }
 
 // 線の端: 始点の下線の右端と、終点の下線の左端
-fn placed_edges(
+pub(crate) fn placed_edges(
     graph: &VisibleGraph,
     nodes: &IndexMap<u32, PlacedNode>,
     options: &LayoutOptions,
@@ -468,6 +482,8 @@ fn placed_edges(
                 target: underline(edge.target, Side::Left)?,
                 is_layout_link: graph.layout_parent.get(&edge.target) == Some(&edge.source),
                 points: None,
+                direction: None,
+                aggregate: None,
             })
         })
         .collect()
@@ -475,7 +491,7 @@ fn placed_edges(
 
 // 箱や仮の根の、兄弟の方向のどちらの端の実のノードを取るか
 #[derive(Clone, Copy)]
-enum End {
+pub(crate) enum End {
     First,
     Last,
 }
@@ -483,7 +499,11 @@ enum End {
 // Slot を、兄弟の方向の端にある実のノードに置き換える。箱は中の木の根へ、仮の根は子の並びの端へ下りる
 // (後戻りした単位は仮の根の子の末尾にあるので、Last はそれを含む)。外側の仮の根の子の並びは外側の木にある。
 // 入れ子は深くなりうるので反復でたどる
-fn edge_node(placement: &PlacementTree, slot: Slot, end: End) -> Result<u32, LayoutError> {
+pub(crate) fn edge_node(
+    placement: &PlacementTree,
+    slot: Slot,
+    end: End,
+) -> Result<u32, LayoutError> {
     let missing = || LayoutError {
         message: format!("枠の箱の中に実のノードがない: {slot:?}"),
     };
@@ -1252,6 +1272,7 @@ mod tests {
                 boundary: true,
                 defined: true,
                 icon: None,
+                direction: None,
             }
         }
 
@@ -2737,6 +2758,7 @@ mod tests {
                 boundary: true,
                 defined: true,
                 icon: None,
+                direction: None,
             }
         }
 
@@ -4085,6 +4107,49 @@ mod tests {
                 .unwrap();
             assert_eq!(result, (count as usize, count as usize, 0, 3, true, false));
         }
+    }
+
+    // ---- 向きのキーを配置へ渡す LayoutOptions.direction。段 1 の確かめること (design.md 15.1) ----
+    // 書いていなければ境界の JSON から省き (ignore_proxied_depends と同じ)、書いた図だけ "direction": "TB" の欄が出る
+
+    #[test]
+    fn layout_options_direction_15_1_none_is_omitted_from_json() {
+        assert_eq!(LAYOUT_DEFAULTS.direction, None);
+        let json = serde_json::to_value(LAYOUT_DEFAULTS).expect("LayoutOptions の JSON");
+        assert!(
+            json.as_object()
+                .is_some_and(|fields| !fields.contains_key("direction")),
+            "{json}"
+        );
+        let read: LayoutOptions = serde_json::from_value(json).expect("欄のない JSON を読む");
+        assert_eq!(read.direction, None);
+    }
+
+    #[test]
+    fn layout_options_direction_15_1_tb_is_written_and_passes_the_check() {
+        let tb: crate::types::Direction =
+            serde_json::from_value(serde_json::json!("TB")).expect("Direction の TB");
+        let options = LayoutOptions {
+            direction: Some(tb),
+            ..LAYOUT_DEFAULTS
+        };
+        let json = serde_json::to_value(&options).expect("LayoutOptions の JSON");
+        assert_eq!(json.get("direction"), Some(&serde_json::json!("TB")));
+        assert_eq!(check_layout_options(&options), Ok(()));
+        let read: LayoutOptions =
+            serde_json::from_value(json).expect("direction のある JSON を読む");
+        assert_eq!(read, options);
+        let lr: crate::types::Direction =
+            serde_json::from_value(serde_json::json!("LR")).expect("Direction の LR");
+        assert_eq!(
+            serde_json::to_value(LayoutOptions {
+                direction: Some(lr),
+                ..LAYOUT_DEFAULTS
+            })
+            .expect("LayoutOptions の JSON")
+            .get("direction"),
+            Some(&serde_json::json!("LR"))
+        );
     }
 }
 

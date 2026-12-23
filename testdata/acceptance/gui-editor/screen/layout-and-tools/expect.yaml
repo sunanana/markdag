@@ -12,8 +12,8 @@ steps:
           segment: top-left
           segment_place: top-left
           segment_pressed: edit
-          toolbox: [select, hand, join, group, tag-add, tag-select, details, undo, redo, fit]
-          toolbox_labels: [選択, 手のひら, 合流, グループ, タグ追加, タグ選択, 詳細表示, 戻る, 進む, ズームリセット]
+          toolbox: [select, hand, join, group, tag-add, tag-select, details, direction, undo, redo, fit]
+          toolbox_labels: [選択, 手のひら, 合流, グループ, タグ追加, タグ選択, 詳細表示, 向き, 戻る, 進む, ズームリセット]
           tool: select
           tool_pressed: [select]
           tool_disabled: [undo, redo]

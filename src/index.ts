@@ -11,7 +11,7 @@ export type { BeforeHookEvent, HookApi, HookContext, HookContexts, HookDecoratio
 export { editSource, inspectNode } from './edit/edit';
 export type { EdgeTarget, EditNote, EditNoteCode, EditOp, EditOutcome, EditReason, EditReasonCode, EditRename, EditSelection, InspectNodeResult, NodeTarget } from './edit/edit';
 export { buildModel, checkFrontmatter } from './model/model';
-export type { Diagnostic, DimDisplayMode, DisplayMode, EditorModeSetting, EditorSettings, GraphModel, GroupDef, IconColor, IconDef, IconKind, IconTable, LegendItem, LegendPosition, ModelOptions, SegmentPosition, SourcePosition, TagDisplayMode, TaskDimOptions } from './model/model';
+export type { Diagnostic, DimDisplayMode, Direction, DisplayMode, EditorModeSetting, EditorSettings, GraphModel, GroupDef, IconColor, IconDef, IconKind, IconTable, LegendItem, LegendPosition, ModelOptions, SegmentPosition, SourcePosition, TagDisplayMode, TaskDimOptions } from './model/model';
 export { formatTag, PRIMITIVES, suggestTagKeys, suggestTagValues } from './model/tags';
 export type { Primitive, TagKeyDef, TagValueType } from './model/tags';
 export { DEFAULT_TASK_CYCLE, isTaskMark, nextTaskMark, parseDocument, replaceLeadingMark, TASK_MARKS, TASK_STATES, taskMarkOf, taskStateOf, toggleTask } from './parse/document';

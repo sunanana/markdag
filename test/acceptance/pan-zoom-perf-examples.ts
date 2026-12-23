@@ -23,6 +23,9 @@ const PLAN_RECORDS = join(REPO_ROOT, 'docs/ignore/feature/pan-zoom-perf/records'
 export const INPUTS = {
     baselinePage: { path: join(PLAN_RECORDS, 'baseline/measure.html'), what: '0.13.0 の単体の HTML (例の conditions の 0.13.0 の頁)' },
     document: { path: join(PLAN_RECORDS, 'baseline/keycloak-go-plan.md'), what: '例を書き起こした頁の文書 (別の計画書の写し)' },
+    // 0.13.0 の頁をその場で開いて比べる例 (cursor-hit の計画書の組と sweep) の入力。上の文書から join の行を外した写し。
+    // 書かない図でも join に集約点が入るようになり (layout-direction の直す 11)、0.13.0 と配置が違うため、集約点の入らない入力で比べる
+    documentNoJoin: { path: join(PLAN_RECORDS, 'baseline/keycloak-go-plan-nojoin.md'), what: '例を書き起こした頁の文書から join の行を外した写し (0.13.0 の頁と比べる例の入力)' },
     // cursor-hit の「全体の倍率」と「倍率 1」の表示位置 (場面 static-fit と static-1)。カーソルの比べを書き起こしたときと同じ位置に置く
     sceneConditions: { path: join(PLAN_RECORDS, 'baseline/conditions.json'), what: '見た目の場面の条件のファイル (cursor-hit の表示位置)' },
     // cursor-hit の「枠とタスクのある小さな文書」と、その表示位置
@@ -94,7 +97,7 @@ export function sceneTransform(file: 'sceneConditions' | 'framesConditions', id:
 const pages = new Map<InputKey, Promise<string>>();
 
 // 今のビルドの dist で文書を単体の HTML にする (CLI の markdag html と同じく parsed と source を渡す)。文書ごとに worker で 1 回
-export function currentPageHtml(document: 'document' | 'framesDocument' = 'document'): Promise<string> {
+export function currentPageHtml(document: 'document' | 'documentNoJoin' | 'framesDocument' = 'document'): Promise<string> {
     let html = pages.get(document);
     if (!html) {
         html = (async () => {

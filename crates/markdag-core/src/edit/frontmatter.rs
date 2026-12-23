@@ -10,16 +10,16 @@
 // 値は、そのまま書いて同じ文字列として読めるなら引用符なしで、読めなければ引用符で囲んで書く。
 use std::ops::RangeInclusive;
 
-use super::blocks::ParsedSource;
+use super::blocks::{ParsedSource, model_of};
 use super::lines::{LinePlan, carriage_of, is_blank, split_carriage};
-use super::refused;
-use super::verify::map_line;
+use super::verify::{Expectation, keeps_structure, map_line};
+use super::{STRUCTURE_CHANGED, refused, unchanged};
 use crate::model::locator::{BlockShape, FrontmatterBlock, FrontmatterLocator};
 use crate::model::util::{JsValue, yaml_core_scalar};
 use crate::parse::{is_mark_line, trailing_marks};
 use crate::types::{
-    EditNote, EditNoteCode, EditReason, EditReasonCode, EditSourceResult, LineSplice, NodeKind,
-    OutlineNode, PathStep,
+    Direction, EditNote, EditNoteCode, EditReason, EditReasonCode, EditSelection, EditSourceResult,
+    LineSplice, NodeKind, OutlineNode, PathStep,
 };
 
 // 新しく作る階層の字下げの幅 (frontmatter に字下げした行がないとき)
@@ -784,6 +784,110 @@ pub(super) fn remove_value(
         _ => *range.start(),
     } as usize;
     plan.remove(first, *range.end() as usize + 1 - first);
+    Ok(())
+}
+
+/// frontmatter を読んだ値の、道すじ (キーだけ) の先の値。キーがなければ None (値のないキーは Some(Null))
+pub(super) fn value_at<'v>(frontmatter: &'v JsValue, path: &[&str]) -> Option<&'v JsValue> {
+    path.iter()
+        .try_fold(frontmatter, |value, name| match value {
+            JsValue::Object(map) => map.get(*name),
+            _ => None,
+        })
+}
+
+/// 原文に書いた向きが字のとおり direction か (モデルでは向きにならない書き間違いを同じ値と見ないため、原文の値で比べる)
+pub(super) fn writes_direction(written: Option<&JsValue>, direction: Direction) -> bool {
+    matches!(written, Some(JsValue::String(text)) if text == direction.as_str())
+}
+
+/// 図全体の向き (markdag.direction) を書く。Some は行を足すか値を置き換え (frontmatter や markdag のキーがなければ作る)、
+/// None は行を消す (markdag が空になれば markdag のキーも消す。frontmatter は残す)。同じなら変えない。選択は解く
+pub(super) fn set_direction(source: &str, direction: Option<Direction>) -> EditSourceResult {
+    let before = ParsedSource::read(source);
+    let written = value_at(&before.parsed.frontmatter, &["markdag", "direction"]);
+    let Some(direction) = direction else {
+        if written.is_none() {
+            return unchanged(
+                EditReasonCode::NothingToChange,
+                "図全体の向きは書いていないので、外すものがありません",
+            );
+        }
+        return remove_direction(source, &before);
+    };
+    if writes_direction(written, direction) {
+        return unchanged(
+            EditReasonCode::NothingToChange,
+            "図全体の向きが今と同じです",
+        );
+    }
+    let marking = match Marking::of(source, &before) {
+        Ok(marking) => marking,
+        Err(result) => return result,
+    };
+    let marked = ParsedSource::read(&marking.text);
+    let mut step = LinePlan::new(&marked.lines);
+    if let Err(reason) = set_value(
+        &marking.text,
+        &mut step,
+        &["markdag", "direction"],
+        direction.as_str(),
+    ) {
+        return EditSourceResult::Refused { reason };
+    }
+    if let Err(result) = direction_holds(&marked, &step, Some(direction), true) {
+        return result;
+    }
+    EditSourceResult::Edited {
+        splices: marking.plan.then(&step).splices(),
+        select: EditSelection::Empty,
+        rename: None,
+        notes: marking.notes(&before),
+    }
+}
+
+// markdag.direction の行を消す。direction だけの markdag はキーごと消す (行末の %、#、$ は印として読まれなくなる)
+fn remove_direction(source: &str, before: &ParsedSource<'_>) -> EditSourceResult {
+    let steps = [key("markdag"), key("direction")];
+    let mut plan = LinePlan::new(&before.lines);
+    if let Err(reason) = remove_value(source, &mut plan, &steps, 0) {
+        return EditSourceResult::Refused { reason };
+    }
+    let keeps_markdag = matches!(
+        value_at(&before.parsed.frontmatter, &["markdag"]),
+        Some(JsValue::Object(markdag)) if markdag.len() > 1
+    );
+    if let Err(result) = direction_holds(before, &plan, None, keeps_markdag) {
+        return result;
+    }
+    EditSourceResult::Edited {
+        splices: plan.splices(),
+        select: EditSelection::Empty,
+        rename: None,
+        notes: Vec::new(),
+    }
+}
+
+// 書き換えたあとの原文で図全体の向きが direction に読まれ、(structure なら) 本文の形が変わらないか
+fn direction_holds(
+    before: &ParsedSource<'_>,
+    plan: &LinePlan<'_>,
+    direction: Option<Direction>,
+    structure: bool,
+) -> Result<(), EditSourceResult> {
+    let text = plan.text();
+    let after = ParsedSource::read(&text);
+    if structure
+        && keeps_structure(before, &after, &plan.splices(), &Expectation::default()).is_none()
+    {
+        return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
+    }
+    if model_of(&after).direction != direction {
+        return Err(refused(
+            EditReasonCode::FrontmatterInvalid,
+            "書き換えた frontmatter の向きが、書いたとおりに読まれないので、書き換えません",
+        ));
+    }
     Ok(())
 }
 

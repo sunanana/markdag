@@ -413,6 +413,7 @@ mod tests {
             boundary: false,
             defined,
             icon: None,
+            direction: None,
         }
     }
 

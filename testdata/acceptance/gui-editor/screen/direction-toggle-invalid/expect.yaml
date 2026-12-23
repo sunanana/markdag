@@ -1,0 +1,14 @@
+kind: 誤り
+checks: >-
+    書き間違いの direction (図全体の tb、グループの BT) は使われず、図は左から右として読む。道具箱の「向き」は今の向き (左から右) の逆の TB を、書き間違いの行に置き換えて書く。
+    グループの「向き」も、外から受け継いだ向き (左から右) の逆の TB を BT の行に置き換えて書く
+mount: { mode: edit }
+decisions: [範囲の確認 1/8 a, 組み合わせの表 G-17 と G-19]
+steps:
+    - click: { tool: direction }
+      expect: { source: after-whole.md, notice: { kind: info, text: 図全体の向きを上から下にしました } }
+    - key: ControlOrMeta+z
+      expect: { source: input.md }
+    - click: { frame_label: design }
+    - click: { bar: group-direction }
+      expect: { source: after-group.md, notice: { kind: info, text: グループ「設計チーム」の向きを上から下にしました } }

@@ -1,0 +1,22 @@
+kind: 正常
+checks: 全体 LR、枠 TB で同じ枠の兄弟の depends。枠の中で行き先を 1 段下へ置く
+combos: [ 3-15 ]
+decisions: [ I5d ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    relation_places: { chain:要件>設計: 右, chain:設計>実装: 右, chain:実装>公開: 右, depends:画面>API: 右, depends:フロント>バック: 右 }
+    edges:
+        tree:新機能>要件: R>L
+        tree:設計>画面: B>T
+        tree:設計>API: B>T
+        tree:実装>フロント: B>T
+        tree:実装>バック: B>T
+        chain:要件>設計: R>L
+        chain:設計>実装: R>L
+        chain:実装>公開: R>L
+        depends:画面>API: B>T
+        depends:フロント>バック: B>T
+    overlap: { disjoint: 0, crossing: 0, nodes: 0 }
+    intrusions: 0

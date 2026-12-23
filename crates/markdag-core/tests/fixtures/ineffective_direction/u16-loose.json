@@ -1,0 +1,736 @@
+{
+  "graph": {
+    "rootId": 1,
+    "nodes": [
+      {
+        "id": 1,
+        "label": "箱にできない枠",
+        "width": 72,
+        "height": 20,
+        "groups": [],
+        "depth": 1,
+        "treeParent": null,
+        "folded": false
+      },
+      {
+        "id": 2,
+        "label": "X",
+        "width": 24,
+        "height": 20,
+        "groups": [],
+        "depth": 2,
+        "treeParent": 1,
+        "folded": false
+      },
+      {
+        "id": 3,
+        "label": "x1",
+        "width": 32,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 2,
+        "folded": false
+      },
+      {
+        "id": 4,
+        "label": "x2",
+        "width": 32,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 2,
+        "folded": false
+      },
+      {
+        "id": 5,
+        "label": "Y",
+        "width": 24,
+        "height": 20,
+        "groups": [],
+        "depth": 2,
+        "treeParent": 1,
+        "folded": false
+      },
+      {
+        "id": 6,
+        "label": "y1",
+        "width": 32,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 5,
+        "folded": false
+      },
+      {
+        "id": 7,
+        "label": "y2",
+        "width": 32,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 5,
+        "folded": false
+      },
+      {
+        "id": 8,
+        "label": "Z",
+        "width": 24,
+        "height": 20,
+        "groups": [],
+        "depth": 2,
+        "treeParent": 1,
+        "folded": false
+      },
+      {
+        "id": 9,
+        "label": "z1",
+        "width": 32,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 8,
+        "folded": false
+      },
+      {
+        "id": 10,
+        "label": "z2",
+        "width": 32,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 8,
+        "folded": false
+      }
+    ],
+    "edges": [
+      {
+        "kind": "tree",
+        "source": 1,
+        "target": 2,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 2,
+        "target": 3,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 2,
+        "target": 4,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 1,
+        "target": 5,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 5,
+        "target": 6,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 5,
+        "target": 7,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 1,
+        "target": 8,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 8,
+        "target": 9,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 8,
+        "target": 10,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      }
+    ],
+    "layoutParent": [
+      [
+        2,
+        1
+      ],
+      [
+        3,
+        2
+      ],
+      [
+        4,
+        2
+      ],
+      [
+        5,
+        1
+      ],
+      [
+        6,
+        5
+      ],
+      [
+        7,
+        5
+      ],
+      [
+        8,
+        1
+      ],
+      [
+        9,
+        8
+      ],
+      [
+        10,
+        8
+      ]
+    ]
+  },
+  "frames": [
+    {
+      "group": "a",
+      "members": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "level": 0,
+      "outline": {
+        "x": -154.25,
+        "y": 74,
+        "width": 228,
+        "height": 96
+      }
+    },
+    {
+      "group": "b",
+      "members": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "level": 0,
+      "outline": {
+        "x": -39.25,
+        "y": 52,
+        "width": 248,
+        "height": 118
+      }
+    }
+  ],
+  "rects": [
+    [
+      1,
+      {
+        "x": -44,
+        "y": 0,
+        "width": 88,
+        "height": 20
+      }
+    ],
+    [
+      2,
+      {
+        "x": -115.75,
+        "y": 82,
+        "width": 40,
+        "height": 20
+      }
+    ],
+    [
+      5,
+      {
+        "x": -4.75,
+        "y": 82,
+        "width": 40,
+        "height": 20
+      }
+    ],
+    [
+      8,
+      {
+        "x": 114.25,
+        "y": 60,
+        "width": 40,
+        "height": 20
+      }
+    ],
+    [
+      3,
+      {
+        "x": -146.25,
+        "y": 142,
+        "width": 48,
+        "height": 20
+      }
+    ],
+    [
+      4,
+      {
+        "x": -93.25,
+        "y": 142,
+        "width": 48,
+        "height": 20
+      }
+    ],
+    [
+      6,
+      {
+        "x": -35.25,
+        "y": 142,
+        "width": 48,
+        "height": 20
+      }
+    ],
+    [
+      7,
+      {
+        "x": 17.75,
+        "y": 142,
+        "width": 48,
+        "height": 20
+      }
+    ],
+    [
+      9,
+      {
+        "x": 83.75,
+        "y": 120,
+        "width": 48,
+        "height": 20
+      }
+    ],
+    [
+      10,
+      {
+        "x": 136.75,
+        "y": 120,
+        "width": 48,
+        "height": 20
+      }
+    ]
+  ],
+  "gaps": [
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      5,
+      0
+    ],
+    [
+      8,
+      0
+    ],
+    [
+      3,
+      0
+    ],
+    [
+      4,
+      0
+    ],
+    [
+      6,
+      0
+    ],
+    [
+      7,
+      0
+    ],
+    [
+      9,
+      0
+    ],
+    [
+      10,
+      0
+    ]
+  ],
+  "edges": [
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 1,
+        "target": 2,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        0,
+        31.45
+      ],
+      "target": [
+        -95.75,
+        82
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 2,
+        "target": 3,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        -95.75,
+        113.075
+      ],
+      "target": [
+        -122.25,
+        142
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 2,
+        "target": 4,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        -95.75,
+        113.075
+      ],
+      "target": [
+        -69.25,
+        142
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 1,
+        "target": 5,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        0,
+        31.45
+      ],
+      "target": [
+        15.25,
+        82
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 5,
+        "target": 6,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        15.25,
+        113.075
+      ],
+      "target": [
+        -11.25,
+        142
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 5,
+        "target": 7,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        15.25,
+        113.075
+      ],
+      "target": [
+        41.75,
+        142
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 1,
+        "target": 8,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        0,
+        31.45
+      ],
+      "target": [
+        134.25,
+        60
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 8,
+        "target": 9,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        134.25,
+        91.075
+      ],
+      "target": [
+        107.75,
+        120
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 8,
+        "target": 10,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        134.25,
+        91.075
+      ],
+      "target": [
+        160.75,
+        120
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    }
+  ],
+  "bounds": {
+    "x": -146.25,
+    "y": 0,
+    "width": 331,
+    "height": 162
+  },
+  "plannedX": [
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      5,
+      0
+    ],
+    [
+      8,
+      60
+    ],
+    [
+      3,
+      60
+    ],
+    [
+      4,
+      60
+    ],
+    [
+      6,
+      60
+    ],
+    [
+      7,
+      60
+    ],
+    [
+      9,
+      120
+    ],
+    [
+      10,
+      120
+    ]
+  ],
+  "nodeSize": [
+    [
+      1,
+      [
+        88,
+        60
+      ]
+    ],
+    [
+      2,
+      [
+        40,
+        60
+      ]
+    ],
+    [
+      3,
+      [
+        48,
+        60
+      ]
+    ],
+    [
+      4,
+      [
+        48,
+        60
+      ]
+    ],
+    [
+      5,
+      [
+        40,
+        60
+      ]
+    ],
+    [
+      6,
+      [
+        48,
+        60
+      ]
+    ],
+    [
+      7,
+      [
+        48,
+        60
+      ]
+    ],
+    [
+      8,
+      [
+        40,
+        60
+      ]
+    ],
+    [
+      9,
+      [
+        48,
+        60
+      ]
+    ],
+    [
+      10,
+      [
+        48,
+        60
+      ]
+    ]
+  ],
+  "passes": 1,
+  "nodeDirections": [
+    [
+      1,
+      "TB"
+    ],
+    [
+      2,
+      "TB"
+    ],
+    [
+      3,
+      "TB"
+    ],
+    [
+      4,
+      "TB"
+    ],
+    [
+      5,
+      "TB"
+    ],
+    [
+      6,
+      "TB"
+    ],
+    [
+      7,
+      "TB"
+    ],
+    [
+      8,
+      "TB"
+    ],
+    [
+      9,
+      "TB"
+    ],
+    [
+      10,
+      "TB"
+    ]
+  ]
+}

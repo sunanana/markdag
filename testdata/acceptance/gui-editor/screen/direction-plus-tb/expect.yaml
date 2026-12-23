@@ -1,0 +1,38 @@
+kind: 正常
+checks: >-
+    上から下の図で、上から下の範囲のノード (設計) を選ぶとヒントの兄弟の文は「右」(兄弟を右に足す)。子の + で子 (### の見出し)、兄弟の + で兄弟 (## の見出し) を足して名前の入力を開き、Esc でやめる。
+    タスクの葉 (E2E) の子の + は字下げした項目、兄弟の + は同じ深さのタスクの項目を足す。左から右の枠の中のタスクの葉 (フロント) のヒントの兄弟の文は「下」。
+    左から右の枠の根 (実装) の子の + は枠の中の向きの子 (タスクの項目) を足す
+mount: { mode: edit }
+states: [R01.E06, R01.E07, R01.E10, R03.E06, R03.E07, R05.E10, R07.E06]
+decisions: [範囲の確認 3/8 a (子の + は下、兄弟の + は右。ヒントの文も向きに合わせる)]
+steps:
+    - click: { node: 設計 }
+      expect: { handles: [child, link, sibling], hint: { contains: [兄弟を右に足す, 右 / 左の兄弟の名前へ, 下と右の + で子と兄弟を足す] } }
+    - click: { handle: child }
+      expect: { source: after-child.md, input: name, input_value: 新しいノード, selection: nodes:新しいノード, notice: { kind: info, text: 子を足しました } }
+    - key: Escape
+      expect: { source: input.md, input: none, selection: nodes:設計 }
+    - click: { handle: sibling }
+      expect: { source: after-sibling.md, input: name, input_value: 新しいノード, notice: { kind: info, text: 兄弟を足しました } }
+    - key: Escape
+      expect: { source: input.md, input: none, selection: nodes:設計 }
+    - click: { node: E2E }
+    - click: { handle: child }
+      expect: { source: after-child-task.md, input: name }
+    - key: Escape
+      expect: { source: input.md, selection: nodes:E2E }
+    - click: { handle: sibling }
+      expect: { source: after-sibling-task.md, input: name }
+    - key: Escape
+      expect: { source: input.md, selection: nodes:E2E }
+    # E2E のコンテキストメニューがフロントに重なるので、先に選択を解く
+    - key: Escape
+      expect: { selection: none }
+    - click: { node: フロント }
+      expect: { hint: { contains: [兄弟を下に足す, 下 / 上の兄弟の名前へ, 右と下の + で子と兄弟を足す] } }
+    - click: { node: 実装 }
+    - click: { handle: child }
+      expect: { source: after-child-build.md, input: name }
+    - key: Escape
+      expect: { source: input.md, selection: nodes:実装 }

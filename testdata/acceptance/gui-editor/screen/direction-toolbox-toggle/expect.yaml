@@ -1,0 +1,14 @@
+kind: 正常
+checks: >-
+    道具箱に「向き」がある (詳細表示の次)。上から下の図で押すと markdag.direction の TB を LR に書き換え、全体表示に合わせ直し、スナックバーで知らせる。選択はそのまま。
+    ⌘Z で原文は押す前に戻る
+mount: { mode: edit }
+states: [R01.E13, R01.E15, R22.E13]
+decisions: [範囲の確認 4/8 b, U12 (道具箱), GUI 編集を触る 10/13 (押すたびに切り替える), 7/13 (全体表示に合わせ直す)]
+steps:
+    - expect: { toolbox: [select, hand, join, group, tag-add, tag-select, details, direction, undo, redo, fit], selection: none }
+    - click: { node: 設計 }
+    - click: { tool: direction }
+      expect: { source: after-lr.md, notice: { kind: info, text: 図全体の向きを左から右にしました }, selection: nodes:設計, moved: true }
+    - key: ControlOrMeta+z
+      expect: { source: input.md, selection: nodes:設計 }

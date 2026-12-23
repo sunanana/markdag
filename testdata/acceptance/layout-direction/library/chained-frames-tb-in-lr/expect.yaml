@@ -1,0 +1,17 @@
+kind: 正常
+checks: 同じ形で全体 LR、枠 TB。枠の中は上から下の 1 列、枠から枠へは右へ
+combos: [ 2-19 ]
+decisions: [ B-3 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    direction: LR
+    directions: { リリース: LR, ブランチ: TB, 変更: TB, レビュー: TB, ビルド: TB, テスト: TB, 公開: LR }
+    places: { リリース: 右混 }
+    frames:
+        - { group: dev, members: [ ブランチ, 変更, レビュー ], inside: [] }
+        - { group: ci, members: [ ビルド, テスト ], inside: [] }
+    overlap: { disjoint: 0, crossing: 0, nodes: 0 }
+    intrusions: 0
+    edge_summary: { tree R>L: 1, chain B>T: 3, chain R>L: 2 }

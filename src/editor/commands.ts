@@ -1,4 +1,4 @@
-// 名前、子、兄弟、削除、付け替え、線を引く、合流、グループ (まとめる、作る、入れる、名前、色、枠の有無、解除)、詳細、タグ (付ける、外す、付け外し)、
+// 名前、子、兄弟、削除、付け替え、線を引く、合流、グループ (まとめる、作る、入れる、名前、色、枠の有無、向き、解除)、図全体の向き、詳細、タグ (付ける、外す、付け外し)、
 // タスクの記号の付け外し (選んだノードのタスク化か解除と、ノードの左のチェックからの 1 つのタスク化) の操作の命令。
 // 命令を editSource の操作に組み立てて今の原文に当て、結果を原文の持ち主に渡す。
 // 書き換えのあとは、結果の選び直し (select) と名前の入力の相手 (rename) を、描き直した図の同じ id のノードの refText と比べてから使う
@@ -29,6 +29,7 @@
 import {
     editSource,
     inspectNode,
+    type Direction,
     type EditOp,
     type EditSelection,
     type InspectNodeResult,
@@ -45,6 +46,7 @@ import type { ApplyStatus, EditAttempt, EditedOutcome, EditorSource } from './so
 import { attachedTags, hasTag, mergeTags, registeredTags, rememberTag, tagChoiceOf, tagState, tagText, type TagChoice } from './tags';
 import { lockedTaskOf, taskLocksOf, taskPlan, type TaskFacts } from './tasks';
 import { DetailsEditor, type DetailsEditorAction } from './ui/details-editor';
+import { DIRECTION_NAMES } from './ui/direction-toggle';
 import type { HintInput } from './ui/hint';
 import { NameInput, type NameInputAction, type NameInputFor } from './ui/name-input';
 import type { NoticeKind } from './ui/snackbar';
@@ -93,6 +95,8 @@ interface CommandHost {
     attachToLegend(id: string, element: HTMLElement): (() => void) | null;
     // 図の領域の画面の矩形
     area(): DOMRect;
+    // 描いている図の join の集約のキー (集約の 1 本の選択が描き直したあとも残るかを確かめる)。なければ確かめない
+    aggregates?(): readonly string[];
 }
 
 // グループの名前の入力を開く所。diagram は図の上、legend は凡例のパネルの行の中
@@ -170,6 +174,8 @@ const TAG_PANEL_GAP = 8;
 const TAG_PANEL_GAP_AROUND_BOUNDS = 12;
 
 const TAG_OPS: ReadonlySet<EditOp['kind']> = new Set(['setTag', 'removeTag', 'toggleTag']);
+// 今の選択のまま選び直し、図を動かさない操作 (選んだものを書き換えない操作)
+const KEEP_SELECTION_OPS: ReadonlySet<EditOp['kind']> = new Set(['toggleTaskMark', 'setDirection']);
 
 // 図を動かさないか (AM-07 と細部 3 の 1 つの決まり)。相手のノード (タグのパネルを開くときは選んでいるノード、書き換えたあとは選び直すノード、
 // グループにまとめたあとはまとめたノード) が 2 つ以上なら、見える所へ動かさない (ensureVisible を呼ばず、パンも開閉もしない)。1 つなら今までどおり動かす
@@ -258,6 +264,14 @@ export function setGroupBoundaryOp(group: string, boundary: boolean): EditOp {
     return { kind: 'setGroupBoundary', group, boundary };
 }
 
+export function setGroupDirectionOp(group: string, direction: Direction | null): EditOp {
+    return { kind: 'setGroupDirection', group, direction };
+}
+
+export function setDirectionOp(direction: Direction | null): EditOp {
+    return { kind: 'setDirection', direction };
+}
+
 export function setDetailsOp(node: NodeTarget, text: string): EditOp {
     return { kind: 'setDetails', node: copyTarget(node), text };
 }
@@ -320,6 +334,11 @@ function groupNameOf(label: string): string {
     return label === '' ? 'グループ' : `グループ「${label}」`;
 }
 
+// 向きの書き換えの文。subject は「グループ「…」」か「図全体」
+function directionNotice(subject: string, direction: Direction | null): string {
+    return direction === null ? `${subject}の向きの指定を外しました` : `${subject}の向きを${DIRECTION_NAMES[direction]}にしました`;
+}
+
 // 通知の文の中のタグを付けたノードの呼び方 (1 つなら名前、2 つ以上なら数)
 function nodesNameOf(nodes: readonly NodeTarget[]): string {
     const [only] = nodes;
@@ -362,6 +381,8 @@ export function editedNotice(op: EditOp, edited: EditedOutcome, extra: readonly 
     else if (op.kind === 'defineGroup') head = `${groupNameOf(groupLabel)}を作りました`;
     else if (op.kind === 'setGroupColor') head = `${groupNameOf(groupLabel)}の色を ${op.color} にしました`;
     else if (op.kind === 'setGroupBoundary') head = `${groupNameOf(groupLabel)}の枠を${op.boundary ? '出しました' : '隠しました'}`;
+    else if (op.kind === 'setGroupDirection') head = directionNotice(groupNameOf(groupLabel), op.direction);
+    else if (op.kind === 'setDirection') head = directionNotice('図全体', op.direction);
     else if (op.kind === 'setDetails') head = `${nameOf(op.node)}の詳細を${op.text.trim() === '' ? '外しました' : '書きました'}`;
     else if (op.kind === 'setTag') {
         const replaced = op.replaceKey === null ? null : tagChoiceOf(op.replaceKey, null).key;
@@ -566,6 +587,18 @@ export class EditCommands {
     setGroupBoundary(id: string, boundary: boolean): void {
         if (!this.leaveInputs()) return;
         this.run(setGroupBoundaryOp(id, boundary), this.groupLabel(id));
+    }
+
+    // グループの向きを書き換え (null は行を消す。定義がなければ足す)、グループを選ぶ。今と同じなら何もしない
+    setGroupDirection(id: string, direction: Direction | null): void {
+        if (!this.leaveInputs()) return;
+        this.run(setGroupDirectionOp(id, direction), this.groupLabel(id));
+    }
+
+    // 図全体の向きを書き換える (null は行を消す)。選んでいるものはそのまま。全体表示し直すのは描き直しを受けた編集の層の側
+    setDirection(direction: Direction | null): void {
+        if (!this.leaveInputs()) return;
+        this.run(setDirectionOp(direction));
     }
 
     // グループを解く (ノードの印と定義を外し、ノードは残す)。選択は解ける
@@ -986,16 +1019,16 @@ export class EditCommands {
     }
 
     // 書き換えて描き直したあと: 結果の通知、選び直し、選んだノードを見せる、名前の入力 (ノードかグループ) を開く。
-    // タグの操作は、選んでいたノードの並びのまま選び直す (結果の select の refText を使う)。タスクの記号の付け外しは、今の選択のまま選び直す
+    // タグの操作は、選んでいたノードの並びのまま選び直す (結果の select の refText を使う)。タスクの記号の付け外しと図全体の向きは、今の選択のまま選び直す
     // (結果の選び直しを使わない。スキップしたノードも選んだまま)。
-    // 選び直したノードが 2 つ以上なら、どの操作でも図を動かさない (holdsView。凡例の + の addToGroup とタグの操作)。タスクの記号の付け外しは 1 つでも動かさない。
+    // 選び直したノードが 2 つ以上なら、どの操作でも図を動かさない (holdsView。凡例の + の addToGroup とタグの操作)。タスクの記号の付け外しと図全体の向きは 1 つでも動かさない。
     // reveal が偽 (入力の相手が閉じた枝に隠れて決めたとき) も動かさない (見せると閉じた枝を開いてしまうため)。
     // グループにまとめたときは、まとめたノード (操作の nodes の並び) をグループの名前の入力に渡す。
     // 選び直したノードが 1 つなら返す (入力中の Enter / Tab で続けて足す相手)
     private settle(op: EditOp, edited: EditedOutcome, context: NoticeContext = {}, reveal = true): NodeTarget | null {
-        const drawn = drawnParts(this.host.view.getDocument());
-        const taskMark = op.kind === 'toggleTaskMark';
-        const wanted = taskMark ? this.host.selection() : TAG_OPS.has(op.kind) ? inOrderOf(this.host.selection(), edited.select) : edited.select;
+        const drawn = drawnParts(this.host.view.getDocument(), this.host.aggregates?.());
+        const keepSelection = KEEP_SELECTION_OPS.has(op.kind);
+        const wanted = keepSelection ? this.host.selection() : TAG_OPS.has(op.kind) ? inOrderOf(this.host.selection(), edited.select) : edited.select;
         const select = keepDrawn(wanted, drawn);
         const rename = edited.rename;
         const mismatch = !sameSelection(select, wanted) || (rename !== null && !this.renameDrawn(rename, drawn));
@@ -1012,7 +1045,7 @@ export class EditCommands {
         if (!this.host.editing()) return null;
         const chosen = selectedNodes(select);
         const [only] = chosen;
-        if (reveal && !taskMark && only !== undefined && !holdsView(chosen.length)) this.host.view.ensureVisible(only.id);
+        if (reveal && !keepSelection && only !== undefined && !holdsView(chosen.length)) this.host.view.ensureVisible(only.id);
         if (rename?.kind === 'node') this.openName(rename.node, true);
         else if (rename?.kind === 'group') this.openGroupName(rename.id, true, 'diagram', op.kind === 'groupNodes' ? op.nodes : []);
         return chosen.length === 1 ? (chosen[0] ?? null) : null;

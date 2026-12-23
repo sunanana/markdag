@@ -566,7 +566,10 @@ fn to_diagnostic(issue: &SchemaIssue, locator: &FrontmatterLocator) -> Diagnosti
                 JsValue::Array(items) => items.iter().map(js_to_string).collect(),
                 _ => Vec::new(),
             };
-            closest(text, &choices)
+            closest(text, &choices).filter(|near| {
+                !(matches!(field(schema, "x-near-skip-swap"), JsValue::Bool(true))
+                    && is_reordering(text, near))
+            })
         }
         _ => None,
     };
@@ -603,6 +606,15 @@ fn to_diagnostic(issue: &SchemaIssue, locator: &FrontmatterLocator) -> Diagnosti
         at,
         hint,
     }
+}
+
+// 文字の並べ替えだけで同じになるか (BT と TB)。x-near-skip-swap の印のある enum で、逆の意味の値を「もしかして」で勧めないために使う
+fn is_reordering(text: &str, near: &str) -> bool {
+    let mut left: Vec<char> = text.chars().collect();
+    let mut right: Vec<char> = near.chars().collect();
+    left.sort_unstable();
+    right.sort_unstable();
+    left == right
 }
 
 /// 原文: schemaDiagnostics
@@ -1264,13 +1276,13 @@ mod tests {
             "type_object_markdag_array",
             r###"{"markdag":["A"]}"###,
             None,
-            r###"[{"severity":"warning","code":"option-invalid","message":"markdag はキーと値の組で書きます ([\"A\"])","at":null,"hint":"markdag: の下に relations, groups, tags, rules, hooks, tasks, details, legend, branches, edgeHighlight, groupHighlight, initialExpandLevel, editor を字下げして書きます"}]"###,
+            r###"[{"severity":"warning","code":"option-invalid","message":"markdag はキーと値の組で書きます ([\"A\"])","at":null,"hint":"markdag: の下に relations, groups, tags, rules, hooks, tasks, details, legend, branches, edgeHighlight, groupHighlight, initialExpandLevel, editor, direction を字下げして書きます"}]"###,
         ),
         (
             "type_object_groups_string",
             r###"{"markdag":{"groups":"abc"}}"###,
             None,
-            r###"[{"severity":"warning","code":"group-invalid","message":"markdag.groups はキーと値の組で書きます (\"abc\")","at":null,"hint":"groups: の下にグループの名前を字下げして書き、さらにその下に label, color, boundary, members を書きます"}]"###,
+            r###"[{"severity":"warning","code":"group-invalid","message":"markdag.groups はキーと値の組で書きます (\"abc\")","at":null,"hint":"groups: の下にグループの名前を字下げして書き、さらにその下に label, color, boundary, members, direction を書きます"}]"###,
         ),
         (
             "type_root_string",
@@ -1300,7 +1312,7 @@ mod tests {
             "unknown_markdag_aslist",
             r###"{"markdag":{"zzzzzzzz":2}}"###,
             None,
-            r###"[{"severity":"warning","code":"option-unknown","message":"markdag のキー「zzzzzzzz」は使えません (relations, groups, types, tags, rules, hooks ほか)","at":null,"hint":"markdag: の下に relations, groups, tags, rules, hooks, tasks, details, legend, branches, edgeHighlight, groupHighlight, initialExpandLevel, editor を字下げして書きます"}]"###,
+            r###"[{"severity":"warning","code":"option-unknown","message":"markdag のキー「zzzzzzzz」は使えません (relations, groups, types, tags, rules, hooks ほか)","at":null,"hint":"markdag: の下に relations, groups, tags, rules, hooks, tasks, details, legend, branches, edgeHighlight, groupHighlight, initialExpandLevel, editor, direction を字下げして書きます"}]"###,
         ),
         (
             "misspelled_markdag_is_unknown",
@@ -1446,7 +1458,7 @@ mod tests {
             "groups_many",
             r###"{"markdag":{"groups":{"a":{"colour":"#fff","member":["A"],"<<":{"color":"#fff"},"boundary":"yes","members":[3]}}}}"###,
             None,
-            r###"[{"severity":"warning","code":"group-invalid","message":"markdag.groups.a のキー「colour」は使えません (label, color, boundary, members)","at":null,"hint":"もしかして「color」"},{"severity":"warning","code":"group-invalid","message":"markdag.groups.a のキー「member」は使えません (label, color, boundary, members)","at":null,"hint":"もしかして「members」"},{"severity":"warning","code":"group-invalid","message":"markdag.groups.a のキー「<<」は使えません (label, color, boundary, members)","at":null,"hint":"グループの名前の下に label, color, boundary, members を字下げして書きます"},{"severity":"warning","code":"group-invalid","message":"markdag.groups.a.boundary は真偽値で書きます (\"yes\")","at":null,"hint":"true か false と書きます。yes は YAML では文字列になります"},{"severity":"warning","code":"group-invalid","message":"markdag.groups.a.members[0] は文字列で書きます (3)","at":null,"hint":"ノードの 1 行目の文字をそのまま書きます (装飾とタグは除いた文字)"}]"###,
+            r###"[{"severity":"warning","code":"group-invalid","message":"markdag.groups.a のキー「colour」は使えません (label, color, boundary, members, direction)","at":null,"hint":"もしかして「color」"},{"severity":"warning","code":"group-invalid","message":"markdag.groups.a のキー「member」は使えません (label, color, boundary, members, direction)","at":null,"hint":"もしかして「members」"},{"severity":"warning","code":"group-invalid","message":"markdag.groups.a のキー「<<」は使えません (label, color, boundary, members, direction)","at":null,"hint":"グループの名前の下に label, color, boundary, members, direction を字下げして書きます"},{"severity":"warning","code":"group-invalid","message":"markdag.groups.a.boundary は真偽値で書きます (\"yes\")","at":null,"hint":"true か false と書きます。yes は YAML では文字列になります"},{"severity":"warning","code":"group-invalid","message":"markdag.groups.a.members[0] は文字列で書きます (3)","at":null,"hint":"ノードの 1 行目の文字をそのまま書きます (装飾とタグは除いた文字)"}]"###,
         ),
         (
             "tag_types",
@@ -1524,7 +1536,7 @@ mod tests {
                 code: "option-unknown".to_string(),
                 message: "markdag のキー「__proto__」は使えません (relations, groups, types, tags, rules, hooks ほか)".to_string(),
                 at: Some(SourcePosition { line: 3, column: 5, length: 9 }),
-                hint: some("markdag: の下に relations, groups, tags, rules, hooks, tasks, details, legend, branches, edgeHighlight, groupHighlight, initialExpandLevel, editor を字下げして書きます"),
+                hint: some("markdag: の下に relations, groups, tags, rules, hooks, tasks, details, legend, branches, edgeHighlight, groupHighlight, initialExpandLevel, editor, direction を字下げして書きます"),
             }]
         );
         let got = check_frontmatter(&js(r#"{"markdag":{"tags":{"__proto__":1}}}"#), None);
@@ -2006,6 +2018,241 @@ mod tests {
         assert_eq!(
             item.hint,
             some("markdag: の行を作り、その下に字下げして editor: を書きます")
+        );
+    }
+
+    // ---- 向きのキー (markdag.direction と markdag.groups.<名前>.direction)。段 1 の確かめること (design.md 15.1) ----
+    // 値は LR と TB の 2 つ。enum の値の誤りは option-invalid (グループの下はグループの x-code)、手がかりはスキーマの x-hint。
+    // closest が近い値を出せない書き方 (tb、lr、BT、RL) でも、x-hint が大文字で書くことを示す
+
+    // スキーマの direction の部分スキーマ (図全体は markdag の properties、グループは $defs の group の properties)
+    fn direction_schema(in_group: bool) -> &'static Schema {
+        let owner: &'static Schema = if in_group {
+            match field(&SCHEMA, "$defs") {
+                JsValue::Object(defs) => match defs.get("group") {
+                    Some(JsValue::Object(group)) => group,
+                    _ => panic!("スキーマに $defs.group がない"),
+                },
+                _ => panic!("スキーマに $defs がない"),
+            }
+        } else {
+            match properties_of(Some(&SCHEMA)).get("markdag").copied() {
+                Some(JsValue::Object(markdag)) => markdag,
+                _ => panic!("スキーマに markdag がない"),
+            }
+        };
+        match properties_of(Some(owner)).get("direction").copied() {
+            Some(JsValue::Object(sub)) => sub,
+            _ => panic!("スキーマに direction がない (in_group: {in_group})"),
+        }
+    }
+
+    fn direction_hint(in_group: bool) -> Option<String> {
+        let hint = text_field(direction_schema(in_group), "x-hint").map(str::to_string);
+        assert!(
+            hint.as_deref().is_some_and(|text| text.contains("大文字")),
+            "direction の x-hint に「大文字」がない: {hint:?}"
+        );
+        hint
+    }
+
+    #[test]
+    fn schema_direction_15_1_lr_and_tb_say_nothing() {
+        for value in ["LR", "TB"] {
+            let frontmatter = serde_json::json!({
+                "markdag": {
+                    "direction": value,
+                    "groups": { "a": { "label": "A", "boundary": true, "direction": value } },
+                },
+            });
+            let got = check_frontmatter(
+                &serde_json::from_value(frontmatter).expect("テストの JSON"),
+                None,
+            );
+            assert_eq!(got, Vec::new(), "direction: {value}");
+        }
+    }
+
+    #[test]
+    fn schema_direction_15_1_lowercase_tb_is_option_invalid_at_the_value_with_uppercase_hint() {
+        let markdown = ["---", "markdag:", "    direction: tb", "---", "", "# root"].join("\n");
+        let got = check_frontmatter(&js(r#"{"markdag":{"direction":"tb"}}"#), Some(&markdown));
+        assert_eq!(
+            got,
+            vec![Diagnostic {
+                severity: Severity::Warning,
+                code: "option-invalid".to_string(),
+                message: "markdag.direction に指定できるのは LR, TB です (\"tb\")".to_string(),
+                at: Some(SourcePosition {
+                    line: 3,
+                    column: 16,
+                    length: 2
+                }),
+                hint: direction_hint(false),
+            }]
+        );
+    }
+
+    #[test]
+    fn schema_direction_15_1_bt_rl_lr_are_option_invalid_with_uppercase_hint() {
+        for value in ["BT", "RL", "lr", "tb"] {
+            let got = check_frontmatter(
+                &js(&format!(r#"{{"markdag":{{"direction":"{value}"}}}}"#)),
+                None,
+            );
+            assert_eq!(
+                got,
+                vec![Diagnostic {
+                    severity: Severity::Warning,
+                    code: "option-invalid".to_string(),
+                    message: format!(
+                        "markdag.direction に指定できるのは LR, TB です (\"{value}\")"
+                    ),
+                    at: None,
+                    hint: direction_hint(false),
+                }],
+                "direction: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_direction_15_1_near_value_gets_did_you_mean() {
+        let got = check_frontmatter(&js(r#"{"markdag":{"direction":"Tb"}}"#), None);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            (got[0].severity, got[0].code.as_str()),
+            (Severity::Warning, "option-invalid")
+        );
+        assert_eq!(got[0].hint, some("もしかして「TB」"));
+        assert_eq!(
+            hint(r#"{"markdag":{"direction":"Lr"}}"#),
+            some("もしかして「LR」")
+        );
+    }
+
+    #[test]
+    fn schema_direction_15_1_number_and_list_are_option_invalid() {
+        for json in [
+            r#"{"markdag":{"direction":3}}"#,
+            r#"{"markdag":{"direction":["TB"]}}"#,
+            r#"{"markdag":{"direction":true}}"#,
+        ] {
+            let got = check_frontmatter(&js(json), None);
+            assert_eq!(got.len(), 1, "{json}: {got:?}");
+            assert_eq!(
+                (got[0].severity, got[0].code.as_str()),
+                (Severity::Warning, "option-invalid"),
+                "{json}"
+            );
+        }
+    }
+
+    // グループの下の値の誤りは、ほかのグループの欄 (label, color, boundary, members) と同じく group-invalid
+    #[test]
+    fn schema_direction_15_1_group_value_is_invalid_with_uppercase_hint() {
+        let markdown = [
+            "---",
+            "markdag:",
+            "    groups:",
+            "        a:",
+            "            boundary: true",
+            "            direction: tb",
+            "---",
+            "",
+            "# root",
+        ]
+        .join("\n");
+        let got = check_frontmatter(
+            &js(r#"{"markdag":{"groups":{"a":{"boundary":true,"direction":"tb"}}}}"#),
+            Some(&markdown),
+        );
+        assert_eq!(
+            got,
+            vec![Diagnostic {
+                severity: Severity::Warning,
+                code: "group-invalid".to_string(),
+                message: "markdag.groups.a.direction に指定できるのは LR, TB です (\"tb\")"
+                    .to_string(),
+                at: Some(SourcePosition {
+                    line: 6,
+                    column: 24,
+                    length: 2
+                }),
+                hint: direction_hint(true),
+            }]
+        );
+        assert_eq!(
+            hint(r#"{"markdag":{"groups":{"a":{"boundary":true,"direction":"Tb"}}}}"#),
+            some("もしかして「TB」")
+        );
+    }
+
+    #[test]
+    fn schema_direction_15_1_group_misspelled_key_lists_direction() {
+        let got = check_frontmatter(
+            &js(r#"{"markdag":{"groups":{"a":{"boundary":true,"directon":"TB"}}}}"#),
+            None,
+        );
+        assert_eq!(
+            got,
+            vec![Diagnostic {
+                severity: Severity::Warning,
+                code: "group-invalid".to_string(),
+                message: "markdag.groups.a のキー「directon」は使えません (label, color, boundary, members, direction)".to_string(),
+                at: None,
+                hint: some("もしかして「direction」"),
+            }]
+        );
+    }
+
+    #[test]
+    fn schema_direction_15_1_markdag_misspelled_key_gets_did_you_mean() {
+        let got = first(r#"{"markdag":{"directon":"TB"}}"#);
+        assert_eq!(
+            (got.severity, got.code.as_str()),
+            (Severity::Warning, "option-unknown")
+        );
+        assert_eq!(got.hint, some("もしかして「direction」"));
+    }
+
+    // direction は markdag の properties の末尾に置くので、「ほか」で切る前の一覧は変わらない
+    #[test]
+    fn schema_direction_15_1_markdag_unknown_key_list_is_unchanged() {
+        let got = first(r#"{"markdag":{"zzzzzzzz":1}}"#);
+        assert_eq!(got.code, "option-unknown");
+        assert_eq!(
+            got.message,
+            "markdag のキー「zzzzzzzz」は使えません (relations, groups, types, tags, rules, hooks ほか)"
+        );
+    }
+
+    // 図全体とグループのキーの一覧とヒントの文に direction が出る (scope.md やる 8)
+    #[test]
+    fn schema_direction_15_1_listed_in_hints_of_markdag_and_group() {
+        let markdag_hint = match properties_of(Some(&SCHEMA)).get("markdag").copied() {
+            Some(JsValue::Object(markdag)) => text_field(markdag, "x-hint").map(str::to_string),
+            _ => None,
+        };
+        assert!(
+            markdag_hint
+                .as_deref()
+                .is_some_and(|text| text.contains("direction")),
+            "{markdag_hint:?}"
+        );
+        let group_hint = hint(r#"{"markdag":{"groups":{"a":{"<<":1}}}}"#);
+        assert!(
+            group_hint
+                .as_deref()
+                .is_some_and(|text| text.contains("members, direction")),
+            "{group_hint:?}"
+        );
+        let groups_hint = hint(r#"{"markdag":{"groups":"abc"}}"#);
+        assert!(
+            groups_hint
+                .as_deref()
+                .is_some_and(|text| text.contains("members, direction")),
+            "{groups_hint:?}"
         );
     }
 }

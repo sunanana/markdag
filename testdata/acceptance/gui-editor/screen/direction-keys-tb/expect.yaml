@@ -1,0 +1,47 @@
+kind: 正常
+checks: >-
+    図全体が上から下 (direction: TB) の図で、矢印キーは見た目の向きで選ぶノードを移す。上から下の範囲のノード (設計) は ↓ で子、↑ で親、← → で左右の兄弟。
+    ルート (新機能) は ↓ だけが効き、↑ では動かない。子のないタスクの葉 (E2E) は ↓ では動かず、↑ で親。Shift つきの矢印キーは Shift なしと同じ。
+    閉じた枝 (設計) で ↓ を押すと枝を開いて子へ移る
+mount: { mode: edit }
+states: [R01.E01, R01.E02, R01.E03, R01.E04, R01.E05, R14.E01, R14.E02, R03.E01, R03.E02, R10.E02]
+decisions: [範囲の確認 3/8 a (↓ で子、↑ で親、← → で兄弟), もう 1 度見る 2/7]
+steps:
+    - click: { node: 設計 }
+    - key: ArrowDown
+      expect: { selection: nodes:画面 }
+    - key: Escape
+    - click: { node: 設計 }
+    - key: ArrowUp
+      expect: { selection: nodes:新機能 }
+    - key: Escape
+    - click: { node: 設計 }
+    - key: ArrowLeft
+      expect: { selection: nodes:準備 }
+    - key: Escape
+    - click: { node: 設計 }
+    - key: ArrowRight
+      expect: { selection: nodes:実装 }
+    - key: Escape
+    - click: { node: 設計 }
+    - key: Shift+ArrowDown
+      expect: { selection: nodes:画面 }
+    - key: Escape
+    - click: { node: 新機能 }
+    - key: ArrowUp
+      expect: { selection: nodes:新機能 }
+    - key: ArrowDown
+      expect: { selection: nodes:準備 }
+    - key: Escape
+    - click: { node: E2E }
+    - key: ArrowDown
+      expect: { selection: nodes:E2E, source: input.md }
+    - key: ArrowUp
+      expect: { selection: nodes:検証 }
+    - key: Escape
+    - click: { fold: 設計 }
+      expect: { folded: [設計] }
+    - key: Escape
+    - click: { node: 設計 }
+    - key: ArrowDown
+      expect: { selection: nodes:画面, folded: [] }

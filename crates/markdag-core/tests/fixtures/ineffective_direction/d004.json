@@ -1,0 +1,751 @@
+{
+  "graph": {
+    "rootId": 1,
+    "nodes": [
+      {
+        "id": 1,
+        "label": "新機能",
+        "width": 40,
+        "height": 20,
+        "groups": [],
+        "depth": 1,
+        "treeParent": null,
+        "folded": false
+      },
+      {
+        "id": 2,
+        "label": "設計",
+        "width": 32,
+        "height": 20,
+        "groups": [
+          "front"
+        ],
+        "depth": 2,
+        "treeParent": 1,
+        "folded": false
+      },
+      {
+        "id": 3,
+        "label": "画面設計",
+        "width": 48,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 2,
+        "folded": false
+      },
+      {
+        "id": 4,
+        "label": "API設計",
+        "width": 56,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 2,
+        "folded": false
+      },
+      {
+        "id": 5,
+        "label": "実装",
+        "width": 32,
+        "height": 20,
+        "groups": [
+          "front",
+          "back"
+        ],
+        "depth": 2,
+        "treeParent": 1,
+        "folded": false
+      },
+      {
+        "id": 6,
+        "label": "一覧画面",
+        "width": 48,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 5,
+        "folded": false
+      },
+      {
+        "id": 7,
+        "label": "登録画面",
+        "width": 48,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 5,
+        "folded": false
+      },
+      {
+        "id": 8,
+        "label": "検証",
+        "width": 32,
+        "height": 20,
+        "groups": [
+          "back"
+        ],
+        "depth": 2,
+        "treeParent": 1,
+        "folded": false
+      },
+      {
+        "id": 9,
+        "label": "結合テスト",
+        "width": 56,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 8,
+        "folded": false
+      },
+      {
+        "id": 10,
+        "label": "受入テスト",
+        "width": 56,
+        "height": 20,
+        "groups": [],
+        "depth": 3,
+        "treeParent": 8,
+        "folded": false
+      }
+    ],
+    "edges": [
+      {
+        "kind": "tree",
+        "source": 1,
+        "target": 2,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 2,
+        "target": 3,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 2,
+        "target": 4,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 5,
+        "target": 6,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 5,
+        "target": 7,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 8,
+        "target": 9,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "tree",
+        "source": 8,
+        "target": 10,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "chain",
+        "source": 2,
+        "target": 5,
+        "memberRelationIndexes": [
+          0
+        ],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      {
+        "kind": "chain",
+        "source": 5,
+        "target": 8,
+        "memberRelationIndexes": [
+          1
+        ],
+        "proxied": false,
+        "excludedFromLayout": false
+      }
+    ],
+    "layoutParent": [
+      [
+        2,
+        1
+      ],
+      [
+        3,
+        2
+      ],
+      [
+        4,
+        2
+      ],
+      [
+        5,
+        2
+      ],
+      [
+        6,
+        5
+      ],
+      [
+        7,
+        5
+      ],
+      [
+        8,
+        5
+      ],
+      [
+        9,
+        8
+      ],
+      [
+        10,
+        8
+      ]
+    ]
+  },
+  "frames": [
+    {
+      "group": "front",
+      "members": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "level": 0,
+      "outline": {
+        "x": -32,
+        "y": 74,
+        "width": 336,
+        "height": 142.125
+      }
+    },
+    {
+      "group": "back",
+      "members": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "level": 0,
+      "outline": {
+        "x": 49.5,
+        "y": 153.75,
+        "width": 270.5,
+        "height": 190.375
+      }
+    }
+  ],
+  "rects": [
+    [
+      1,
+      {
+        "x": -28,
+        "y": 0,
+        "width": 56,
+        "height": 20
+      }
+    ],
+    [
+      2,
+      {
+        "x": -24,
+        "y": 128.46875,
+        "width": 48,
+        "height": 20
+      }
+    ],
+    [
+      3,
+      {
+        "x": 104,
+        "y": 82,
+        "width": 64,
+        "height": 20
+      }
+    ],
+    [
+      4,
+      {
+        "x": 104,
+        "y": 108.375,
+        "width": 72,
+        "height": 20
+      }
+    ],
+    [
+      5,
+      {
+        "x": 104,
+        "y": 174.9375,
+        "width": 48,
+        "height": 20
+      }
+    ],
+    [
+      6,
+      {
+        "x": 232,
+        "y": 161.75,
+        "width": 64,
+        "height": 20
+      }
+    ],
+    [
+      7,
+      {
+        "x": 232,
+        "y": 188.125,
+        "width": 64,
+        "height": 20
+      }
+    ],
+    [
+      8,
+      {
+        "x": 104,
+        "y": 256.125,
+        "width": 48,
+        "height": 20
+      }
+    ],
+    [
+      9,
+      {
+        "x": 53.5,
+        "y": 316.125,
+        "width": 72,
+        "height": 20
+      }
+    ],
+    [
+      10,
+      {
+        "x": 130.5,
+        "y": 316.125,
+        "width": 72,
+        "height": 20
+      }
+    ]
+  ],
+  "gaps": [
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      3,
+      0
+    ],
+    [
+      4,
+      0
+    ],
+    [
+      5,
+      0
+    ],
+    [
+      6,
+      0
+    ],
+    [
+      7,
+      0
+    ],
+    [
+      8,
+      0
+    ],
+    [
+      9,
+      0
+    ],
+    [
+      10,
+      0
+    ]
+  ],
+  "edges": [
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 1,
+        "target": 2,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        0,
+        31.45
+      ],
+      "target": [
+        0,
+        128.46875
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 2,
+        "target": 3,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        24,
+        149.34375
+      ],
+      "target": [
+        104,
+        102.6875
+      ],
+      "isLayoutLink": true,
+      "direction": "LR"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 2,
+        "target": 4,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        24,
+        149.34375
+      ],
+      "target": [
+        104,
+        129.0625
+      ],
+      "isLayoutLink": true,
+      "direction": "LR"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 5,
+        "target": 6,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        152,
+        195.8125
+      ],
+      "target": [
+        232,
+        182.4375
+      ],
+      "isLayoutLink": true,
+      "direction": "LR"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 5,
+        "target": 7,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        152,
+        195.8125
+      ],
+      "target": [
+        232,
+        208.8125
+      ],
+      "isLayoutLink": true,
+      "direction": "LR"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 8,
+        "target": 9,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        128,
+        287.2
+      ],
+      "target": [
+        89.5,
+        316.125
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "tree",
+        "source": 8,
+        "target": 10,
+        "memberRelationIndexes": [],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        128,
+        287.2
+      ],
+      "target": [
+        166.5,
+        316.125
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    },
+    {
+      "edge": {
+        "kind": "chain",
+        "source": 2,
+        "target": 5,
+        "memberRelationIndexes": [
+          0
+        ],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        24,
+        149.34375
+      ],
+      "target": [
+        104,
+        195.8125
+      ],
+      "isLayoutLink": true,
+      "direction": "LR"
+    },
+    {
+      "edge": {
+        "kind": "chain",
+        "source": 5,
+        "target": 8,
+        "memberRelationIndexes": [
+          1
+        ],
+        "proxied": false,
+        "excludedFromLayout": false
+      },
+      "source": [
+        128,
+        195.8125
+      ],
+      "target": [
+        128,
+        256.125
+      ],
+      "isLayoutLink": true,
+      "direction": "TB"
+    }
+  ],
+  "bounds": {
+    "x": -28,
+    "y": 0,
+    "width": 324,
+    "height": 336.125
+  },
+  "plannedX": [
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      3,
+      128
+    ],
+    [
+      4,
+      128
+    ],
+    [
+      5,
+      128
+    ],
+    [
+      6,
+      256
+    ],
+    [
+      7,
+      256
+    ],
+    [
+      8,
+      256.125
+    ],
+    [
+      9,
+      316.125
+    ],
+    [
+      10,
+      316.125
+    ]
+  ],
+  "nodeSize": [
+    [
+      1,
+      [
+        56,
+        60
+      ]
+    ],
+    [
+      2,
+      [
+        20,
+        128
+      ]
+    ],
+    [
+      3,
+      [
+        20,
+        144
+      ]
+    ],
+    [
+      4,
+      [
+        20,
+        152
+      ]
+    ],
+    [
+      5,
+      [
+        20,
+        128
+      ]
+    ],
+    [
+      6,
+      [
+        20,
+        144
+      ]
+    ],
+    [
+      7,
+      [
+        20,
+        144
+      ]
+    ],
+    [
+      8,
+      [
+        48,
+        60
+      ]
+    ],
+    [
+      9,
+      [
+        72,
+        60
+      ]
+    ],
+    [
+      10,
+      [
+        72,
+        60
+      ]
+    ]
+  ],
+  "passes": 1,
+  "nodeDirections": [
+    [
+      1,
+      "TB"
+    ],
+    [
+      2,
+      "LR"
+    ],
+    [
+      3,
+      "LR"
+    ],
+    [
+      4,
+      "LR"
+    ],
+    [
+      5,
+      "LR"
+    ],
+    [
+      6,
+      "LR"
+    ],
+    [
+      7,
+      "LR"
+    ],
+    [
+      8,
+      "TB"
+    ],
+    [
+      9,
+      "TB"
+    ],
+    [
+      10,
+      "TB"
+    ]
+  ]
+}

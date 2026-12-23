@@ -1,0 +1,70 @@
+kind: 境界
+checks: >-
+    左から右の図 (direction を書かない) の中の上から下の枠。枠の根 (設計) は ← 親、↑ ↓ のうち ↓ が子 (画面)、↑ は外側の兄弟 (先頭なので回って運用)、→ は外側の兄弟 (実装)。
+    枠の中の葉 (画面) は ↑ で親、↓ では動かず、← → で兄弟 (端で回る)。枠の外 (実装) は左から右のまま。親を含まない上から下の枠の葉 (一覧画面) の ↓ は枠の外の兄弟 (検索API) へ。
+    左から右の図のルートは → だけが効く
+mount: { mode: edit }
+states: [R08.E01, R08.E02, R08.E03, R08.E04, R02.E01, R02.E02, R02.E03, R02.E04, R04.E01, R04.E02, R04.E03, R04.E04, R12.E01, R12.E02, R12.E03, R15.E02, R15.E04]
+decisions: [GUI 編集を触る 2/13, もう 1 度見る 2/7, もう 1 度見る 6/7]
+steps:
+    - click: { node: 設計 }
+    - key: ArrowLeft
+      expect: { selection: nodes:新機能 }
+    - key: Escape
+    - click: { node: 設計 }
+    - key: ArrowUp
+      expect: { selection: nodes:運用 }
+    - key: Escape
+    - click: { node: 設計 }
+    - key: ArrowDown
+      expect: { selection: nodes:画面 }
+    - key: Escape
+    - click: { node: 設計 }
+    - key: ArrowRight
+      expect: { selection: nodes:実装 }
+    - key: Escape
+    - click: { node: 画面 }
+    - key: ArrowUp
+      expect: { selection: nodes:設計 }
+    - key: Escape
+    - click: { node: 画面 }
+    - key: ArrowDown
+      expect: { selection: nodes:画面 }
+    - key: ArrowLeft
+      expect: { selection: nodes:API }
+    - key: ArrowRight
+      expect: { selection: nodes:画面 }
+    - key: Escape
+    - click: { node: 実装 }
+    - key: ArrowUp
+      expect: { selection: nodes:設計 }
+    - key: Escape
+    - click: { node: 実装 }
+    - key: ArrowDown
+      expect: { selection: nodes:運用 }
+    - key: Escape
+    - click: { node: 実装 }
+    - key: ArrowLeft
+      expect: { selection: nodes:新機能 }
+    - key: Escape
+    - click: { node: 実装 }
+    - key: ArrowRight
+      expect: { selection: nodes:フロント }
+    - key: Escape
+    - click: { node: 一覧画面 }
+    - key: ArrowUp
+      expect: { selection: nodes:運用 }
+    - key: Escape
+    - click: { node: 一覧画面 }
+    - key: ArrowDown
+      expect: { selection: nodes:検索API }
+    - key: Escape
+    - click: { node: 一覧画面 }
+    - key: ArrowLeft
+      expect: { selection: nodes:登録画面 }
+    - key: Escape
+    - click: { node: 新機能 }
+    - key: ArrowDown
+      expect: { selection: nodes:新機能 }
+    - key: ArrowRight
+      expect: { selection: nodes:設計 }

@@ -1,0 +1,16 @@
+kind: 境界
+checks: >-
+    direction を書いていない図 (左から右) で道具箱の「向き」を押すと、markdag の末尾に direction: TB を足す。もう 1 度押すと LR に書き換え、行は消さない。
+    ⌘Z で 1 つずつ戻る
+mount: { mode: edit }
+states: [R22.E13, R02.E13, R02.E15]
+decisions: [範囲の確認 4/8 b, もう 1 度見る 4/7 (行は消さない)]
+steps:
+    - click: { tool: direction }
+      expect: { source: after-tb.md, notice: { kind: info, text: 図全体の向きを上から下にしました } }
+    - click: { tool: direction }
+      expect: { source: after-lr.md, notice: { kind: info, text: 図全体の向きを左から右にしました } }
+    - key: ControlOrMeta+z
+      expect: { source: after-tb.md }
+    - key: ControlOrMeta+z
+      expect: { source: input.md }

@@ -45,6 +45,8 @@ interface HandleScene {
     frame: { inner: number; outer: number };
     // 見えている丸 (画面の座標)。見えていないつまみと点は入れない
     circles: Partial<Record<HandleKind, Circle>>;
+    // 選んだノードの開閉の丸の中心 (画面の座標。子がなければ null)
+    fold: Point | null;
 }
 
 // ページの中に置く測りの道具
@@ -248,7 +250,15 @@ function installProbe(): void {
             const circle = handleCircle(kind);
             if (circle) circles[kind] = circle;
         }
-        return { k, box: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, frame: { inner: offset * k, outer: (offset + width) * k }, circles };
+        const fold = container.querySelector(`.mdag-fold[data-id="${id}"]`);
+        const foldBounds = fold?.getBoundingClientRect();
+        return {
+            k,
+            box: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+            frame: { inner: offset * k, outer: (offset + width) * k },
+            circles,
+            fold: foldBounds && foldBounds.width > 0 ? { x: foldBounds.left + foldBounds.width / 2, y: foldBounds.top + foldBounds.height / 2 } : null,
+        };
     };
 
     // 点 (x, y) で読む要素。elementFromPoint が渡した点から右下の 1px の四角に掛かる要素を返すブラウザ (chromium、webkit) では、
@@ -463,6 +473,9 @@ const LINK_GAP = { goal: 2, min: 1.9, max: 3, over: 1 };
 const DIAGONAL_SLACK = 0.5;
 const CORNER_SLACK = 1;
 const DECIDE_BAND = 0.1;
+// 開閉の丸を持つノードでは、線を引く点は + と同じく開閉の丸からも 2px 以上離す (editor-fix-4 と同じ)。避ける開閉の丸の半径は図の px で、
+// 丸の半径 6 に強調で太らせた線の半分 1.5 を足したもの (画面では図の倍率を掛ける)
+const FOLD_OUTER = 6 + 1.5;
 // 線を引く点が開く前と同じ所にあるとみなす差 (箱の右下の角からの位置の差。横と縦それぞれ)
 const SAME_PLACE = 1;
 
@@ -496,17 +509,19 @@ function samePlace(before: LinkRead, now: LinkRead | null): true | string {
 
 const gapBetween = (a: Circle, b: Circle): number => Math.hypot(a.cx - b.cx, a.cy - b.cy) - a.r - b.r;
 
-// 線を引く点の置き場が縮小のときの決まりどおりか (点をずらすテストの placementVerdict と同じ): 角に置いて子の + と兄弟の + との間が 2px 以上なら
-// 選択の枠の右下の角のまま、2px 未満なら右下 45° へ間が 2px 以上になるまで (ずらしすぎない)。点か + が見えていなければその文
+// 線を引く点の置き場が縮小のときの決まりどおりか (点をずらすテストの placementVerdict と同じ): 角に置いて子の + と兄弟の + (開閉の丸を持つノードでは
+// 開閉の丸も) との間が 2px 以上なら選択の枠の右下の角のまま、2px 未満なら右下 45° へ間が 2px 以上になるまで (ずらしすぎない)。
+// 点か + が見えていなければその文
 async function placementCheck(page: Page, id: number): Promise<true | string> {
-    const { box, frame, circles, k } = await sceneOf(page, id);
+    const { box, frame, circles, k, fold } = await sceneOf(page, id);
     const link = circles.link;
     const pluses = [circles.child, circles.sibling].filter((circle): circle is Circle => circle !== undefined);
     if (!link) return '線を引く点が出ていない';
     if (pluses.length === 0) return '+ が出ていない';
+    const obstacles = fold ? [...pluses, { cx: fold.x, cy: fold.y, r: FOLD_OUTER * k }] : pluses;
     const middle = (frame.inner + frame.outer) / 2;
     const corner = { x: box.right + middle, y: box.bottom + middle };
-    const gapAt = (cx: number, cy: number): number => Math.min(...pluses.map((plus) => gapBetween(plus, { cx, cy, r: link.r })));
+    const gapAt = (cx: number, cy: number): number => Math.min(...obstacles.map((obstacle) => gapBetween(obstacle, { cx, cy, r: link.r })));
     let needed = Infinity;
     for (let t = 0; t <= 100; t += 0.05) {
         if (gapAt(corner.x + t, corner.y + t) >= LINK_GAP.goal) {
@@ -645,24 +660,25 @@ async function edited(page: Page, source: string, op: EditOp): Promise<string> {
 }
 
 test.describe('入力とパネルを開いている間は線を引く点も隠す (F-17。scope.md の「触る F-17」、feedback-6 の F-17 の案)', () => {
-    test('@editor 名前の入力 (Enter)、詳細の入力 (D)、タグのパネル (T のタグ追加、帯のタグ選択) を開いている間は線を引く点が見えない (帯と子の +、兄弟の + と同じ)。Esc で閉じると戻り、置き場は開く前と同じ (1px 以内)。倍率 1 と、点をずらす倍率 0.6 (子のないノードと子のあるノード)', async ({ page }) => {
+    test('@editor 名前の入力 (Enter)、詳細の入力 (D)、タグのパネル (T のタグ追加、帯のタグ選択) を開いている間は線を引く点が見えない (帯と子の +、兄弟の + と同じ)。Esc で閉じると戻り、置き場は開く前と同じ (1px 以内)。倍率 1 と、点をずらす倍率 0.6 (子のないノードと子のあるノード。子のあるノードの点は開閉の丸も避けてずらす)', async ({ page }) => {
         test.setTimeout(120_000);
         const errors = watchErrors(page);
         await open(page);
         await mount(page, DOC);
         await useSelectTool(page);
-        // 子のないノード (Task A。項目なので詳細の入力も開ける) と子のあるノード (Design。見出しなので詳細の入力は開けない)
-        const scenes: ReadonlyArray<{ id: number; name: string; openers: readonly Opener[] }> = [
-            { id: TASK_A, name: 'Task A (子なし)', openers: ['name', 'details', 'tagAdd', 'tagSelect'] },
-            { id: DESIGN, name: 'Design (子あり)', openers: ['name', 'tagAdd', 'tagSelect'] },
+        // 子のないノード (Task A。項目なので詳細の入力も開ける) と子のあるノード (Design。見出しなので詳細の入力は開けない。開閉の丸を持つ)
+        const scenes: ReadonlyArray<{ id: number; name: string; openers: readonly Opener[]; fold: boolean }> = [
+            { id: TASK_A, name: 'Task A (子なし)', openers: ['name', 'details', 'tagAdd', 'tagSelect'], fold: false },
+            { id: DESIGN, name: 'Design (子あり)', openers: ['name', 'tagAdd', 'tagSelect'], fold: true },
         ];
         const measures: string[] = [];
-        for (const { id, name, openers } of scenes) {
+        for (const { id, name, openers, fold } of scenes) {
             for (const zoom of [1, 0.6] as const) {
                 for (const opener of openers) {
                     const { label: what, selector } = OPENERS[opener];
                     const label = `${name} 倍率 ${zoom} の${what}`;
                     await prepare(page, id, zoom, label);
+                    expect((await sceneOf(page, id)).fold !== null, `${label} の開閉の丸`).toBe(fold);
                     await expect.poll(() => placementCheck(page, id), `${label} を開く前の線を引く点`).toBe(true);
                     const before = await linkRead(page, id);
                     if (!before) throw new Error(`${label}: 開く前に線を引く点が出ていない`);

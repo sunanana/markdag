@@ -1,0 +1,17 @@
+kind: 正常
+checks: chain でつないだ同じグループの見出しが 1 つの枠にまとまる。枠の中は左から右の 1 行、枠から枠へは下へ
+combos: [ 2-18 ]
+decisions: [ B-2 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    direction: TB
+    directions: { リリース: TB, ブランチ: LR, 変更: LR, レビュー: LR, ビルド: LR, テスト: LR, 公開: TB }
+    places: { リリース: 下混 }
+    frames:
+        - { group: dev, members: [ ブランチ, 変更, レビュー ], inside: [] }
+        - { group: ci, members: [ ビルド, テスト ], inside: [] }
+    overlap: { disjoint: 0, crossing: 0, nodes: 0 }
+    intrusions: 0
+    edge_summary: { tree B>T: 1, chain R>L: 3, chain B>T: 2 }

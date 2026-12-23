@@ -113,6 +113,10 @@ fn apply(source: &str, op: &EditOp) -> EditSourceResult {
         EditOp::SetGroupBoundary { group, boundary } => {
             groups::set_group_boundary(source, group, *boundary)
         }
+        EditOp::SetGroupDirection { group, direction } => {
+            groups::set_group_direction(source, group, *direction)
+        }
+        EditOp::SetDirection { direction } => frontmatter::set_direction(source, *direction),
         EditOp::Ungroup { group } => groups::ungroup(source, group),
     }
 }

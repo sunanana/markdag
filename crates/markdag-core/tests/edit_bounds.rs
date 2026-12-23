@@ -409,6 +409,14 @@ fn every_op(source: &str) -> Vec<(&'static str, Value)> {
             "setGroupBoundary",
             json!({ "kind": "setGroupBoundary", "group": "g", "boundary": true }),
         ),
+        (
+            "setGroupDirection",
+            json!({ "kind": "setGroupDirection", "group": "g", "direction": "TB" }),
+        ),
+        (
+            "setDirection",
+            json!({ "kind": "setDirection", "direction": "TB" }),
+        ),
         ("ungroup", json!({ "kind": "ungroup", "group": "g" })),
     ]
 }

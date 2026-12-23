@@ -1,0 +1,14 @@
+kind: 境界
+checks: 集約の元の項目 (フロント) を閉じると、元はフロント、検索API、登録API の 3 つにまとまり、集約点は 1 つのまま
+combos: [ 4-4 ]
+decisions: []
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    visible: 13
+    frames:
+        - { group: design, members: [ 設計, 画面, 一覧, 登録, API ], inside: [] }
+        - { group: build, members: [ 実装, フロント, バック, 検索API, 登録API ], inside: [] }
+    aggregates: [ { target: 検証, sources: [ フロント, 検索API, 登録API ], frame: build, frames_holding: 1, direction: TB } ]
+    edge_summary: { tree R>L: 1, tree B>T: 8, chain R>L: 2, join B>P: 3, aggregate P>L: 1 }

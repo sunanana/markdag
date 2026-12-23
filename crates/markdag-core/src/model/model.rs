@@ -14,6 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::layout::pipeline::{UnusedDirection, unused_directions_of_input};
 use crate::model::hooks_decl::{resolve_hooks, rules_module};
 use crate::model::icon_uses::{attach_group_icons, attach_tag_icons, unknown_body_marks};
 use crate::model::icons::{IconIssue, resolve_icons};
@@ -24,11 +25,11 @@ use crate::model::util::{JsValue, closest, js_number_to_string, js_trim, unique_
 use crate::parse::nameless_content;
 use crate::parse::task::{DEFAULT_TASK_CYCLE, is_task_mark, task_state_of};
 use crate::types::{
-    Diagnostic, DimDisplayMode, DisplayMode, EditorModeSetting, EditorSettings, EditorStartMode,
-    GraphModel, GroupDef, HookSpec, LayoutInputRelation, LegendItem, LegendPosition, ModelHooks,
-    NodeTag, OutlineNode, PathStep, RelationKind, SegmentPosition, SegmentSettings, Severity,
-    SourcePath, SourcePosition, TagDisplayMode, TagLintSeverity, TagLintUnknownKey, TaskDimOptions,
-    TaskMark,
+    Diagnostic, DimDisplayMode, Direction, DisplayMode, EditorModeSetting, EditorSettings,
+    EditorStartMode, GraphModel, GroupDef, HookSpec, LayoutInput, LayoutInputEdge, LayoutInputNode,
+    LayoutInputRelation, LegendItem, LegendPosition, ModelHooks, NodeTag, OutlineNode, PathStep,
+    RelationKind, SegmentPosition, SegmentSettings, Severity, SourcePath, SourcePosition,
+    TagDisplayMode, TagLintSeverity, TagLintUnknownKey, TaskDimOptions, TaskMark,
 };
 
 // ノードに添えるもの (詳細、タグ) の見せ方。規則 2.6: 原文の文字列の union の配列は enum の配列 (共有の型の enum の ALL が原文の順)
@@ -694,6 +695,112 @@ pub fn format_diagnostics(diagnostics: &[Diagnostic]) -> String {
         .join("\n")
 }
 
+// 書いた direction が配置で使われないキーの warning。
+// 判定は配置と同じ関数で、折りたたみのない形で行う。direction を書いたグループがなければ何もしない
+// (図全体の direction が使われないのも、ルートを含むグループに direction を書いたときだけ)
+#[allow(clippy::too_many_arguments)]
+fn report_unused_directions(
+    diagnostics: &mut Vec<Diagnostic>,
+    locator: &FrontmatterLocator,
+    nodes: &[OutlineNode],
+    relations: &[LayoutInputRelation],
+    suppress_root_line: &[u32],
+    groups: &[GroupDef],
+    groups_of: &IndexMap<u32, Vec<String>>,
+    direction: Option<Direction>,
+) {
+    if nodes.is_empty() || !groups.iter().any(|group| group.direction.is_some()) {
+        return;
+    }
+    let input = LayoutInput {
+        name: String::new(),
+        nodes: nodes
+            .iter()
+            .map(|node| LayoutInputNode {
+                id: node.id,
+                label: node.ref_text.clone(),
+                width: 0.0,
+                height: 0.0,
+                groups: node.groups.clone(),
+            })
+            .collect(),
+        tree_edges: nodes
+            .iter()
+            .filter_map(|node| {
+                node.parent.map(|parent| LayoutInputEdge {
+                    source: parent,
+                    target: node.id,
+                })
+            })
+            .collect(),
+        relations: relations.to_vec(),
+        suppress_root_line: suppress_root_line.to_vec(),
+        folded: Vec::new(),
+    };
+    // 射影の誤りは配置の段が知らせるので、ここでは判定しないだけにする
+    let Ok(found) = unused_directions_of_input(&input, groups, groups_of, direction) else {
+        return;
+    };
+    for entry in &found.unused {
+        let path: SourcePath = match &entry.group {
+            Some(id) => vec![key("markdag"), key("groups"), key(id), key("direction")],
+            None => vec![key("markdag"), key("direction")],
+        };
+        let id = entry.group.as_deref().unwrap_or_default();
+        // ほかのまとまりで効いている向きは、行を消すと並びが変わる。一部で使われないことだけを知らせ、消す案内はしない
+        let partial = found.effective.contains(id);
+        let (message, hint) = match &entry.reason {
+            UnusedDirection::Loose if partial => (
+                format!(
+                    "グループ「{id}」の direction は、一部のまとまりでは使われません。ほかのグループとメンバーの一部だけが重なるまとまりは、1 つのかたまりに並べられず、メンバーは外の向きで並びます"
+                ),
+                format!(
+                    "ほかのまとまりは「{id}」の direction で並んでいます。重なるグループとメンバーを入れ子か別々にすると、どのまとまりもこの向きで並びます。chain でつないだ見出しは 1 つのまとまりになり、重なりが広がることがあります"
+                ),
+            ),
+            UnusedDirection::HiddenByInner { inner } if partial => (
+                format!(
+                    "グループ「{id}」の direction は、一部のまとまりでは使われません。グループ「{inner}」と同じメンバーを囲むまとまりは、内側の「{inner}」の向きで並びます"
+                ),
+                format!(
+                    "そのまとまりの並びの向きは「{inner}」の direction で決まります。ほかのまとまりは「{id}」の direction で並んでいます"
+                ),
+            ),
+            UnusedDirection::Loose => (
+                format!(
+                    "グループ「{id}」はほかのグループとメンバーの一部だけが重なるので、1 つのかたまりに並べられず、direction は使われません。メンバーは外の向きで並びます"
+                ),
+                "重なるグループとメンバーを入れ子か別々にすると、この向きで並びます。chain でつないだ見出しは 1 つのまとまりになり、重なりが広がることがあります。使わないなら direction の行を消します".to_string(),
+            ),
+            UnusedDirection::HiddenByInner { inner } => (
+                format!(
+                    "グループ「{id}」はグループ「{inner}」と同じメンバーを囲み、内側の「{inner}」の向きで並ぶので、direction は使われません"
+                ),
+                format!(
+                    "並びの向きは「{inner}」の direction で決まります。使わないなら direction の行を消します"
+                ),
+            ),
+            UnusedDirection::DiagramHiddenBy { group, direction } => (
+                format!(
+                    "図全体の direction は使われません。グループ「{group}」がルートを含んですべてのノードを囲み、その向き ({}) で並びます",
+                    direction.as_str()
+                ),
+                format!(
+                    "図全体の向きで並べるには、グループ「{group}」の direction を消すか、図全体と同じ向きにします"
+                ),
+            ),
+        };
+        report(
+            diagnostics,
+            Severity::Warning,
+            "direction-unused",
+            message,
+            locator.key(&path),
+            Some(hint),
+        );
+    }
+}
+
 // markdag.icons の表と、タグとグループへの対応づけで見つかった問題を、frontmatter の位置に直して積む。
 // at_key が真ならキーの位置、偽なら値の位置を指す
 fn report_icon_issues(
@@ -1054,6 +1161,7 @@ pub fn build_model(
             defined: true,
             // ロゴは markdag.icons の表を読んだあとで入れる
             icon: None,
+            direction: def.get("direction").and_then(Direction::from_js),
         });
         let members: &[JsValue] = match def.get("members") {
             Some(JsValue::Array(items)) => items,
@@ -1117,6 +1225,7 @@ pub fn build_model(
                     boundary: false,
                     defined: false,
                     icon: None,
+                    direction: None,
                 });
             }
         }
@@ -1147,6 +1256,18 @@ pub fn build_model(
         });
         groups_of.insert(node.id, sorted);
     }
+    // 図全体の並べ方の向き。LR / TB でなければ None (値の誤りはスキーマが知らせる)
+    let direction = options.get("direction").and_then(Direction::from_js);
+    report_unused_directions(
+        &mut diagnostics,
+        &locator,
+        nodes,
+        &relations,
+        &suppress_root_line,
+        &groups,
+        &groups_of,
+        direction,
+    );
 
     // tags: 定義なしで使え、配下には継承しない。見せ方は文書がまとめて決める (キーごとの指定はない)
     let tag_options_raw = match options.get("tags") {
@@ -1589,6 +1710,7 @@ pub fn build_model(
         },
         icons: icons.table,
         editor,
+        direction,
         diagnostics,
     }
 }
@@ -2689,6 +2811,7 @@ markdag:
             boundary: false,
             defined: true,
             icon: None,
+            direction: None,
         };
         assert_eq!(
             model.groups,

@@ -1,0 +1,17 @@
+kind: 正常
+checks: 同じ形で全体 TB、枠は受け継ぐ。2 つの枠にまとまり、chain は全部下へ
+combos: [ 2-17 ]
+decisions: [ B-1 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    direction: TB
+    directions: { リリース: TB, ブランチ: TB, 変更: TB, レビュー: TB, ビルド: TB, テスト: TB, 公開: TB }
+    places: { リリース: 下縦 }
+    frames:
+        - { group: dev, members: [ ブランチ, 変更, レビュー ], inside: [] }
+        - { group: ci, members: [ ビルド, テスト ], inside: [] }
+    overlap: { disjoint: 0, crossing: 0, nodes: 0 }
+    intrusions: 0
+    edge_summary: { tree B>T: 1, chain B>T: 5 }

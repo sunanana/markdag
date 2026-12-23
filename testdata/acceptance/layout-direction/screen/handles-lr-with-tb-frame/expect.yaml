@@ -1,0 +1,23 @@
+kind: 正常
+checks: 左から右の図で、上から下の枠の中 (画面) と親を含まない上から下の枠 (一覧画面) は子の + が下、兄弟の + が右。枠の外 (実装) は子の + が右、兄弟の + が下。上から下の枠の根 (設計) の子の + は下 (兄弟の + は未決 ST-02)
+combos: []
+states: [ R02.E06, R02.E07, R04.E06, R04.E07, R08.E06, R12.E06, R12.E07 ]
+decisions: [ 範囲の確認 3/8 a, GUI 編集を触る 3/13 ]
+call:
+    api: "mountEditor(element, input.md, { mode: edit, animate: false, theme: dark }) を 1800x1100 の要素に開き、ノードの箱を押して選び、つまみ (.mdag-editor-handle) が箱のどの辺にあるかを画面の px で測る"
+    mount: edit
+steps:
+    - { select: 画面 }
+    - { measure: 画面を選んだ }
+    - { select: 実装 }
+    - { measure: 実装を選んだ }
+    - { select: 設計 }
+    - { measure: 設計を選んだ }
+    - { select: 一覧画面 }
+    - { measure: 一覧画面を選んだ }
+expect:
+    diagnostics: []
+    画面を選んだ: { selection: nodes:画面, handles: { child: 下, sibling: 右, link: 右下 } }
+    実装を選んだ: { selection: nodes:実装, handles: { child: 右, sibling: 下, link: 右下 } }
+    設計を選んだ: { selection: nodes:設計, handles: { child: 下 } }
+    一覧画面を選んだ: { selection: nodes:一覧画面, handles: { child: 下, sibling: 右, link: 右下 } }

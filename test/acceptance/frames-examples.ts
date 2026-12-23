@@ -21,8 +21,9 @@ export interface FramesExample {
     spec: Record<string, any>;
 }
 
-export function listExamples(surface: Surface): FramesExample[] {
-    const base = join(ACCEPTANCE_ROOT, surface);
+// root は例の置き場。同じ形 (<面>/<名前>/ に input.md と expect.yaml) の、ほかの機能の例も読める
+export function listExamples(surface: Surface, root: string = ACCEPTANCE_ROOT): FramesExample[] {
+    const base = join(root, surface);
     return readdirSync(base, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && existsSync(join(base, entry.name, 'expect.yaml')))
         .map((entry) => entry.name)

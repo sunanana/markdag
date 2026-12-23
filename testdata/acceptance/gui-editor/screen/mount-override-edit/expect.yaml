@@ -6,7 +6,7 @@ states: [M3.m2, A2.a3]
 decisions: [Q4 (mount の mode で文書の指定を上書きできる)]
 mount: { mode: edit }
 steps:
-    - expect: { mode: edit, segment: null, tool: select, toolbox: [select, hand, join, group, tag-add, tag-select, details, undo, redo, fit] }
+    - expect: { mode: edit, segment: null, tool: select, toolbox: [select, hand, join, group, tag-add, tag-select, details, direction, undo, redo, fit] }
     - set_mode: view
       expect: { returned: false, mode: edit }
     - click: { node: 画面 }

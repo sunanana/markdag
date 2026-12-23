@@ -1,0 +1,24 @@
+kind: 境界
+checks: direction を書かなくても join の 2 本は設計チームの枠の中の集約点に集まる (0.14.0 と違ってよい形)
+combos: [ 3-8 ]
+decisions: [ 18/18 (may-change の形) ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, onLayout }) を 1800x1100 の要素に描き、図の座標 (onLayout の rects と edges、rect.mdag-frame と circle.mdag-aggregate-point の属性) と view.nodeDirection で測る"
+expect:
+    diagnostics: []
+    direction: null
+    frames:
+        - { group: design, members: [ 設計, 画面, API ], inside: [] }
+        - { group: build, members: [ 実装, フロント, バック ], inside: [] }
+    aggregates: [ { target: 実装, sources: [ 画面, API ], frame: design, frames_holding: 1, direction: LR } ]
+    edges:
+        tree:新機能>要件: R>L
+        tree:設計>画面: R>L
+        tree:設計>API: R>L
+        tree:実装>フロント: R>L
+        tree:実装>バック: R>L
+        chain:要件>設計: R>L
+        chain:実装>公開: R>L
+        join:画面>実装: R>P
+        join:API>実装: R>P
+        aggregate:実装: P>L

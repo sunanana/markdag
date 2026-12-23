@@ -602,6 +602,7 @@ mod tests {
             boundary: true,
             defined: true,
             icon: None,
+            direction: None,
         }
     }
 

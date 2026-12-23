@@ -1,0 +1,22 @@
+kind: 正常
+checks: 上へ戻る線 (バック→API) を描くと、バックの上の辺から出て API の下線の中央へ入り、矢じりが付く。線は文字を通らない
+combos: [ 3-21 ]
+decisions: [ design.md 7.1 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark }) を 1800x1100 の要素に描き、描いた要素 (path.mdag-edge の両端と marker-end、circle.mdag-fold、文字の矩形) を測る。開閉は開閉の丸を実際に押す"
+expect:
+    diagnostics: []
+    初め:
+        arrowheads: 4
+        arrow_edges: [ chain:実装>公開, chain:要件>設計, chain:設計>実装, depends:バック>API ]
+        drawn_edges:
+            tree:新機能>要件: B>T
+            tree:設計>画面: B>T
+            tree:設計>API: B>T
+            tree:実装>フロント: B>T
+            tree:実装>バック: B>T
+            chain:要件>設計: B>T
+            chain:設計>実装: B>T
+            chain:実装>公開: B>T
+            depends:バック>API: T>B
+        line_crosses: { text: [], frame_label: [], badge: [] }

@@ -6,6 +6,7 @@
 // (閉じた枝など) がその下に入り込まないよう、張り出しのぶんだけ間隔を空ける。張り出しは配置の結果で決まるので、
 // 1 つの矩形の箱にできない枠 (loose) があるときは配置を繰り返す。
 // 原文の frameSpacing (関数を返す) は、framesOf と outlines を前計算した FrameSpacing と between にした (規則 2.6、A-039)
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
@@ -23,6 +24,14 @@ pub struct Frame {
     pub members: Vec<u32>,
     /// 内側に含む枠の段数。内側に枠がなければ 0
     pub level: u32,
+}
+
+impl Frame {
+    /// 枠を描くか。偽なら direction を書いた枠のないグループの見えない枠。
+    /// 見えない枠は余白もラベルの行も持たず、結果の frames に出さない
+    pub fn drawn(&self) -> bool {
+        self.group.boundary
+    }
 }
 
 // 境界に出ない (枠の余白の計算は JS にも写しを残す。DESIGN (c)) ので f64 の欄に js_f64 は付けない
@@ -72,20 +81,20 @@ pub fn frame_rect(bounds: &Rect, level: u32) -> Rect {
     }
 }
 
-// union-find の根。leader は反復しないので HashMap (A-008)。原文の閉包 find を自由な関数にした (規則 2.6、A-040)
-fn find(leader: &HashMap<u32, u32>, id: u32) -> u32 {
-    let mut root = id;
-    while leader.get(&root) != Some(&root) {
-        root = leader.get(&root).copied().unwrap_or(root);
+// union-find の根。leader の添字と値は、グループのメンバーの中の番号。原文の閉包 find を自由な関数にした (規則 2.6、A-040)
+fn find(leader: &[usize], member: usize) -> usize {
+    let mut root = member;
+    while leader[root] != root {
+        root = leader[root];
     }
     root
 }
 
 // 原文の閉包 union (規則 2.6、A-040)。評価の順は find(a) → find(b) → set (規則 2.3)
-fn union(leader: &mut HashMap<u32, u32>, a: u32, b: u32) {
+fn union(leader: &mut [usize], a: usize, b: usize) {
     let root_a = find(leader, a);
     let root_b = find(leader, b);
-    leader.insert(root_a, root_b);
+    leader[root_a] = root_b;
 }
 
 // 入れ子の判定: 相手のメンバーをすべて含む枠が外側。メンバーが同じなら、groups で先に定義されたほうを外側にする。
@@ -158,48 +167,149 @@ pub fn compute_frames(
     groups_of: &IndexMap<u32, Vec<String>>,
     sibling_order: &IndexMap<u32, Vec<u32>>,
 ) -> Vec<Frame> {
-    let mut frames: Vec<Frame> = Vec::new();
-    for group in groups.iter().filter(|candidate| candidate.boundary) {
-        let members: Vec<u32> = graph
+    frames_of(graph, groups, groups_of, sibling_order, false)
+}
+
+/// 原文なし。向きつきの経路の枠。
+/// compute_frames のつながる条件に「配置上の親子 (graph.layout_parent) の両方がメンバー」を足し、
+/// 同じグループで chain でつないだ見出しを 1 つの枠にまとめる。引数、戻り値、並びの決まりは compute_frames と同じ
+pub fn compute_frames_directed(
+    graph: &VisibleGraph,
+    groups: &[GroupDef],
+    groups_of: &IndexMap<u32, Vec<String>>,
+    sibling_order: &IndexMap<u32, Vec<u32>>,
+) -> Vec<Frame> {
+    frames_of(graph, groups, groups_of, sibling_order, true)
+}
+
+/// 原文なし。direction を書いた枠のないグループの見えない枠。
+/// つながる条件は compute_frames_directed と同じ。描く枠の段 (level) に入れないので level は 0 のまま。並びは groups の順
+pub fn hidden_frames(
+    graph: &VisibleGraph,
+    groups: &[GroupDef],
+    groups_of: &IndexMap<u32, Vec<String>>,
+    sibling_order: &IndexMap<u32, Vec<u32>>,
+) -> Vec<Frame> {
+    let hidden: Vec<&GroupDef> = groups
+        .iter()
+        .filter(|group| !group.boundary && group.direction.is_some())
+        .collect();
+    if hidden.is_empty() {
+        return Vec::new();
+    }
+    let table = MemberTable::new(graph, groups_of, sibling_order, true);
+    hidden
+        .into_iter()
+        .flat_map(|group| {
+            table.components(group).into_iter().map(|members| Frame {
+                group: group.clone(),
+                members,
+                level: 0,
+            })
+        })
+        .collect()
+}
+
+// グループのまとまりを作るときに引く表。グループごとにノードと兄弟の並びを全部たどらないよう、1 回だけ作る。
+// ノードは graph.nodes の添字で持つ
+struct MemberTable<'a> {
+    graph: &'a VisibleGraph,
+    // グループのキー → 見えているメンバー (昇順)
+    members_of: HashMap<&'a str, Vec<usize>>,
+    // ノード → 両方が同じグループのメンバーなら 1 つのまとまりになる相手。組のどちらか片方の側にだけ入れる
+    links: Vec<Vec<usize>>,
+}
+
+impl<'a> MemberTable<'a> {
+    // つながる条件: ツリーの線で直接つながっている、または、同じ配置上の親の下で縦に隣り合っている。
+    // join_layout_parent が真なら、配置上の親子の両方がメンバーの組もつなぐ
+    fn new(
+        graph: &'a VisibleGraph,
+        groups_of: &'a IndexMap<u32, Vec<String>>,
+        sibling_order: &IndexMap<u32, Vec<u32>>,
+        join_layout_parent: bool,
+    ) -> Self {
+        // 反復しない Map (A-008)
+        let index_of: HashMap<u32, usize> = graph
             .nodes
             .iter()
-            .filter(|node| {
-                groups_of
-                    .get(&node.id)
-                    .is_some_and(|list| list.contains(&group.id))
-            })
-            .map(|node| node.id)
+            .enumerate()
+            .map(|(index, node)| (node.id, index))
             .collect();
-        let member_set: HashSet<u32> = members.iter().copied().collect();
-        let mut leader: HashMap<u32, u32> = members.iter().map(|&id| (id, id)).collect();
-
-        // まとまりの条件: ツリーの線で直接つながっている、または、同じ配置上の親の下で縦に隣り合っている
-        for node in &graph.nodes {
-            if let Some(parent) = node.tree_parent
-                && member_set.contains(&node.id)
-                && member_set.contains(&parent)
-            {
-                union(&mut leader, node.id, parent);
+        let mut members_of: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut links: Vec<Vec<usize>> = vec![Vec::new(); graph.nodes.len()];
+        let mut link = |id: u32, other: u32| {
+            if let (Some(&index), Some(&other)) = (index_of.get(&id), index_of.get(&other)) {
+                links[index].push(other);
+            }
+        };
+        for (index, node) in graph.nodes.iter().enumerate() {
+            for group in groups_of.get(&node.id).into_iter().flatten() {
+                let members = members_of.entry(group.as_str()).or_default();
+                // 同じグループを 2 度書いたノードも 1 度だけ
+                if members.last() != Some(&index) {
+                    members.push(index);
+                }
+            }
+            if let Some(parent) = node.tree_parent {
+                link(node.id, parent);
             }
         }
         for siblings in sibling_order.values() {
-            for (id, next) in siblings.iter().zip(siblings.iter().skip(1)) {
-                if member_set.contains(id) && member_set.contains(next) {
-                    union(&mut leader, *id, *next);
+            for pair in siblings.windows(2) {
+                link(pair[0], pair[1]);
+            }
+        }
+        if join_layout_parent {
+            for (child, parent) in &graph.layout_parent {
+                link(*child, *parent);
+            }
+        }
+        MemberTable {
+            graph,
+            members_of,
+            links,
+        }
+    }
+
+    // グループの見えているメンバーのまとまり (メンバーの中で各まとまりの根が最初に現れた順)
+    fn components(&self, group: &GroupDef) -> Vec<Vec<u32>> {
+        let Some(members) = self.members_of.get(group.id.as_str()) else {
+            return Vec::new();
+        };
+        let mut leader: Vec<usize> = (0..members.len()).collect();
+        for (member, &index) in members.iter().enumerate() {
+            for other in &self.links[index] {
+                if let Ok(other) = members.binary_search(other) {
+                    union(&mut leader, member, other);
                 }
             }
         }
         // 値の順が frames の順 (members の中で各まとまりの根が最初に現れた順。規則 2.3)
-        let mut components: IndexMap<u32, Vec<u32>> = IndexMap::new();
-        for &id in &members {
-            let root = find(&leader, id);
-            // PERF(port): 原文の `[...(get ?? []), id]` の写しを作り直さず entry().or_default().push(id) で足りる
-            let mut list = components.get(&root).cloned().unwrap_or_default();
-            list.push(id);
-            components.insert(root, list);
+        let mut components: IndexMap<usize, Vec<u32>> = IndexMap::new();
+        for (member, &index) in members.iter().enumerate() {
+            components
+                .entry(find(&leader, member))
+                .or_default()
+                .push(self.graph.nodes[index].id);
         }
+        components.into_values().collect()
+    }
+}
+
+// compute_frames と compute_frames_directed の本体。join_layout_parent が偽なら compute_frames の結果そのもの
+fn frames_of(
+    graph: &VisibleGraph,
+    groups: &[GroupDef],
+    groups_of: &IndexMap<u32, Vec<String>>,
+    sibling_order: &IndexMap<u32, Vec<u32>>,
+    join_layout_parent: bool,
+) -> Vec<Frame> {
+    let mut frames: Vec<Frame> = Vec::new();
+    let table = MemberTable::new(graph, groups_of, sibling_order, join_layout_parent);
+    for group in groups.iter().filter(|candidate| candidate.boundary) {
         // まとまりごとに 1 つの枠。メンバーが 1 つだけのまとまりも枠にする (原文は色帯に任せて枠にしなかった)
-        for component in components.into_values() {
+        for component in table.components(group) {
             frames.push(Frame {
                 group: group.clone(),
                 members: component,
@@ -243,7 +353,8 @@ pub struct FrameBlock {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameBlocks {
-    /// 内側から配置する順 (メンバーの少ない順、同じなら level の低い順、さらに同じなら frames の順)
+    /// 内側から配置する順 (メンバーの少ない順、同じなら見えない枠、level の低い順、さらに同じなら frames の順。
+    /// 見えない枠どうしは frames の逆の順)
     pub blocks: Vec<FrameBlock>,
     /// 箱にできなかった枠 (frames の添字、昇順)
     pub loose: Vec<usize>,
@@ -279,7 +390,7 @@ pub fn frame_blocks(
             .and_then(|list| list.iter().position(|&child| child == id))
     };
 
-    let mut candidates: Vec<(FrameBlock, HashSet<u32>)> = Vec::new();
+    let mut candidates: Vec<FrameBlock> = Vec::new();
     let mut loose: Vec<usize> = Vec::new();
     for (frame_index, frame) in frames.iter().enumerate() {
         let members: HashSet<u32> = frame.members.iter().copied().collect();
@@ -315,38 +426,57 @@ pub fn frame_blocks(
             }
         };
         match ordered {
-            Some(roots) if same_parent => candidates.push((
-                FrameBlock {
-                    frame: frame_index,
-                    parent,
-                    roots,
-                    level: frame.level,
-                },
-                members,
-            )),
+            Some(roots) if same_parent => candidates.push(FrameBlock {
+                frame: frame_index,
+                parent,
+                roots,
+                level: frame.level,
+            }),
             _ => loose.push(frame_index),
         }
     }
-    // 安定な sort なので、メンバーの数と level が同じ枠は frames の順 (= groups に書いた順) のまま
-    candidates.sort_by_key(|(block, members)| (members.len(), block.level));
+    // 安定な sort なので、メンバーの数と level が同じ枠は frames の順 (= groups に書いた順) のまま。
+    // 見えない枠は描く枠を全部判定したあとで判定する (描く枠どうしの箱と loose を変えない)
+    candidates.sort_by_key(|block| {
+        let frame = &frames[block.frame];
+        (!frame.drawn(), frame.members.len(), block.level)
+    });
 
-    let mut taken: Vec<HashSet<u32>> = Vec::new();
+    // メンバー → 先に箱にした枠 (blocks の添字)。交わる枠だけを調べるための表
+    let mut taken: HashMap<u32, Vec<usize>> = HashMap::new();
     let mut blocks: Vec<FrameBlock> = Vec::new();
-    for (block, members) in candidates {
-        // 一部だけ重なる 2 つの枠は、同じ配置の木の中で両方を矩形の箱にできないので、先に選んだほうだけを箱にする。
-        // members は HashSet だが、交わりの数を数えるだけなので回す順は結果に出ない (A-008)
-        // PERF(spec): 箱の候補ごとに先に取った箱すべてとメンバーの交わりを数える。深い入れ子で枠の数の 2 乗 × メンバー (設計 段 1 の計算量のとおり)
-        let laminar = taken.iter().all(|other| {
-            let common = members.iter().filter(|id| other.contains(id)).count();
-            common == 0 || common == members.len() || common == other.len()
+    for block in candidates {
+        let members = &frames[block.frame].members;
+        // 先に箱にした枠と共有するメンバーの数。全部で成り立つかだけを見るので、回す順は結果に出ない (A-008)
+        let mut common: HashMap<usize, usize> = HashMap::new();
+        for other in members.iter().filter_map(|id| taken.get(id)).flatten() {
+            *common.entry(*other).or_default() += 1;
+        }
+        // 一部だけ重なる 2 つの枠は、同じ配置の木の中で両方を矩形の箱にできないので、先に選んだほうだけを箱にする
+        let laminar = common.iter().all(|(&other, &count)| {
+            count == members.len() || count == frames[blocks[other].frame].members.len()
         });
         if laminar {
-            taken.push(members);
+            for &id in members {
+                taken.entry(id).or_default().push(blocks.len());
+            }
             blocks.push(block);
         } else {
             loose.push(block.frame);
         }
     }
+    // 並びは内側から。メンバーの数が同じ見えない枠と描く枠は、見えない枠を内側にする。
+    // 同じメンバーの見えない枠どうしは、後に書いたグループを内側にする (どちらも範囲の木と同じ入れ子)
+    blocks.sort_by_key(|block| {
+        let frame = &frames[block.frame];
+        let written_later_first = if frame.drawn() { 0 } else { block.frame };
+        (
+            frame.members.len(),
+            frame.drawn(),
+            block.level,
+            Reverse(written_later_first),
+        )
+    });
     loose.sort();
     FrameBlocks { blocks, loose }
 }
@@ -537,6 +667,7 @@ mod tests {
             boundary: true,
             defined: true,
             icon: None,
+            direction: None,
         }
     }
 

@@ -36,11 +36,13 @@ use markdag_core::layout::layout::{
     LAYOUT_DEFAULTS, LayoutOptions, layout_children_of, layout_graph_framed,
 };
 use markdag_core::layout::pipeline::{
-    FrameBoxCounts, LayoutDocumentResult, MAX_LAYOUT_PASSES, layout_document,
+    FrameBoxCounts, LayoutDocumentResult, MAX_LAYOUT_PASSES, directed_structure, layout_document,
     layout_document_with_counts,
 };
 use markdag_core::layout::project::{VisibleEdgeKind, project};
-use markdag_core::types::{GroupDef, LayoutInput, LayoutInputRelation, ParsedDocument, Rect};
+use markdag_core::types::{
+    Direction, GroupDef, LayoutInput, LayoutInputRelation, ParsedDocument, Rect,
+};
 use serde_json::{Value, json};
 
 fn read_json(path: &Path) -> Value {
@@ -221,6 +223,47 @@ fn check_passes(case: &Case, expected_passes: &[Value]) -> (LayoutDocumentResult
     (full, calls)
 }
 
+// direction を書かない文書で、集約の組ができるか、chain のまとまりで枠の分け方が変わる (design.md 3.2 の 1 の (ii)、(iii))。
+// 作った図を見る 18/18 (D-005 の決定 d) で、この文書は旧実装の記録と比べず、direction: LR を書いた同じ文書と同じ結果かを見る
+fn takes_directed_path(case: &Case) -> bool {
+    let structure =
+        directed_structure(case.input, case.groups, case.groups_of, case.options).unwrap();
+    let graph = project(case.input).unwrap();
+    let frames = compute_frames(
+        &graph,
+        case.groups,
+        case.groups_of,
+        &layout_children_of(&graph),
+    );
+    !structure.aggregates.is_empty() || structure.frames != frames
+}
+
+// takes_directed_path の文書の確かめ: 向きつきの経路の結果 (nodeDirections がある) で、direction: LR を書いた結果と同じ
+fn check_directed(case: &Case) -> LayoutDocumentResult {
+    let name = case.name;
+    let run = |options: LayoutOptions| {
+        layout_document_with_counts(
+            case.input,
+            case.groups,
+            case.groups_of,
+            Some(options),
+            Some(case.max_passes),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+    };
+    let result = run(case.options.clone());
+    let written = run(LayoutOptions {
+        direction: Some(Direction::Lr),
+        ..case.options.clone()
+    });
+    assert!(
+        !result.0.node_directions.is_empty(),
+        "{name}: 向きつきの経路の結果"
+    );
+    assert_eq!(result, written, "{name}: direction: LR を書いた結果と同じ");
+    result.0
+}
+
 // 記録の frames が空でない (枠のある文書)。座標の欄を旧実装と比べない分岐に使う
 fn has_frames(frames: &Value) -> bool {
     frames.as_array().is_some_and(|list| !list.is_empty())
@@ -321,6 +364,8 @@ struct FramedTotals {
     loose_intruders: usize,
     // 片方が loose の、メンバーの交わらない枠の組の重なり (I2。0 を求めない)
     loose_overlaps: usize,
+    // takes_directed_path で旧実装の記録と比べなかった入力の名前
+    directed: Vec<String>,
 }
 
 // (4) の不変条件の確かめ。箱かどうかは、結果の graph と frames に frame_blocks を当てて決め、出口の関数の数と比べる
@@ -622,6 +667,7 @@ fn pipeline_judge_corpus_matches_expected_and_old_passes() {
     files.sort();
     assert_eq!(files.len(), 57);
     let (mut compared, mut with_frames, mut frame_count, mut calls) = (0, 0, 0, 0);
+    let mut directed: Vec<String> = Vec::new();
     let mut totals = FramedTotals::default();
     for path in files {
         let doc = read_json(&path);
@@ -669,6 +715,19 @@ fn pipeline_judge_corpus_matches_expected_and_old_passes() {
                 options: &LAYOUT_DEFAULTS,
                 max_passes: MAX_LAYOUT_PASSES,
             };
+            if takes_directed_path(&case) {
+                let result = check_directed(&case);
+                assert_eq!(
+                    layout_document(&input, &groups, &groups_of, None, None).unwrap(),
+                    result,
+                    "{name}: 既定の引数"
+                );
+                directed.push(name.clone());
+                compared += 1;
+                with_frames += usize::from(!result.frames.is_empty());
+                frame_count += result.frames.len();
+                continue;
+            }
             // 枠のある文書は座標を旧実装の記録と比べず、不変条件で確かめる
             let framed = has_frames(&layout["frames"]);
             let result = if framed {
@@ -704,11 +763,24 @@ fn pipeline_judge_corpus_matches_expected_and_old_passes() {
     assert_eq!(compared, 62);
     // 枠の数は 27 から 33 に変えた (メンバーが 1 つのまとまりも枠にするようにしたため)
     assert_eq!((with_frames, frame_count), (7, 33));
-    // コーパスの枠は、どれも箱にできる (通常の文書では loose は出ない。design.md の Q4 と段 1)
+    // コーパスの枠は、どれも箱にできる (通常の文書では loose は出ない。design.md の Q4 と段 1)。
+    // 不変条件で見る枠のある文書は 7 から 2 (枠 33 から 3) に変えた: 集約の組ができる 5 件 (ex-large-project の layout と
+    // layoutFolded、ex-notation の layout、fx-epic の layout と layoutFolded) は向きつきの経路に入り、check_directed で見る
+    // (作った図を見る 18/18。deviations.md の F11-01)
     assert_eq!(
         (totals.documents, totals.boxed, totals.loose),
-        (7, 33, 0),
+        (2, 3, 0),
         "{totals:?}"
+    );
+    assert_eq!(
+        directed,
+        [
+            "ex-large-project.json:layout",
+            "ex-large-project.json:layoutFolded",
+            "ex-notation.json:layout",
+            "fx-epic.json:layout",
+            "fx-epic.json:layoutFolded",
+        ]
     );
     assert!(calls > 0);
 }
@@ -743,6 +815,12 @@ fn check_random(cases: &Value, totals: &mut FramedTotals) -> (usize, usize) {
             options: &options,
             max_passes,
         };
+        if takes_directed_path(&run) {
+            check_directed(&run);
+            totals.directed.push(name.clone());
+            compared += 1;
+            continue;
+        }
         // 枠のある入力は座標を旧実装の記録と比べず、不変条件で確かめる
         let framed = has_frames(&case["frames"]);
         let result = if framed {
@@ -786,8 +864,14 @@ fn pipeline_random_cases_match_the_old_view_flow() {
     let (compared, failed) = check_random(&fixture("random.json"), &mut totals);
     assert_eq!((compared, failed), (150, 0));
     // 枠のある入力は 88 件、枠は計 386 (design.md の「既存の試験の扱い」の 58 件と 132 から変えた。
-    // メンバーが 1 つのまとまりも枠にするようにしたため)。箱と loose の内訳は出力に出すだけ
-    assert_eq!((totals.documents, totals.frames), (88, 386), "{totals:?}");
+    // メンバーが 1 つのまとまりも枠にするようにしたため)。箱と loose の内訳は出力に出すだけ。
+    // 不変条件で見る入力は 86 件、枠 368 に変えた: 集約の組か chain のまとまりが起きる 4 件 (記録で枠のある 2 件、枠 18 を含む)
+    // は向きつきの経路に入り、check_directed で見る (作った図を見る 18/18。deviations.md の F11-02)
+    assert_eq!((totals.documents, totals.frames), (86, 368), "{totals:?}");
+    assert_eq!(
+        totals.directed,
+        ["pipeline-80", "pipeline-99", "pipeline-120", "pipeline-140"]
+    );
     eprintln!("random: {totals:?}");
 }
 
@@ -799,4 +883,48 @@ fn pipeline_random_cases_from_env_match_the_old_view_flow() {
     let (compared, failed) = check_random(&read_json(Path::new(&path)), &mut totals);
     eprintln!("compared {compared}, errors {failed}, framed {totals:?}");
     assert!(compared > 0);
+}
+
+#[test]
+fn pipeline_random_cases_with_tb_place_twin_frames_like_the_current_path() {
+    // 同じ id のグループが 2 つある乱数の入力 (メンバーも level も同じ枠が 2 つできる) を direction: TB で配置しても誤りにならない。
+    // 向きつきの経路の範囲の親子を、今の経路の placement_tree と同じ入れ子 (blocks の順で後の箱が外側) にそろえた (直す 11 の回し直し)
+    let cases = fixture("random.json");
+    let mut twins = 0;
+    for case in cases.as_array().unwrap() {
+        if case.get("error").is_some() {
+            continue;
+        }
+        let input: LayoutInput = serde_json::from_value(case["input"].clone()).unwrap();
+        let groups: Vec<GroupDef> = serde_json::from_value(case["groups"].clone()).unwrap();
+        let groups_of: IndexMap<u32, Vec<String>> = case["groupsOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| serde_json::from_value(pair.clone()).unwrap())
+            .collect();
+        let options: LayoutOptions = serde_json::from_value(case["options"].clone()).unwrap();
+        let ids: Vec<&str> = groups.iter().map(|group| group.id.as_str()).collect();
+        if ids
+            .iter()
+            .enumerate()
+            .any(|(index, id)| ids[..index].contains(id))
+        {
+            twins += 1;
+        }
+        for direction in [Direction::Tb, Direction::Lr] {
+            layout_document(
+                &input,
+                &groups,
+                &groups_of,
+                Some(LayoutOptions {
+                    direction: Some(direction),
+                    ..options.clone()
+                }),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("{} ({direction:?}): {error:?}", input.name));
+        }
+    }
+    assert!(twins >= 23, "同じ id のグループが 2 つある入力 {twins}");
 }

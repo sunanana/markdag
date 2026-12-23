@@ -185,8 +185,14 @@
 /* 線のクリックを受ける帯。線に沿って幅を広げるだけで、描かれる線の太さは変えない。
    線の層はノードの層より下なので、ノードと重なったところではノードのクリックが優先される */
 .mdag-edge-hit { fill: none; stroke: rgb(0 0 0 / 0); stroke-width: 16; pointer-events: stroke; cursor: pointer; }
+/* 集約点の丸 (1 つの join の行から同じ行き先へ入る線を集めた点)。色は描画の側が共通の親の枝の色を付ける。
+   線を押せる図では、丸も集約の 1 本と同じく押せる */
+.mdag-aggregate-point { stroke: none; }
+.mdag-aggregate-point[data-pressable] { pointer-events: auto; cursor: pointer; }
 /* 線の上でも読めるように、背景の色で縁取る */
 .mdag-edge-badge { font: bold 11px sans-serif; text-anchor: middle; stroke: var(--markdag-bg); stroke-width: 3; paint-order: stroke; }
+/* 線の束ねの数の大きさを測るための文字。描かない */
+.mdag-badge-ruler { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
 .mdag-fold { fill: var(--markdag-bg); stroke-width: 1.5; cursor: pointer; pointer-events: auto; }
 .mdag-frame { fill-opacity: 0.07; stroke-width: 1.2; stroke-dasharray: 4 3; }
 .mdag-frame-label { font: 11px sans-serif; }
@@ -387,8 +393,10 @@
 .mdag-editor-handle[data-handle="child"], .mdag-editor-handle[data-handle="sibling"] {
     border-radius: 50%; color: var(--markdag-accent); box-shadow: var(--mdag-editor-shadow); cursor: pointer;
 }
-.mdag-editor-plus { display: block; overflow: visible; }
-.mdag-editor-plus-ring { fill: var(--markdag-bg); stroke: currentColor; }
+/* 押下を受けるのは描いた丸と広げた当たり判定だけで、つまみの要素と絵の四角は受けない (縮小したとき、四角の隅が開閉の丸にかかるため) */
+.mdag-overlays > .mdag-editor-handle:is([data-handle="child"], [data-handle="sibling"]) { pointer-events: none; }
+.mdag-editor-plus { display: block; overflow: visible; pointer-events: none; }
+.mdag-editor-plus-ring { fill: var(--markdag-bg); stroke: currentColor; pointer-events: visiblePainted; }
 .mdag-editor-plus-mark { fill: none; stroke: currentColor; stroke-linecap: round; }
 .mdag-editor-handle:hover > .mdag-editor-plus .mdag-editor-plus-ring { fill: currentColor; }
 .mdag-editor-handle:hover > .mdag-editor-plus .mdag-editor-plus-mark { stroke: var(--markdag-bg); }
@@ -407,7 +415,7 @@
 /* 子の +、兄弟の +、線を引く点の、絵のまわりへ広げた当たり判定。透明な長方形の並びで、位置と大きさは編集の層が付ける。
    つまみの要素の中に置くので、乗せたときのカーソルと強調はつまみの絵の上と同じ */
 .mdag-editor-handle-hit { position: absolute; left: 0; top: 0; width: 0; height: 0; }
-.mdag-editor-handle-hit > div { position: absolute; }
+.mdag-editor-handle-hit > div { position: absolute; pointer-events: auto; }
 /* 選んだノードがタスクでないときに、ノードの左に出すチェック (破線の四角にチェック)。子と兄弟の + と線を引く点と同じ色で、初めから濃く出す。
    乗せたときは + と同じく、四角を塗り、チェックを地の色にする */
 .mdag-editor-task-check { display: flex; padding: 2px; border-radius: 5px; color: var(--markdag-accent); cursor: pointer; }
