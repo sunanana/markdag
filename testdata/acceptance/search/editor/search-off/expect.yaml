@@ -1,0 +1,14 @@
+kind: 境界
+checks: mountEditor に search の値を false で渡すと検索は付かず、図にフォーカスがあるときの ⌘F も、ブラウザの検索に任せる
+spec:
+    - 既定 U2: 'オプション search: false で切れる'
+undecided: [U2]
+mount: { search: false }
+steps:
+    - hover: { empty: true }
+    - key: mod+f
+      expect: { search_bar: closed, left_to_browser: true }
+    - click: { node: 看板の発注 }
+      expect: { selection: 'nodes:看板の発注', focus: diagram }
+    - key: mod+f
+      expect: { search_bar: closed, left_to_browser: true, selection: 'nodes:看板の発注' }

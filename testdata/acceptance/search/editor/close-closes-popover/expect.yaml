@@ -1,0 +1,10 @@
+kind: 正常
+checks: GUI 編集でも、検索を閉じると、検索が開いた吹き出しが一緒に閉じる。今の一致のノードは選ばれている
+spec:
+    - 決まったこと: 検索が開いた詳細 (吹き出し) は、検索バーと一緒に閉じる
+    - GUI 編集: Esc で閉じると、今の一致のノードを選んだ状態にし
+steps:
+    - search: 電気
+      expect: { count: 1 / 1, current: 屋台の募集, popover: 屋台の募集, selection: none }
+    - key: Escape
+      expect: { search_bar: closed, popover: none, selection: 'nodes:屋台の募集', focus: diagram }

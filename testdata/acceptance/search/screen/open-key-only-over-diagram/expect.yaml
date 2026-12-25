@@ -1,0 +1,27 @@
+kind: 境界
+checks: >-
+    ⌘F を受けるのは、図にフォーカスがあるときか、どこにもフォーカスがなくマウスカーソルが図の上にあるときだけ。
+    ほかの欄を打っているときと、マウスカーソルが図の外にあるときは、ブラウザの検索に任せる
+spec:
+    - キー: ⌘F を受けるのは、図にフォーカスがあるときか
+    - キー: それ以外はブラウザの検索に任せる
+undecided: [U25]
+steps:
+    - click: { outside: blank }
+      expect: { focus: none }
+    - key: mod+f
+      expect: { search_bar: closed, left_to_browser: true }
+    - click: { outside: input }
+    - hover: { empty: true }
+      expect: { focus: outside }
+    - key: mod+f
+      expect: { search_bar: closed, left_to_browser: true, focus: outside }
+    - click: { outside: blank }
+    - hover: { empty: true }
+    - key: mod+f
+      expect: { search_bar: open, focus: search, left_to_browser: false }
+    - key: Escape
+      expect: { search_bar: closed, focus: diagram }
+    - hover: { outside: blank }
+    - key: mod+f
+      expect: { search_bar: open, focus: search, left_to_browser: false }

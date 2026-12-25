@@ -1,0 +1,18 @@
+kind: 正常
+os: win
+checks: macOS のほかでは、Ctrl+F で開き、Ctrl+G と Ctrl+Shift+G で次と前へ移る。Windows キーでは開かない
+spec:
+    - キー: ⌘F (macOS 以外は Ctrl+F)
+    - キー: ⌘G / ⇧⌘G (macOS 以外は Ctrl)
+steps:
+    - hover: { empty: true }
+    - key: meta+f
+      expect: { search_bar: closed, left_to_browser: true }
+    - key: ctrl+f
+      expect: { search_bar: open, focus: search, left_to_browser: false }
+    - type: 決済
+      expect: { count: 1 / 2 }
+    - key: ctrl+g
+      expect: { count: 2 / 2, current: 決済の試し, left_to_browser: false }
+    - key: shift+ctrl+g
+      expect: { count: 1 / 2, current: 決済の契約, left_to_browser: false }

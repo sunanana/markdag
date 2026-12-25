@@ -1,0 +1,16 @@
+kind: 境界
+checks: >-
+    ノードを選んでから検索を開き、グループの枠へ移って Esc で閉じると、検索の前に選んでいたノードではなく、そのグループを選ぶ。
+    続けて Enter を押しても、関係のないノードの名前の入力は開かない
+spec:
+    - GUI 編集: 今の一致がグループの枠なら、ノードは選ばない
+undecided: [U127]
+steps:
+    - click: { node: 看板の発注 }
+      expect: { selection: 'nodes:看板の発注' }
+    - search: 決済
+      expect: { current: 枠:決済チーム }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'group:pay' }
+    - key: Enter
+      expect: { input: group-name, input_value: 決済チーム }

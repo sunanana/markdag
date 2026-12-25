@@ -1,0 +1,14 @@
+kind: 正常
+checks: 検索の間に閲覧と GUI 編集を切り替えても、検索は開いたままで、一致も今の一致も、開いている枝も変わらない
+spec:
+    - 既定 U12: 検索は開いたまま、一致と今の一致も変わらない
+undecided: [U12]
+mount: { mode: switch }
+steps:
+    - search: 決済
+    - key: Enter
+      expect: { mode: view, count: 2 / 3, current: 決済の台の設置, folded: [] }
+    - click: { segment: edit }
+      expect: { mode: edit, search_bar: open, text: 決済, count: 2 / 3, current: 決済の台の設置, rows: [決済の契約, 決済の台の設置, 決済の試し], folded: [] }
+    - click: { segment: view }
+      expect: { mode: view, search_bar: open, text: 決済, count: 2 / 3, current: 決済の台の設置, folded: [] }

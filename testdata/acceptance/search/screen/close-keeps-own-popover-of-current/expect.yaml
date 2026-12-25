@@ -1,0 +1,22 @@
+kind: 境界
+checks: >-
+    使う人が「i」の印を押して自分で開いた吹き出しは、そのノードが今の一致のときに検索を閉じても残る。
+    先に自分で開いてから、詳細の一致でそのノードへ移ったときも、そのノードへ移ったあとで自分で開いたときも同じ
+spec:
+    - 決まったこと: 使う人が自分で開いた詳細は、そのノードが今の一致でも残す
+undecided: [U96]
+steps:
+    - click: { info: 会場の下見 }
+      expect: { popover: 会場の下見 }
+    - search: 雨の日
+      expect: { count: 1 / 1, current: 会場の下見, popover: 会場の下見 }
+    - key: Escape
+      expect: { search_bar: closed, popover: 会場の下見 }
+    - key: Escape
+      expect: { popover: none }
+    - search: 下見
+      expect: { count: 1 / 1, current: 会場の下見, popover: none }
+    - click: { info: 会場の下見 }
+      expect: { search_bar: open, popover: 会場の下見 }
+    - click: { button: 閉じる }
+      expect: { search_bar: closed, popover: 会場の下見 }

@@ -1,0 +1,13 @@
+kind: 境界
+checks: 名前の入力を開いたまま一覧の行を押すと、名前を確定してから、押した行の一致へ移る。確定で一致が増えて行がずれても、押した行へ移る
+spec:
+    - 検索バー: 一覧の行を押すと、その一致へ移る
+    - 既定 U8: 探し直す
+undecided: [U8, U27]
+steps:
+    - search: 決済
+      expect: { count: 1 / 3, rows: [決済の契約, 決済の試し, 決済の締め] }
+    - dblclick: { node: 看板の発注 }
+    - retype: 看板と決済の案内
+    - click: { row: 決済の試し }
+      expect: { source: renamed.md, input: none, count: 3 / 4, current: 決済の試し, rows: [看板と決済の案内, 決済の契約, 決済の試し, 決済の締め] }

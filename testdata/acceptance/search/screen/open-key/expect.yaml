@@ -1,0 +1,24 @@
+kind: 正常
+checks: >-
+    ⌘F で検索を開き、入力欄にフォーカスを置く。閉じて開き直すと、前の文字が残っていて全部選ばれている。
+    開いているときの ⌘F は、入力欄に戻って文字を全部選ぶ。mac の Ctrl+F では開かない
+spec:
+    - キー: ⌘F (macOS 以外は Ctrl+F)
+    - キー: 前に打った文字が残っていれば全部選ぶ
+    - キー: 開いているときは、入力欄に戻って文字を全部選ぶ
+undecided: [U25]
+steps:
+    - hover: { empty: true }
+    - key: ctrl+f
+      expect: { search_bar: closed, left_to_browser: true }
+    - key: mod+f
+      expect: { search_bar: open, focus: search, text: '', left_to_browser: false }
+    - type: 決済
+      expect: { count: 1 / 2 }
+    - key: Escape
+      expect: { search_bar: closed }
+    - key: mod+f
+      expect: { search_bar: open, focus: search, text: 決済, text_selected: true }
+    - click: { empty: true }
+    - key: mod+f
+      expect: { search_bar: open, focus: search, text: 決済, text_selected: true }

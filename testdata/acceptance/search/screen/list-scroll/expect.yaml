@@ -1,0 +1,12 @@
+kind: 境界
+checks: 一覧に収まらない数の一致があるとき、移るたびに、今の一致の行が一覧の中で見える位置までスクロールする
+spec:
+    - 検索バー: 今の一致の行が一覧の中で見える位置までスクロールする
+steps:
+    - search: 階の点検
+      expect: { count: 1 / 14, current_row_visible: true }
+    - key: Enter
+      times: 13
+      expect: { count: 14 / 14, current: 14 階の点検, current_row_visible: true }
+    - key: Enter
+      expect: { count: 1 / 14, current: 1 階の点検, current_row_visible: true }

@@ -1,0 +1,20 @@
+kind: 正常
+checks: >-
+    Esc で閉じると、今の一致の所に残り、今の一致までの枝だけが開いたままになる。画面の上の位置は変わらない。
+    残った開閉はそのまま使う人の開閉になり、開き直してほかの一致へ移っても、その枝は閉じない
+spec:
+    - 決まったこと: Esc で閉じると、今の一致の所に残る
+    - 決まったこと: 検索で開いた枝は、今の一致までの枝だけ残し、ほかは閉じ直す
+    - 枝の開閉: Esc で枝が閉じ直して配置が動いても、今の一致のノードの画面上の位置は変わらない
+    - 枝の開閉: 閉じたとき (Esc、閉じるボタン)、その時点の見える開閉が
+    - キー: 'Esc: 検索を閉じる'
+steps:
+    - search: 見積もり
+    - key: Enter
+      expect: { current: 照明の見積もり, folded: [広告] }
+    - key: Enter
+      expect: { current: 看板の見積もり, folded: [内装] }
+    - key: Escape
+      expect: { search_bar: closed, folded: [内装], drawn: [看板の見積もり], same_place: [看板の見積もり], faded: none, insides: {} }
+    - search: 比較
+      expect: { current: 見積もりの比較, folded: [内装] }

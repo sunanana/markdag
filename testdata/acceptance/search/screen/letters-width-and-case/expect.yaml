@@ -1,0 +1,15 @@
+kind: 正常
+checks: 大文字と小文字、全角と半角を区別せずに探す。色が付くのは、図に出ている元の文字
+spec:
+    - 文字の比べ方: 大文字と小文字、全角と半角を区別しない
+steps:
+    - search: ApI
+      expect:
+          count: 1 / 2
+          rows: [API の設計, ａｐｉの試験]
+          colored: { API の設計: [API], ａｐｉの試験: [ａｐｉ] }
+    - retype: 在庫2
+      expect:
+          count: 1 / 1
+          rows: [在庫２の移行]
+          colored: { 在庫２の移行: [在庫２] }

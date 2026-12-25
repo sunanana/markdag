@@ -1,0 +1,13 @@
+kind: 正常
+checks: >-
+    打って移ったときも、Enter で移ったときと同じに枝と吹き出しを開く。
+    「詳細も探す」を外して一致が 1 つもなくなると、検索で開いた枝と吹き出しを閉じる
+spec:
+    - 既定 U5: 開く (Enter で移ったときと同じ
+    - 既定 U7: 残った一致がなければ、検索で開いた枝と吹き出しを閉じる
+undecided: [U5, U7]
+steps:
+    - search: 点検口
+      expect: { count: 1 / 1, current: 照明の選定, folded: [], popover: 照明の選定, in_view: [照明の選定], popover_in_view: true }
+    - click: { checkbox: 詳細も探す }
+      expect: { count: 0 件, current: none, folded: [内装], popover: none }

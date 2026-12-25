@@ -298,6 +298,12 @@ export function emptyModel(): GraphModel {
     };
 }
 
+// ノードの右に文字で見せるグループの名前。色のあるグループは色の帯で見せるので入れない。なければ ''
+export function groupTextOf(model: GraphModel, id: number): string {
+    const groups = (model.groupsOf.get(id) ?? []).flatMap((group) => model.groups.find((def) => def.id === group) ?? []);
+    return groups.filter(({ color }) => color === null).map(({ label }) => `%${label}`).join(' ');
+}
+
 // タグとグループに書いたロゴの名前 (alias か set:name) を、alias の定義に引き直す。表にない alias は null (文字だけで出す)
 export function iconDefOf(icons: IconTable, name: string): IconDef | null {
     const def = icons.aliases.get(name);

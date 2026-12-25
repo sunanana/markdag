@@ -1,0 +1,12 @@
+kind: 正常
+checks: 「詳細も探す」を外すと、詳細にだけ一致するノードが一致から外れ、「i」の印の色も消える。タグは外しても探す。入れ直すと戻る
+spec:
+    - 決まったこと: 詳細を検索の対象にする / しない
+undecided: [U42]
+steps:
+    - search: 決済
+      expect: { rows: [決済の契約, 店舗の配置, 経理の引き継ぎ], info_colored: [店舗の配置] }
+    - click: { checkbox: 詳細も探す }
+      expect: { count: 1 / 2, rows: [決済の契約, 経理の引き継ぎ], checkboxes: { 詳細も探す: false }, info_colored: [], faded: others }
+    - click: { checkbox: 詳細も探す }
+      expect: { count: 1 / 3, rows: [決済の契約, 店舗の配置, 経理の引き継ぎ], checkboxes: { 詳細も探す: true }, info_colored: [店舗の配置] }

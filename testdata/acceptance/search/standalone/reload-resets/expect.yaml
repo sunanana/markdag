@@ -1,0 +1,15 @@
+kind: 境界
+checks: 単体 HTML を開き直すと、打った文字も切り替えも残らない (文字なし、両方オン)
+spec:
+    - 既定 U4: ページを開き直すと既定 (両方オン、文字なし) に戻る
+undecided: [U4]
+steps:
+    - search: 決済
+    - click: { checkbox: 畳まれているノードも探す }
+    - click: { checkbox: 詳細も探す }
+      expect: { checkboxes: { 詳細も探す: false, 畳まれているノードも探す: false }, count: 1 / 1 }
+    - reload: true
+      expect: { search_bar: closed, faded: none }
+    - hover: { empty: true }
+    - key: mod+f
+      expect: { text: '', count: '', checkboxes: { 詳細も探す: true, 畳まれているノードも探す: true } }

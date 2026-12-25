@@ -52,11 +52,17 @@
 // キーは document で受け、フォーカスが図の要素の中にあるか、フォーカスがどこにもなくポインタが図の上にあるときだけ、GUI 編集で処理する
 // (ページのほかの入力欄や、同じページのほかの図に向けたキーを受けない)。閲覧では同じときに、GUI 編集で削除になるキーの既定の動き
 // (前のページへ戻るなど) だけを止めて何もしない (GUI 編集で何も選んでいないときと同じ。ほかのキーは受けない)。
+// 図の中の検索とは、検索の側の口でつなぐ。検索を開く前に、重なって開いている選択肢とパネルを閉じ、入力を決め、合流先を選ぶ途中をやめる。
+// 今の一致が替わる前にも入力を決める。どちらもドラッグの途中は断る。検索を閉じたら、開いてから使う人が選び直していなければ、今の一致のノードか、今の一致の枠のグループを選ぶ。
+// 原文を書き換えて描き直すときの開閉の引き継ぎは、検索が開いていれば検索に任せる (検索が一時的に開いた枝を、使う人が開いた枝と分けるため)。
+// Esc は、検索が開いていて合流先もタグのパネルもなければ、選択を解く代わりに検索を閉じる。検索バーと札の中のキーは受けない。
 // アプリの受け口 (onLayout、onTransform、onFoldChange) は包んで render に渡し、片付けたあとは呼ばない
 // (図の片付けは、大きさの監視が予約した描き直しを止めないため)
 import {
+    connectSearchHost,
     inspectNode,
     render,
+    type ClosedMatch,
     type Diagnostic,
     type Direction,
     type DisplayMode,
@@ -104,6 +110,7 @@ import {
     toggleNode,
     withoutFolded,
     type EditorSelection,
+    type SelectCause,
 } from './selection';
 import { FALLBACK_EDITOR_SETTINGS, resolveModeRule, sameEditorSettings, type EditorMode, type EditorModeOption, type ModeRule } from './settings';
 import { EditorSource, type Redraw } from './source';
@@ -123,7 +130,7 @@ import { TaskCheck } from './ui/task-check';
 import { Toolbox, type ToolboxItem } from './ui/toolbox';
 
 // render から受け取るオプション。legend と details は編集の層が決めるので受け取らない (図の側の凡例は作らず、凡例のパネルを出す)
-type RenderKeys = 'theme' | 'animate' | 'injectStyle' | 'types' | 'icons' | 'resolveIcon' | 'hookRefs' | 'hooks' | 'onDiagnostic' | 'onHookError' | 'onFoldChange' | 'onTransform' | 'onLayout';
+type RenderKeys = 'theme' | 'animate' | 'injectStyle' | 'types' | 'icons' | 'resolveIcon' | 'hookRefs' | 'hooks' | 'search' | 'onDiagnostic' | 'onHookError' | 'onFoldChange' | 'onTransform' | 'onLayout';
 
 export interface EditorOptions extends Pick<RenderOptions, RenderKeys> {
     // 既定は document (文書の markdag.editor.mode に従う)。view、edit、switch は文書の mode だけを上書きする
@@ -164,7 +171,7 @@ export interface MarkdagEditor {
 const NODE_KEY_COMMANDS: ReadonlySet<KeyCommand> = new Set(['rename', 'add-child', 'add-sibling', 'add-sibling-before', 'rename-parent', 'rename-previous', 'rename-next']);
 
 // 包まずにそのまま render に渡すオプション
-const PASSED_OPTIONS = ['theme', 'animate', 'injectStyle', 'types', 'icons', 'resolveIcon', 'hookRefs', 'hooks', 'onDiagnostic', 'onHookError'] as const satisfies ReadonlyArray<RenderKeys>;
+const PASSED_OPTIONS = ['theme', 'animate', 'injectStyle', 'types', 'icons', 'resolveIcon', 'hookRefs', 'hooks', 'search', 'onDiagnostic', 'onHookError'] as const satisfies ReadonlyArray<RenderKeys>;
 
 // ノードを選んでいないときに、グループにまとめる操作 (⌘G / Ctrl+G、道具箱) を求めたときの案内
 const GROUP_IDLE_NOTICE = '何もないところからドラッグしてノードを囲むと、選んだノードをグループにまとめます';
@@ -259,6 +266,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     let pointerHeld = false;
     // 選んでいるもの (閲覧ではいつも選択なし)
     let selection: EditorSelection = NO_SELECTION;
+    // 検索を開いてから、使う人が選び直したか (立っていれば、検索を閉じても今の一致を選ばない)
+    let reselected = false;
     // グループ 1 つを枠かラベルの押下で選んだ (かダブルクリックで名前の入力を開いた) ときの、そのグループと押した枠 (描いた順の番号)。
     // そのグループ 1 つの選択の間だけ覚え、帯とグループの名前の入力をその枠に重ねる
     let pressedFrame: { group: string; frame: number } | null = null;
@@ -348,7 +357,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         keyPlatform,
         editing: () => !destroyed && mode === 'edit',
         selection: () => selection,
-        select: (next) => select(next, true),
+        select: (next, cause) => select(next, cause, true),
         pressedFrame: (id) => (pressedFrame !== null && pressedFrame.group === id ? pressedFrame.frame : null),
         notice: (message, kind) => snackbar.show(message, kind),
         focusContainer,
@@ -419,9 +428,16 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             const rect = view.nodeRects([id]).get(id);
             return rect ? { width: rect.width, height: rect.height, fold: view.foldOffset(id) } : null;
         },
-        { onDragStart: pressHandle, onPlus: pressPlus },
+        { onDragStart: pressHandle, onPlus: pressPlus, onLayout: () => link.placeLabels() },
         teardown.signal,
     );
+    const link = connectSearchHost(view, {
+        beforeOpen: beforeSearch,
+        beforeMove: beforeMatchMove,
+        closed: searchClosed,
+        leftInset: leftBlocked,
+        handleReach: (id) => handles.reach(id),
+    });
     handles.setZoom(view.getTransform().k);
     // 選んだノードがタスクでないときの、ノードの左のチェック。置き場は選択の枠に合わせるので、図の倍率が変わるたびに直す
     const taskCheck = new TaskCheck((element, anchor) => view.attachOverlay(element, anchor), pressTaskCheck, teardown.signal);
@@ -574,7 +590,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             toolbox.closeFlyout();
             tools.reset();
             pointer.cancel();
-            select(NO_SELECTION);
+            select(NO_SELECTION, 'keep');
         } else {
             if (edgeShown === null) view.selectEdge(null);
             if (!groupShown) view.selectGroup(null);
@@ -735,8 +751,9 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         }
         mode = next;
         showMode();
-        // 閲覧から GUI 編集へ移るとき、見る人がまだ図を動かしていなければ (全体表示のまま)、道具箱とセグメントを避けた全体表示にし直す
-        if (mode === 'edit' && fittedAt !== null && sameTransform(view.getTransform(), fittedAt)) fitView();
+        // 閲覧から GUI 編集へ移るとき、見る人がまだ図を動かしていなければ (全体表示のまま)、道具箱とセグメントを避けた全体表示にし直す。
+        // 検索が開いている間は、見ている一致を動かさないためにしない
+        if (mode === 'edit' && !link.isOpen && fittedAt !== null && sameTransform(view.getTransform(), fittedAt)) fitView();
         onModeChange?.(mode, byUser);
     }
 
@@ -756,13 +773,14 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     }
 
     // 編集の層の操作か元に戻す / やり直すで原文を差し替える前に、閉じている枝と図全体の向きを控える。返す関数は描き直したあとに、
-    // 閉じた枝を置き直し、図全体の向きが変わったかを控える (向きを変える UI によらず、書き換えた結果の向きで決める)
-    function beforeRedraw(): () => void {
+    // 閉じた枝を置き直し、図全体の向きが変わったかを控える (向きを変える UI によらず、書き換えた結果の向きで決める)。
+    // 描き直さなかったときは控えを捨てるだけ
+    function beforeRedraw(): (drawn: boolean) => void {
         const folds = keepFolds();
         const direction = view.getDocument()?.model.direction ?? null;
-        return () => {
-            folds();
-            directionTurned = (view.getDocument()?.model.direction ?? null) !== direction;
+        return (drawn) => {
+            folds(drawn);
+            if (drawn) directionTurned = (view.getDocument()?.model.direction ?? null) !== direction;
         };
     }
 
@@ -777,11 +795,22 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     // 編集の層の操作か元に戻す / やり直すで原文を差し替える前に、閉じている枝を控える。返す関数は描き直したあとに、控えた枝のうち
     // 書き換えたあとの文書に残るものを閉じたままにし、ほかは開く (図は木の形が変わると開閉を文書の初めの閉じ方に戻すため。
     // 関係のない閉じた枝を開かず、開いていた枝を閉じない。閉じた枝が 1 つもなくても置き直す)。
-    // 足したノードと戻したノードを見せるために開くのは、そのあとの選び直しが行う
-    function keepFolds(): () => void {
+    // 足したノードと戻したノードを見せるために開くのは、そのあとの選び直しが行う。
+    // 検索が開いていれば、使う人の開閉と検索が一時的に開いた枝を検索が分けて持っているので、枝の写し方だけを渡して検索に置き直させる
+    function keepFolds(): (drawn: boolean) => void {
         const before = view.getDocument()?.parsed.nodes ?? [];
         const folded = view.getFolded();
-        return () => refold(() => view.setFolded(carriedFolds(before, folded, view.getDocument()?.parsed.nodes ?? [])));
+        const searched = link.keepFolds();
+        const carry = (ids: Iterable<number>): number[] => carriedFolds(before, ids, view.getDocument()?.parsed.nodes ?? []);
+        return (drawn) => {
+            if (drawn) {
+                refold(() => (searched ? searched.restore(carry) : view.setFolded(carry(folded))));
+            } else if (searched) {
+                searched.cancel();
+                // 途中のフックが別の文書に替えたときは、検索が開いていた枝が知らせなしで閉じるので、隠れたものをここで選択から外す
+                dropFolded();
+            }
+        };
     }
 
     // 描き直しの途中の開閉の置き直し (この間の開閉の変化では選択を外さない)
@@ -811,7 +840,41 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             if (inside && lost() && !destroyed) focusContainer();
         }
         if (destroyed || mode !== 'edit') return;
-        select(shown());
+        select(shown(), 'keep');
+    }
+
+    // 検索を開く前 (opening は閉じた状態から開くとき。もう開いているときの ⌘F では false)。false なら開かない
+    function beforeSearch(opening: boolean): boolean {
+        if (mode === 'edit') {
+            if (pointer.dragging) return false;
+            closePicker();
+            toolbox.closeFlyout();
+            commands.closeTags();
+            commands.commitInput('leave');
+            endJoin();
+        }
+        if (opening) reselected = false;
+        return true;
+    }
+
+    // 検索の今の一致が替わる前。false なら移らない
+    function beforeMatchMove(): boolean {
+        if (mode !== 'edit') return true;
+        if (pointer.dragging) return false;
+        commands.commitInput('leave');
+        return true;
+    }
+
+    // 検索を閉じたあと。続けてキーで直せるよう、今の一致のノードかグループを選ぶ。グループは、今の一致の枠を押して選んだときと同じにする。
+    // 入力かパネルを開いたままアプリが閉じたときは、その相手を替えない
+    function searchClosed(match: ClosedMatch | null): void {
+        if (destroyed || mode !== 'edit' || reselected || commands.inputKind !== null || match === null) return;
+        if ('group' in match) {
+            if (hasGroup(match.group)) selectFrame(match.group, match.frame);
+            return;
+        }
+        const node = view.getDocument()?.parsed.nodes.find((item) => item.id === match.node);
+        if (node) select(nodesSelection([targetOf(node)]));
     }
 
     // 原文が変わって描き直したあと (図は選択の印を外している)。矩形選択の途中をやめ、外からの差し替えと元に戻す / やり直すでは
@@ -841,7 +904,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             return;
         }
         const drawn = drawnParts(view.getDocument(), view.aggregateKeys());
-        select(mode === 'edit' ? keepDrawn(redraw.cause === 'history' ? redraw.restored : selection, drawn) : NO_SELECTION, true);
+        select(mode === 'edit' ? keepDrawn(redraw.cause === 'history' ? redraw.restored : selection, drawn) : NO_SELECTION, 'keep', true);
         // 元に戻す / やり直すで選び直したノードは、閉じた枝の中に隠さない (祖先を開く。図は動かさない)。
         // 閉じた枝は書き換える前のまま閉じておくので、戻したノードが見えないまま選ばれて、消せてしまわないように
         if (redraw.cause === 'history') {
@@ -873,10 +936,14 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
 
     // 選んでいるものを替える。変わったときと redraw のとき (図が印を外したとき) に見せ方を合わせ、変わったときだけアプリに知らせる。
     // 選択が変わったら (合流させる始点が変わるので) 合流先を選ぶ途中をやめ、選んでいるノードが変わったらタグのパネルを閉じる
-    // (同じノードの refText と並びだけが変わったときは閉じない)。押した枠のグループ 1 つの選択でなくなったら、押した枠を忘れる
-    function select(next: EditorSelection, redraw = false): void {
+    // (同じノードの refText と並びだけが変わったときは閉じない)。押した枠のグループ 1 つの選択でなくなったら、押した枠を忘れる。
+    // 使う人が同じものをもう 1 度選んだときも、選び直したことにする。
+    // 使う人が選択を外したか、引き継いだだけの選択がなくなったら、残すものがないので、選び直していないことに戻す
+    function select(next: EditorSelection, cause: SelectCause = 'user', redraw = false): void {
         if (destroyed) return;
         const changed = !sameSelection(next, selection);
+        if (changed && next.kind === 'none' && cause !== 'result') reselected = false;
+        else if (cause === 'result' || (cause === 'user' && next.kind !== 'none')) reselected = true;
         if (!changed && !redraw) return;
         const sameNodes = sameNodeSet(next, selection);
         selection = next;
@@ -979,13 +1046,13 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         return { name: blockedAdding(nodes, factsOf, lockOf) ? 'add' : 'remove', enabled: false };
     }
 
-    // 帯を相手の上 (入らなければ下) に重ね、左右は道具箱の右から図の右の端の手前までに収める。
+    // 帯を相手の上 (入らなければ下) に重ね、左右は道具箱の右から図の右の端の手前までに収める。検索バーに重なるなら、その左へずらす。
     // 同じ相手には重ね直さない (図は描き直しのたびに置き直す。押している途中のボタンを動かさない)
     function attachBar(target: OverlayTarget, key: string, gap: number): void {
         if (detachBar !== null && key === barTarget) return;
         detachBar?.();
         barHold = null;
-        barAnchor = { target, place: ['top', 'bottom'], gap, within: barSpan };
+        barAnchor = { target, place: ['top', 'bottom'], gap, within: barSpan, avoid: () => link.barRect() };
         detachBar = view.attachOverlay(bar.element, barAnchor);
         barTarget = key;
     }
@@ -1056,14 +1123,18 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     // 全体表示。GUI 編集では、道具箱と左の隅のセグメントを避けた所 (右の辺から FIT_GAP 離す) に収める (凡例のパネル、案内、通知は避けない)。
     // 閲覧では図の側の全体表示 (図の領域の全体) のまま
     function fitView(): void {
-        if (mode !== 'edit') view.fit();
-        else {
-            const area = layer.getBoundingClientRect();
-            const blockers = [toolbox.element, ...(segment !== null && segmentCorner !== null && segmentCorner.endsWith('-left') ? [segment.element] : [])];
-            const right = Math.max(0, ...blockers.filter((element) => !element.hidden).map((element) => element.getBoundingClientRect().right - area.left));
-            view.fit(right > 0 ? { left: right + FIT_GAP } : {});
-        }
+        const left = leftBlocked();
+        view.fit(left > 0 ? { left } : {});
         fittedAt = view.getTransform();
+    }
+
+    // GUI 編集で、道具箱と左の隅のセグメントが覆う幅 (図の領域の左からの画面の px。右の辺から FIT_GAP 離す)。覆うものがなければ 0
+    function leftBlocked(): number {
+        if (mode !== 'edit') return 0;
+        const area = layer.getBoundingClientRect();
+        const blockers = [toolbox.element, ...(segment !== null && segmentCorner !== null && segmentCorner.endsWith('-left') ? [segment.element] : [])];
+        const right = Math.max(0, ...blockers.filter((element) => !element.hidden).map((element) => element.getBoundingClientRect().right - area.left));
+        return right > 0 ? right + FIT_GAP : 0;
     }
 
     // 描いている文書のグループの表示の名前 (なければグループの名前そのもの)
@@ -1158,12 +1229,16 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
                 select(NO_SELECTION);
                 return;
             }
-            pressedFrame = { group: id, frame };
-            showSelection();
-            return;
         }
+        selectFrame(id, frame);
+    }
+
+    // そのグループ 1 つを選び、枠を覚える。もうそのグループを選んでいれば、帯をその枠へ移すだけ
+    function selectFrame(id: string, frame: number): void {
+        const selected = selectedGroup(selection) === id;
         pressedFrame = { group: id, frame };
         select(groupSelection(id));
+        if (selected) showSelection();
     }
 
     // 枠かラベルのダブルクリック (frame は押した枠の番号)。道具によらず、そのグループを選んで押した枠を覚え、その枠のラベルに名前の入力を開く
@@ -1518,8 +1593,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     function keyDown(event: KeyboardEvent): void {
         // Space を押している間にほかのキーを押したら、Space を離してもタスクの印を進めない (どこに向けたキーでも)
         if (event.key !== ' ') tools.interruptSpace();
-        // 変換中 (IME) のキーは何にも使わない。タグのパネルの中のキーはパネルのもの
-        if (destroyed || isComposingKey(event) || !ownsKeys() || commands.tagPanelContains(event.target)) return;
+        // 変換中 (IME) のキーは何にも使わない。タグのパネルの中のキーはパネルのもの、検索バーと札の中のキーは検索のもの
+        if (destroyed || isComposingKey(event) || !ownsKeys() || commands.tagPanelContains(event.target) || link.contains(event.target)) return;
         // 閲覧はキーの操作を切る。削除になるキーは既定の動きだけを止める (文字を打つ要素の上を除く)
         if (mode !== 'edit') {
             if (commandForKey(event, keyPlatform) === 'delete' && !isTextEntry(event.target)) event.preventDefault();
@@ -1582,11 +1657,13 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         const onButton = active instanceof Node && (toolbox.element.contains(active) || bar.element.contains(active));
         if (command === 'undo' || command === 'redo') travel(command);
         // 付け替えと線と矩形選択のドラッグの途中の Esc はドラッグをやめるだけ (選択は解かない)。合流先を選ぶ途中なら、やめて選択も解く。
-        // タグのパネルを開いているなら、パネルを閉じるだけ (選択は解かない)
+        // タグのパネルを開いているなら、パネルを閉じるだけ (選択は解かない)。合流先を選んでおらず検索が開いているなら、検索を閉じるだけ
         else if (command === 'cancel') {
+            const { joining } = tools;
             if (!pointer.cancelDrag()) {
                 endJoin();
                 if (commands.tagPanelKind !== null) commands.closeTags(true);
+                else if (!joining && link.isOpen) link.close();
                 else select(NO_SELECTION);
             }
         } else if (command === 'hand' || command === 'select') {
@@ -1674,13 +1751,14 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             { capture: true, signal },
         );
         // 名前の入力か詳細の入力の外を主ボタンで押したら、押したものの操作 (選択、帯のボタン、セグメントなど) より先に、入れたもので決める。
-        // ページのほかの所 (原文の欄など) にフォーカスが残ったまま図を押したら、フォーカスを図へ移す (キーがほかの所に入らないように)
+        // ページのほかの所 (原文の欄など) か検索バーにフォーカスが残ったまま図を押したら、フォーカスを図へ移す (キーがほかの所に入らないように)
         container.addEventListener(
             'pointerdown',
             (event) => {
                 if (event.button === 0 && commands.isInputOpen && !commands.contains(event.target)) commands.commitInput('leave');
                 const active = document.activeElement;
-                if (!(active instanceof Node && container.contains(active))) focusContainer();
+                const inFigure = active instanceof Node && container.contains(active);
+                if (!inFigure || (link.contains(active) && !link.contains(event.target))) focusContainer();
             },
             { capture: true, signal },
         );

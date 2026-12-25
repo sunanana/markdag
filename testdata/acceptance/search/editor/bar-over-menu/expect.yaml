@@ -1,0 +1,13 @@
+kind: 境界
+checks: 図が狭くて、検索バーの左にもノードの下にも空きがなく、コンテキストメニューが検索バーに重なるときは、検索バーが上に見える
+spec:
+    - GUI 編集: それでも重なるときは、ほかの部品と同じに、検索バーを上にする
+undecided: [U103]
+mount: { size: [700, 460] }
+steps:
+    - search: ごみ
+      expect: { count: 1 / 4 }
+    - place: { node: 広場の使用許可, at: [0.3, 0.2] }
+      expect: { in_view: [広場の使用許可] }
+    - click: { node: 広場の使用許可 }
+      expect: { selection: 'nodes:広場の使用許可', search_bar: open, bar_covers: [コンテキストメニュー] }

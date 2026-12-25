@@ -1,0 +1,11 @@
+kind: 誤り
+checks: 検索の間に frontmatter の書き間違えた文書へ替わっても、診断は公開したバージョンと同じで、検索は開いたまま続けられる
+spec:
+    - 変えないこと: Markdown の記法と frontmatter のキー、診断
+    - 既定 U8: 探し直す
+undecided: [U8]
+steps:
+    - search: 契約
+      expect: { count: 1 / 1, current: 決済の契約, same_as_off: { steps: [{ look: true }], fields: [diagnostics] } }
+    - update: broken.md
+      expect: { search_bar: open, text: 契約, rows: [決済の契約], same_as_off: { steps: [{ update: broken.md }], fields: [diagnostics, folded] } }

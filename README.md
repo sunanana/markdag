@@ -18,7 +18,7 @@ const diagram = render(document.getElementById('diagram'), markdownText);
 console.log(diagram.diagnostics);
 ```
 
-`render` draws the diagram inside the element, with pan, zoom and folding. Drawing runs in the browser. Parsing, building the model and the layout are written in Rust and run as WebAssembly (`markdag.wasm`), so `await init()` is needed before the first call; `parseDocument` and `buildModel` also run in Node. Details are in `docs/usage.md`.
+`render` draws the diagram inside the element, with pan, zoom, folding and a search bar (⌘F / Ctrl+F). Drawing runs in the browser. Parsing, building the model and the layout are written in Rust and run as WebAssembly (`markdag.wasm`), so `await init()` is needed before the first call; `parseDocument` and `buildModel` also run in Node. Details are in `docs/usage.md`.
 
 `markdag/standalone` writes a diagram as one HTML file that opens on its own, with the interaction kept. See `docs/usage.md`.
 

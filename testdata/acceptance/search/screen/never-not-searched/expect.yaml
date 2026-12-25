@@ -1,0 +1,11 @@
+kind: 境界
+checks: 文書が「出さない」と決めた詳細とタグは探さない。済んだタスクの詳細とタグを出さない指定と、タグを全部出さない指定の両方で確かめる
+spec:
+    - 詳細: 文書が「出さない」(never) と決めた詳細とタグ
+steps:
+    - search: 法務
+      expect: { count: 1 / 1, rows: [案内の下書き] }
+    - key: Escape
+    - update: tags-never.md
+    - search: 法務
+      expect: { count: 1 / 1, rows: [法務への相談] }

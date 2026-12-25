@@ -1,0 +1,12 @@
+kind: 境界
+checks: 上から下へ並べた図でも、閉じた枝の印、枝の開け閉め、見える所への移動は同じ
+spec:
+    - 決まったこと: 閉じた枝の中の一致は、枝の所に件数の印
+    - 枝の開閉: 開け閉めで配置が変わっても、移る先のノードは画面の中にある
+steps:
+    - search: 配線
+      expect: { count: 1 / 3, current: 配線の図面, folded: [新しい部屋], insides: { 新しい部屋: 中に 1 件 } }
+    - key: Enter
+      expect: { count: 2 / 3, current: 配線の工事, folded: [], in_view: [配線の工事] }
+    - key: Enter
+      expect: { count: 3 / 3, current: 配線の検査, folded: [新しい部屋], in_view: [配線の検査] }

@@ -1,0 +1,20 @@
+kind: 境界
+checks: >-
+    検索で開いた枝を使う人が閉じると、今の一致がその中にあっても閉じる。今の一致は変わらず、次へはそこから数える。
+    閉じたあとに同じ一致の行を押すと、枝がまた開く
+spec:
+    - 枝の開閉: 検索で開いた枝を使う人が閉じたら閉じる
+    - 枝の開閉: 今の一致はその枝の中のまま残り、次へ移るとそこから数える
+    - 枝の開閉: 同じ一致へもう一度移ったら (一覧の行を押すなど)、また開く
+steps:
+    - search: 見積もり
+    - key: Enter
+      expect: { count: 2 / 3, current: 照明の見積もり, folded: [] }
+    - click: { fold: 内装 }
+      expect: { count: 2 / 3, current: 照明の見積もり, folded: [内装], not_drawn: [照明の見積もり] }
+    - click: { button: 次へ }
+      expect: { count: 3 / 3, current: 床の見積もり, folded: [], in_view: [床の見積もり] }
+    - click: { fold: 内装 }
+      expect: { count: 3 / 3, current: 床の見積もり, folded: [内装] }
+    - click: { row: 床の見積もり }
+      expect: { count: 3 / 3, current: 床の見積もり, folded: [], in_view: [床の見積もり] }

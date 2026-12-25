@@ -1,5 +1,6 @@
 // 外部と通信しない入口。既定の入口と同じものを公開する。違いは、render が飾りのライブラリを CDN から読まないこと
 // (数式とコードの飾りは、ページにある KaTeX と highlight.js だけを使う) と、init が既定で読む markdag.wasm の場所。
+// 図の中の検索と編集の層をつなぐ内側の口だけは、編集の層がこの入口しか読めないので、ここから 1 つ多く出す (公開する型には出さない)。
 import { initFromEntry, type WasmSource } from './wasm/boundary';
 
 export { createHookBridge } from './bridge';
@@ -19,6 +20,12 @@ export type { MarkdagDiagram, RenderOptions } from './render';
 export type { RelationKind } from './layout/input-types';
 export type { PlacedEdge, Rect } from './layout/layout';
 export type { VisibleEdge } from './layout/project';
+export { attachSearch } from './search/attach';
+export type { DiagramSearch } from './search/attach';
+/** @internal */
+export { connectSearchHost } from './search/host';
+/** @internal */
+export type { ClosedMatch, SearchHost, SearchKeep, SearchLink } from './search/host';
 export { mountStandalone } from './standalone/mount';
 export type { StandaloneData, StandaloneDiagram, StandaloneState, StandaloneTasks, StandaloneViewOptions } from './standalone/mount';
 export type { IconResolver } from './view/icon-resolver';

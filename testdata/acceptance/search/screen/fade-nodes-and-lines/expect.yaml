@@ -1,0 +1,10 @@
+kind: 正常
+checks: 一致しないノードと線を薄くし、一致したノードは薄くしない。検索を閉じると、どれも元の濃さに戻る
+spec:
+    - 決まったこと: 一致しないノードは薄くする
+    - キー: 図を薄くするときは、一致しないノードと一緒に線も薄くする
+steps:
+    - search: 決済
+      expect: { faded: [開店の準備, 端末の設置, 看板の発注], lines_faded: true }
+    - key: Escape
+      expect: { faded: none, lines_faded: false, colored: { 決済の契約: [] } }

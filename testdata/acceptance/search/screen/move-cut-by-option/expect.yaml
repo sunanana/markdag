@@ -1,0 +1,12 @@
+kind: 境界
+checks: アプリがオプション animate を false にしていると、画面の外の一致へ、途中を見せずに切り替わる
+spec:
+    - 決まったこと: 動きを切ってあるとき (オプション、OS の「視差効果を減らす」) は、その場で切り替える
+undecided: [U101]
+mount: { animate: false }
+steps:
+    - place: { node: 看板の場所を決める, at: [0.5, 0.5], zoom: 2 }
+    - search: 看板
+      expect: { count: 1 / 2, current: 看板の場所を決める }
+    - key: Enter
+      expect: { count: 2 / 2, current: 看板の明かりをつける, map: panned, travel: cut, in_view: [看板の明かりをつける] }

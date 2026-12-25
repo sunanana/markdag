@@ -1,0 +1,24 @@
+kind: 境界
+checks: >-
+    検索の間に、使う人が図の何もない所を押して選択を外しただけなら、残すものがないので、Esc で閉じると今の一致のノードを選ぶ。
+    検索の前に選んでいたノードを外したときも、検索の間に選び直したものを外したときも同じ
+spec:
+    - GUI 編集: Esc で閉じると、今の一致のノードを選んだ状態にし
+    - 既定 U10: 使う人が選んだものを残す
+undecided: [U9, U10, U115]
+steps:
+    - click: { node: 看板の発注 }
+      expect: { selection: 'nodes:看板の発注' }
+    - search: 決済
+      expect: { count: 1 / 2, current: 決済の契約, selection: 'nodes:看板の発注' }
+    - click: { empty: true }
+      expect: { search_bar: open, current: 決済の契約, selection: none }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'nodes:決済の契約', focus: diagram }
+    - search: 決済
+    - click: { node: 看板の発注 }
+      expect: { selection: 'nodes:看板の発注' }
+    - click: { empty: true }
+      expect: { search_bar: open, selection: none }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'nodes:決済の契約', focus: diagram }

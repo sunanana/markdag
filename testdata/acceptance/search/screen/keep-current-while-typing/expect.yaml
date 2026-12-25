@@ -1,0 +1,17 @@
+kind: 正常
+checks: >-
+    文字を打つたびに探し直して一致へ移る。今の一致が打ち足したあとも一致していれば、今の一致も図も動かさない。
+    一致しなくなったら、打ったときの決まりで選び直す
+spec:
+    - 決まったこと: 文字を打つたびに一致へ移る
+    - 件数と順番: 今の一致が打ち足したあとも一致していれば、動かさない
+steps:
+    - search: 請求
+      expect: { count: 1 / 3, current: 請求の確認 }
+    - key: Enter
+      times: 2
+      expect: { count: 3 / 3, current: 請求書の保管 }
+    - type: 書
+      expect: { count: 2 / 2, current: 請求書の保管, rows: [請求書の発行, 請求書の保管], map: still }
+    - type: の発
+      expect: { count: 1 / 1, current: 請求書の発行, rows: [請求書の発行] }

@@ -1,0 +1,14 @@
+kind: 境界
+checks: 閉じ直した枝より上に項目が足されて、文書の中の順番がずれても、同じ名前の枝は閉じたまま。一覧の行を押すと、枝が開く
+spec:
+    - 枝の開閉: 検索で開いた枝を使う人が閉じたあとで文書が書き換わっても、その枝は閉じたままにする
+    - 枝の開閉: 中に一致があれば「中に N 件」を出し、その一致へもう一度移ったら開く
+undecided: [U58, U104]
+steps:
+    - search: 電気の当番
+    - click: { fold: 当日 }
+      expect: { folded: [当日] }
+    - update: inserted.md
+      expect: { count: 1 / 1, current: 電気の当番, drawn: [会場の下見], folded: [当日], insides: { 当日: 中に 1 件 } }
+    - click: { row: 電気の当番 }
+      expect: { count: 1 / 1, current: 電気の当番, folded: [], in_view: [電気の当番] }

@@ -1,0 +1,16 @@
+kind: 正常
+checks: >-
+    図を小さくして、ノードの名前が読める大きさより小さくなると、「中に N 件」は件数だけの丸になり、ほかのノードの名前に重ならない。
+    大きくすると元の印に戻る
+spec:
+    - 検索バー: 図を小さくして、ノードの名前が画面で
+    - 検索バー: 大きくしたら元の印に戻る
+steps:
+    - search: 電気
+      expect: { count: 3 / 5, insides: { 当日: 中に 2 件, 片付け: 中に 1 件 }, inside_dots: [] }
+    - place: { node: 屋台, at: [0.4, 0.5], zoom: 0.7 }
+      expect: { readable: true, insides: { 当日: 中に 2 件, 片付け: 中に 1 件 }, inside_dots: [] }
+    - place: { node: 屋台, at: [0.4, 0.5], zoom: 0.65 }
+      expect: { insides: { 当日: '2', 片付け: '1' }, inside_dots: [当日, 片付け], insides_clear: true }
+    - place: { node: 屋台, at: [0.4, 0.5], zoom: 1 }
+      expect: { insides: { 当日: 中に 2 件, 片付け: 中に 1 件 }, inside_dots: [] }

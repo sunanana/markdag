@@ -1,0 +1,11 @@
+kind: 境界
+checks: 移る先が検索バーの下にあれば、ノードと吹き出しの両方が、検索バーに隠れずに画面に入る所まで動かす
+spec:
+    - 詳細: 吹き出しは、ノードと一緒に画面に入り、検索バーの下に隠れない位置に出す
+steps:
+    - search: 決済
+      expect: { count: 1 / 2, current: 決済の契約 }
+    - place: { node: 店舗の配置, at: [0.9, 0.1] }
+      expect: { out_of_view: [店舗の配置] }
+    - key: Enter
+      expect: { count: 2 / 2, current: 店舗の配置, popover: 店舗の配置, in_view: [店舗の配置], popover_in_view: true, match_in_view: true }

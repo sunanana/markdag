@@ -1,0 +1,23 @@
+kind: 正常
+checks: >-
+    検索を開いていない図の見た目と配置は、検索を付けない図と同じ。検索を開いて使ってから閉じ、フォーカスを図の外へ移したあとも同じ形に戻る。
+    閉じているときのキーはブラウザに任せる
+spec:
+    - 変えないこと: 検索を開いていないときの図の見た目、配置、キー、GUI 編集の動き
+undecided: [U25]
+steps:
+    - look: true
+      expect: { same_as_off: { fields: [drawing, transform, folded, popover, focus] } }
+    - search: 決済
+      expect: { map: still }
+    - key: Enter
+      expect: { current: 決済の試し, map: still }
+    - key: Escape
+    - click: { outside: input }
+      expect: { search_bar: closed, focus: outside, same_as_off: { steps: [{ click: { outside: input } }], fields: [drawing, transform, folded, popover] } }
+    - click: { outside: blank }
+    - hover: { empty: true }
+    - key: Enter
+      expect: { left_to_browser: true }
+    - key: mod+g
+      expect: { left_to_browser: true }

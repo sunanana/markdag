@@ -1,0 +1,11 @@
+kind: 境界
+checks: 移る先が左のツールバーの下にあれば、ツールバーに隠れない所まで動かす
+spec:
+    - GUI 編集: 移る先は、左のツールバーに隠れない所まで動かす
+steps:
+    - search: 決済
+      expect: { count: 1 / 2, current: 決済の契約 }
+    - place: { node: 決済の試し, at: [0.05, 0.5] }
+      expect: { out_of_view: [決済の試し] }
+    - key: Enter
+      expect: { count: 2 / 2, current: 決済の試し, in_view: [決済の試し], map: panned }

@@ -1,0 +1,20 @@
+kind: 境界
+checks: 検索の間に名前か詳細の入力を開いているときの Esc は、先に入力を取り消し、検索は開いたまま。次の Esc で検索を閉じる
+spec:
+    - 既定 U9: ただし名前の入力、詳細の入力、結ぶ先を選んでいる間、ドラッグの間は
+    - 既定 U9: 検索が開いていれば、検索を閉じる
+undecided: [U9, U35]
+steps:
+    - search: 決済
+    - dblclick: { node: 看板の発注 }
+      expect: { input: name, search_bar: open }
+    - type: 改
+    - key: Escape
+      expect: { input: none, search_bar: open, current: 決済の契約, source: input.md, changes: 0 }
+    - key: d
+      expect: { input: details }
+    - type: 色は青
+    - key: Escape
+      expect: { input: none, search_bar: open, current: 決済の契約, source: input.md, changes: 0 }
+    - key: Escape
+      expect: { search_bar: closed }

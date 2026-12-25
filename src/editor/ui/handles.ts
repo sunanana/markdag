@@ -12,6 +12,7 @@
 // 範囲は自分の絵の大きさと、選んだノードの箱の画面の大きさと図の倍率から作り、つまみを出したとき、倍率と箱の大きさが変わったときに作り直す。
 // 点とつまみは図の重ね置きの層に置き、相手の位置に合わせるのは図の側 (重ねる口) に任せる。角に置く口はないので、線を引く点は
 // ノードの箱を覆う入れ物に入れて、その中で角に置く。
+// 図に重ねるほかの札がつまみを避けられるよう、つまみの外の端を答え (reach)、置き場と当たり判定が変わるたびに知らせる (onLayout)。
 // 押されたことを知らせるだけで、ドラッグと書き換えと、出すかどうか (道具、モード、選んでいるもの、開いている入力、足せるか) は呼ぶ側が決める
 import type { Direction, OverlayAnchor, OverlayPlacement, OverlayTarget } from '../../core';
 import type { Point } from '../navigation';
@@ -30,6 +31,8 @@ interface HandleListeners {
     onDragStart(kind: DragHandleKind, event: PointerEvent): void;
     // + の主ボタンのクリック
     onPlus(kind: PlusHandleKind): void;
+    // 1 つのノードに出しているつまみの置き場か当たり判定が変わった (出した、消したを含む)
+    onLayout?(): void;
 }
 
 // 選んだノードの箱の画面の大きさ (px) と、図の開閉の丸の中心の箱の左上からの位置 (丸がなければ null)。見えていなければ null
@@ -419,13 +422,15 @@ export class Handles {
     // + を出しているノードのいる範囲の向きと、そのノードが開閉の丸を持つか
     private direction: Direction = 'LR';
     private folds = false;
-    // 線を引く点の置き場と当たり判定を作ったときの、箱の大きさと倍率と出している + (同じなら作り直さない)
+    // 線を引く点の置き場と当たり判定を作ったときの、ノードと箱の大きさと倍率と出している + (同じなら作り直さない)
     private laidOut = '';
+    // 出しているつまみの絵と当たり判定の、子へ進む向きのいちばん外の端 (箱の辺からの画面の px)
+    private outermost = 0;
 
     constructor(
         private readonly attach: Attach,
         private readonly measure: MeasureBox,
-        listeners: HandleListeners,
+        private readonly listeners: HandleListeners,
         signal: AbortSignal,
     ) {
         const create = (kind: HandleKind): HTMLDivElement => {
@@ -533,6 +538,11 @@ export class Handles {
         this.show([]);
     }
 
+    // そのノードに出ているつまみの、子へ進む向き (左から右なら右、上から下なら下) のいちばん外の端までの、箱の辺からの画面の px。なければ 0
+    reach(id: number): number {
+        return id === this.single ? this.outermost : 0;
+    }
+
     // 線を引く点の置き場 (+ と開閉の丸を避けるずらし) と、子の +、兄弟の +、線を引く点の当たり判定を、出している + と
     // 選んだノードの箱の画面の大きさと図の倍率と開閉の丸に合わせる。座標は箱の左上からの画面の px
     private layout(): void {
@@ -540,12 +550,15 @@ export class Handles {
         const size = id === null ? null : this.measure(id);
         const pluses = PLUS_KINDS.filter((kind) => this.shown.has(kind));
         if (size === null) {
-            if (this.laidOut !== '') for (const kind of HIT_ORDER) this.paintHits(kind, [], { x: 0, y: 0 });
+            if (this.laidOut === '') return;
+            for (const kind of HIT_ORDER) this.paintHits(kind, [], { x: 0, y: 0 });
             this.laidOut = '';
+            this.outermost = 0;
+            this.listeners.onLayout?.();
             return;
         }
         const k = this.zoom;
-        const key = [size.width, size.height, size.fold?.x, size.fold?.y, k, this.direction, this.folds, ...pluses].join(',');
+        const key = [id, size.width, size.height, size.fold?.x, size.fold?.y, k, this.direction, this.folds, ...pluses].join(',');
         if (key === this.laidOut) return;
         this.laidOut = key;
         const { width, height } = size;
@@ -576,6 +589,9 @@ export class Handles {
         const hole = fold ? { ...fold, radius: fold.radius + FOLD_HIT_MARGIN } : null;
         const rects = hitRects(drawings, { ...frame, radius }, hole);
         for (const kind of HIT_ORDER) this.paintHits(kind, rects.get(kind) ?? [], origins[kind]);
+        const parts = [...drawings.map(({ drawing }) => drawing), ...[...rects.values()].flat().map((rect) => ({ right: rect.x + rect.width, bottom: rect.y + rect.height }))];
+        this.outermost = Math.max(...parts.map((part) => (this.direction === 'TB' ? part.bottom - height : part.right - width)));
+        this.listeners.onLayout?.();
     }
 
     // 当たり判定の長方形を、つまみの要素の左上 origin からの位置で置く (要素は使い回す)

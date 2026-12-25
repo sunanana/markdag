@@ -1,0 +1,20 @@
+kind: 境界
+checks: 検索の間に、結ぶ先を選んでいるときと、線を引くドラッグの途中の Esc は、公開したバージョンと同じにそちらを先に取り消す。検索は開いたまま
+spec:
+    - 既定 U9: ただし名前の入力、詳細の入力、結ぶ先を選んでいる間、ドラッグの間は
+undecided: [U9, U24]
+steps:
+    - search: 決済
+    - click: { node: 看板の発注 }
+    - click: { node: 電源の増設 }
+      mod: shift
+    - click: { menu: join-existing }
+      expect: { tool: join-target }
+    - key: Escape
+      expect: { tool: select, search_bar: open, current: 決済の契約, source: input.md }
+    - click: { node: 看板の発注 }
+    - drag: { from: { handle: link }, to: { node: 電源の増設 }, release: false }
+    - key: Escape
+      expect: { search_bar: open, source: input.md }
+    - up: true
+      expect: { search_bar: open, current: 決済の契約, source: input.md, changes: 0 }

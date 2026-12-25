@@ -1,0 +1,8 @@
+kind: 境界
+checks: 詳細を中に開いていて画面より高いノードへ移ると、ノードの箱ではなく、一致した文字が画面に入る
+spec:
+    - 詳細: 詳細を中に開いていて画面より高いノードは、箱ではなく一致した文字を画面に入れる
+mount: { size: [1000, 400] }
+steps:
+    - search: 切り戻し
+      expect: { count: 1 / 1, current: 当日の作業, popover: none, out_of_view: [当日の作業], match_in_view: true }

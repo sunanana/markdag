@@ -1,0 +1,7 @@
+kind: 境界
+checks: 詳細をノードの中に開いている図では、吹き出しを開かず、中の文字に色を付ける
+spec:
+    - 詳細: 詳細がもともとノードの中に開いている表示のときは
+steps:
+    - search: 決済
+      expect: { count: 1 / 1, current: 店舗の配置, popover: none, colored: { 店舗の配置: [決済] }, match_in_view: true }

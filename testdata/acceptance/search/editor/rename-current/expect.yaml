@@ -1,0 +1,20 @@
+kind: 正常
+checks: >-
+    検索の間に、GUI 編集で今の一致のノードの名前を変えると、探し直す。まだ一致する名前なら今の一致のまま、一致しない名前なら今の一致をなくして件数だけ出す。
+    どちらも図は動かさない
+spec:
+    - 既定 U8: 探し直す
+    - 既定 U8: 今の一致のノードがまだ一致していれば今の一致のまま
+    - 既定 U8: どちらも図は動かさない
+undecided: [U8, U94, U95]
+steps:
+    - search: 決済
+      expect: { count: 1 / 2, current: 決済の契約 }
+    - dblclick: { node: 決済の契約 }
+    - retype: 決済と保険の契約
+    - key: Enter
+      expect: { source: renamed.md, count: 1 / 2, current: 決済と保険の契約, rows: [決済と保険の契約, 決済の試し], map: still }
+    - dblclick: { node: 決済と保険の契約 }
+    - retype: 保険の契約
+    - key: Enter
+      expect: { source: renamed-again.md, count: 1 件, current: none, rows: [決済の試し], map: still, search_bar: open }

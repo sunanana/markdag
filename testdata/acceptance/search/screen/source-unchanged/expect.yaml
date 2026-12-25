@@ -1,0 +1,11 @@
+kind: 正常
+checks: 検索して移り、枝と詳細を開き、閉じても、元の Markdown は変わらず、onChange は 1 度も呼ばれない。診断も増えない
+spec:
+    - 変えないこと: 元の Markdown
+    - 変えないこと: 検索しても、元の Markdown も onChange も変わらない
+steps:
+    - search: 決済
+    - key: Enter
+      expect: { current: 決済の台の設置, folded: [], source: input.md, changes: 0 }
+    - key: Escape
+      expect: { search_bar: closed, source: input.md, changes: 0, diagnostics: [] }

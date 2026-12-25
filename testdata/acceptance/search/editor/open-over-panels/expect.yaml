@@ -1,0 +1,23 @@
+kind: 境界
+checks: タグのパネル、カラーピッカー、「詳細表示」の選択肢を開いたまま ⌘F を押すと、それを閉じてから検索が開く
+spec:
+    - キー: ⌘F (macOS 以外は Ctrl+F)
+undecided: [U20]
+steps:
+    - click: { node: 会場の下見 }
+    - click: { menu: tag-add }
+      expect: { panel: tags }
+    - key: mod+f
+      expect: { panel: none, search_bar: open, focus: search, left_to_browser: false, source: input.md, changes: 0 }
+    - key: Escape
+      expect: { search_bar: closed }
+    - click: { legend_color: 設計 }
+      expect: { panel: color }
+    - key: mod+f
+      expect: { panel: none, search_bar: open, focus: search, left_to_browser: false }
+    - key: Escape
+      expect: { search_bar: closed }
+    - click: { tool: details }
+      expect: { panel: details-view }
+    - key: mod+f
+      expect: { panel: none, search_bar: open, focus: search, left_to_browser: false, source: input.md, changes: 0 }

@@ -1,0 +1,17 @@
+kind: 境界
+checks: >-
+    今の一致がグループの枠のときに Esc で閉じると、ノードは選ばず、そのグループを選ぶ。フォーカスは図へ戻す。
+    続けて Enter を押すと、公開したバージョンで枠を押してから Enter を押したときと同じに、グループの名前の入力が開く
+spec:
+    - GUI 編集: 今の一致がグループの枠なら、ノードは選ばない
+undecided: [U127]
+steps:
+    - search: 決済
+      expect: { count: 1 / 1, current: 枠:決済チーム }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'group:pay', focus: diagram }
+    - key: Enter
+      expect: { input: group-name, input_value: 決済チーム, focus: name }
+    - retype: 会計チーム
+    - key: Enter
+      expect: { source: renamed.md, changes: 1, input: none, selection: 'group:pay' }

@@ -7,6 +7,7 @@
     --markdag-max-width: 9999px; --markdag-font: 300 16px/20px sans-serif; --markdag-text-color: #333;
     --markdag-a-color: #0097e6; --markdag-a-hover-color: #00a8ff;
     --markdag-code-bg: #f0f0f0; --markdag-code-color: #555; --markdag-highlight-bg: #ffeaa7; --markdag-table-border: 1px solid currentColor;
+    --markdag-search-bg: #ffd54a; --markdag-search-text: #1f2933; --markdag-search-current-bg: #ff9f1a; --markdag-search-current-text: #1f2933;
     font: var(--markdag-font); color: var(--markdag-text-color);
     position: relative; overflow: hidden; background: var(--markdag-bg);
 }
@@ -14,6 +15,7 @@
     --markdag-bg: #27272a; --markdag-panel: #232428; --markdag-border: #3a3c42; --markdag-text: #e6e8eb; --markdag-muted: #9aa4b2; --markdag-accent: #6fa3ee;
     --markdag-edge-excluded: #ff7b7b;
     --markdag-code-bg: #1a1b26; --markdag-code-color: #ddd; --markdag-text-color: #eee;
+    --markdag-search-bg: #8a6700; --markdag-search-text: #ffffff;
 }
 .markdag, .markdag *, .markdag *::before, .markdag *::after { box-sizing: border-box; }
 /* overflow: hidden の要素は、中の要素へのフォーカスの移動や scrollIntoView でブラウザにスクロールされ、ズームとパンの状態と表示がずれる。
@@ -248,6 +250,95 @@
 /* GUI 編集では、タスクを切り替えるのは先頭の状態の絵のクリックだけなので、文字は指の形にせず、絵だけを指の形にする */
 .markdag[data-interaction="edit"] .mdag-node[data-task] .mdag-content { cursor: auto; }
 .markdag[data-interaction="edit"] .mdag-node[data-task]:not([data-task-fixed]) .mdag-task-label > svg:first-child { cursor: pointer; }
+
+/* 図の中の検索。印と薄さは描画の側が付ける。どれもノードの箱の大きさを変えない (変えると配置をやり直して図が動く)。
+   一致した文字の色は CSS Custom Highlight API で付ける。::highlight() を読めないブラウザがほかの規則まで捨てないよう、1 つずつ別の規則にする */
+.markdag ::highlight(mdag-search) { background-color: var(--markdag-search-bg); color: var(--markdag-search-text); }
+.markdag ::highlight(mdag-search-current) { background-color: var(--markdag-search-current-bg); color: var(--markdag-search-current-text); }
+/* Safari では、一致したノードの文字を縁取らない。Safari 26 の ::highlight() は、色を付けた文字を、要素の縁取りの太さと色で塗る (Safari 27 で直った) ので、
+   一致した文字が図の背景の色に塗りつぶされ、縁の色を透明にした要素では消える。太さを 0、縁の色を文字の色にすると、::highlight() の文字の色で描かれる。
+   縁を先に塗る順 (paint-order) も戻す。残すと、太さが 0 でも、箇条書きの文字が文字の色で縁取られて太くなる。
+   縁の代わりに影を付けると、Safari 26 では影が一致の地の色を覆うので付けない。検索の間は線を薄くしているので、線が下を通っても読める。
+   条件の中の書体の名前は、Safari のエンジンだけが読めるもの (見分けるためだけに使う) */
+@supports (font: -apple-system-body) {
+    .mdag-node[data-search-hit] .mdag-box, .mdag-node[data-search-hit] .mdag-box * { -webkit-text-stroke: 0 currentcolor; paint-order: normal; }
+    .mdag-node[data-search-hit] .mdag-box::selection, .mdag-node[data-search-hit] .mdag-box ::selection { -webkit-text-stroke: 0 currentcolor; }
+}
+/* 今の一致。選んだノードの枠 (outline) と重なっても両方見えるよう、box-shadow で箱のすぐ外に描く */
+.mdag-node[data-search-current] .mdag-box { box-shadow: 0 0 0 2px var(--markdag-search-current-bg); border-radius: 3px; }
+.mdag-frame[data-search-current] { stroke: var(--markdag-search-current-bg); stroke-width: 3; }
+/* 吹き出しに出る詳細かタグに一致があるノードの印。移る前から分かるように、薄く表示するタスクでも印は薄くしない */
+.mdag-node[data-search-details] .mdag-note-mark { border-color: var(--markdag-search-bg); background: var(--markdag-search-bg); color: var(--markdag-search-text); }
+.mdag-node[data-search-details][data-pinned] .mdag-note-mark { border-color: var(--markdag-search-current-bg); background: var(--markdag-search-current-bg); color: var(--markdag-search-current-text); }
+.markdag .mdag-node[data-search-details][data-dimmed]:not(:hover):not([data-faded]) .mdag-note-mark { opacity: 1; }
+/* 暗い背景では一致の地の色が沈むので、小さい印だけは明るい黄にする */
+.markdag-dark .mdag-node[data-search-details]:not([data-pinned]) .mdag-note-mark { border-color: #f2b705; background: #f2b705; color: #1f2933; }
+/* 枠のラベルの一致した所の板と文字 */
+.mdag-search-plate { fill: var(--markdag-search-bg); pointer-events: none; }
+.mdag-search-hit { fill: var(--markdag-search-text); }
+.mdag-search-plate[data-current] { fill: var(--markdag-search-current-bg); }
+.mdag-search-hit[data-current] { fill: var(--markdag-search-current-text); }
+/* 閉じた枝の中の一致の件数の札 (重ね置き)。押すとその中の最初の一致へ移る */
+.mdag-search-inside {
+    appearance: none; margin: 0; padding: 2px 8px; border: 0; border-radius: 999px; background: var(--markdag-search-bg); color: var(--markdag-search-text);
+    font: bold 11px/1.5 system-ui, sans-serif; white-space: nowrap; cursor: pointer;
+}
+/* ノードの名前が読めない倍率では、件数だけの丸にする。桁数は検索が入れる。
+   幅と高さを桁数から決めるのは、重ね置きの中のボタンの aspect-ratio と min-width を Safari が正しく計算しないため */
+.mdag-search-inside[data-count-only] {
+    display: grid; place-items: center; width: calc(var(--mdag-search-digits) * 1ch + 10px); height: calc(var(--mdag-search-digits) * 1ch + 10px); padding: 0; line-height: 1;
+}
+.mdag-search-inside:focus-visible { outline: 2px solid var(--markdag-accent); outline-offset: 1px; }
+/* 検索バー。図の右上に、凡例、吹き出し、編集の層より上に重ねる (viewport の外なので、押してもパンと選択は始まらない) */
+.mdag-search {
+    position: absolute; top: 10px; right: 10px; z-index: 7; display: flex; flex-direction: column; width: 380px; max-width: calc(100% - 20px); max-height: calc(100% - 20px); overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--markdag-border) 88%, var(--markdag-text)); border-radius: 8px; background: var(--markdag-panel); box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+    font: 13px/1.5 system-ui, sans-serif; color: var(--markdag-text); text-align: left; cursor: default;
+}
+/* 外したチェックボックスと一覧のスクロールバーを、ブラウザが暗い色で描く */
+.markdag-dark .mdag-search { color-scheme: dark; background: color-mix(in srgb, var(--markdag-panel) 96%, var(--markdag-text)); box-shadow: 0 6px 20px rgb(0 0 0 / 0.45); }
+.mdag-search-row { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 6px 4px; }
+.mdag-search-input {
+    appearance: none; flex: 1 1 auto; min-width: 0; margin: 0; padding: 4px 8px; border: 1px solid var(--markdag-border); border-radius: 5px; outline: none;
+    background: var(--markdag-bg); color: inherit; font: inherit;
+}
+.markdag-dark .mdag-search-input { background: color-mix(in srgb, var(--markdag-panel) 78%, #000); }
+.mdag-search-input:focus { border-color: var(--markdag-accent); }
+.mdag-search[data-empty] .mdag-search-input { border-color: var(--markdag-edge-excluded); }
+.mdag-search-count { flex: none; min-width: 56px; color: var(--markdag-muted); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: isolate; }
+.mdag-search-button { appearance: none; flex: none; display: grid; place-items: center; width: 28px; height: 28px; margin: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
+.mdag-search-button > svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.mdag-search-button:hover { background: color-mix(in srgb, var(--markdag-text) 8%, transparent); }
+.mdag-search-button[aria-disabled="true"] { background: transparent; opacity: 0.4; cursor: default; }
+.mdag-search-button:focus-visible, .mdag-search-options input:focus-visible { outline: 2px solid var(--markdag-accent); outline-offset: 1px; }
+.mdag-search-options { flex: none; display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 0 10px 6px; color: var(--markdag-muted); font-size: 12px; }
+.mdag-search-options label { display: flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; }
+.mdag-search-options label:hover { color: var(--markdag-text); }
+.mdag-search-options input { width: 13px; height: 13px; margin: 0; accent-color: var(--markdag-accent); cursor: pointer; }
+/* 一致の一覧。中だけをスクロールする。行の中の要素は押下を受けない (押している途中に行の中身が書き換わっても、click が行に届くように) */
+.mdag-search-list { position: relative; flex: 0 1 auto; min-height: 0; padding: 4px; border-top: 1px solid var(--markdag-border); overflow-y: auto; overscroll-behavior: contain; }
+.mdag-search-list:empty { display: none; }
+.mdag-search-item { padding: 3px 7px 5px; border-radius: 5px; cursor: pointer; }
+.mdag-search-item * { pointer-events: none; }
+.mdag-search-item:hover { background: color-mix(in srgb, var(--markdag-text) 8%, transparent); }
+.mdag-search-item[aria-selected="true"] { background: color-mix(in srgb, var(--markdag-accent) 20%, transparent); }
+.markdag-dark .mdag-search-item[aria-selected="true"] { background: color-mix(in srgb, var(--markdag-accent) 30%, transparent); }
+.mdag-search-item mark { border-radius: 2px; background: var(--markdag-search-bg); color: var(--markdag-search-text); }
+.mdag-search-head { display: flex; align-items: center; gap: 6px; }
+.mdag-search-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mdag-search-mark { flex: none; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--markdag-muted) 50%, transparent); border-radius: 999px; color: color-mix(in srgb, var(--markdag-text) 40%, var(--markdag-muted)); font-size: 11px; line-height: 16px; }
+.mdag-search-path { overflow: hidden; color: var(--markdag-muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.mdag-search-quote { margin-top: 1px; padding-left: 5px; border-left: 2px solid color-mix(in srgb, var(--markdag-muted) 45%, transparent); font-size: 12px; }
+.mdag-search-excerpt { display: -webkit-box; overflow: hidden; color: color-mix(in srgb, var(--markdag-text) 55%, var(--markdag-muted)); -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.mdag-search-more { color: var(--markdag-muted); font-size: 11px; }
+/* 右から左の頁でも、文書の文字は文ごとの向きで並べる (件数は「2 / 10」の並びで固定) */
+.mdag-search-name, .mdag-search-path, .mdag-search-excerpt { unicode-bidi: plaintext; }
+/* 読み上げだけの文 */
+.mdag-search-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* 図に収まらない吹き出し。高さの上限は検索が入れる */
+.mdag-popover[data-search-tall] { overflow-y: auto; overscroll-behavior: contain; }
+/* 検索を閉じたあとにフォーカスを受ける図の要素。操作の相手は図の全体なので、枠を出さない */
+.markdag[data-search-focus]:focus { outline: none; }
 
 /* ---- 編集の層 (markdag/editor) ---- */
 /* GUI 編集の層の見た目。この区画の外に編集の層の規則を書かない (切り出すときは区画ごと移す)。

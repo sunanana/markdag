@@ -1,0 +1,17 @@
+kind: 境界
+checks: >-
+    図を等倍より小さくしていても、文字が読める大きさなら、移るときに拡大しない。
+    移る先が見えていれば図は動かず、画面の外にあれば、倍率を変えずに見える所まで動く
+spec:
+    - 決まったこと: 文字が小さすぎるときは、読める大きさまで拡大する
+    - 決まったこと: 拡大するのは画面で
+    - 決まったこと: 図は、移る先が画面の外にあるときだけ動かす
+steps:
+    - place: { node: 荷物の下見, at: [0.3, 0.5], zoom: 0.8 }
+      expect: { readable: true, in_view: [荷物の下見] }
+    - search: 荷物
+      expect: { count: 1 / 2, current: 荷物の下見, map: still }
+    - place: { node: 荷物の搬入, at: [0.3, 1.5] }
+      expect: { out_of_view: [荷物の搬入] }
+    - key: Enter
+      expect: { count: 2 / 2, current: 荷物の搬入, map: panned, in_view: [荷物の搬入], readable: true }

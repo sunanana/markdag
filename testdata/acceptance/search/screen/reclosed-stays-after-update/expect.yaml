@@ -1,0 +1,17 @@
+kind: 正常
+checks: >-
+    検索で開いた枝を使う人が閉じたあとで、文書に項目が 1 つ足されても、枝は閉じたままで「中に 1 件」が出る。図は動かない。
+    その一致へもう一度移ると、枝が開く
+spec:
+    - 枝の開閉: 検索で開いた枝を使う人が閉じたあとで文書が書き換わっても、その枝は閉じたままにする
+    - 枝の開閉: 中に一致があれば「中に N 件」を出し、その一致へもう一度移ったら開く
+undecided: [U8, U95]
+steps:
+    - search: 電気の当番
+      expect: { count: 1 / 1, current: 電気の当番, folded: [] }
+    - click: { fold: 当日 }
+      expect: { folded: [当日], insides: { 当日: 中に 1 件 } }
+    - update: added.md
+      expect: { count: 1 / 1, current: 電気の当番, folded: [当日], insides: { 当日: 中に 1 件 }, map: still }
+    - click: { button: 次へ }
+      expect: { count: 1 / 1, current: 電気の当番, folded: [], insides: {}, in_view: [電気の当番] }

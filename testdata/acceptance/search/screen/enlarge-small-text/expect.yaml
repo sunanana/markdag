@@ -1,0 +1,13 @@
+kind: 正常
+checks: >-
+    文字が小さすぎるときは、移るときに等倍まで拡大する。
+    もう読める大きさなら、次へ移っても倍率は変えない
+spec:
+    - 決まったこと: 文字が小さすぎるときは、読める大きさまで拡大する
+    - 決まったこと: 拡大するのは画面で
+steps:
+    - place: { node: 住所の変更, at: [0.3, 0.5], zoom: 0.3 }
+    - search: 荷物
+      expect: { current: 荷物の下見, map: enlarged, zoom: 1, readable: true, in_view: [荷物の下見, 荷物の搬入] }
+    - key: Enter
+      expect: { current: 荷物の搬入, map: still, zoom: 1, readable: true, in_view: [荷物の搬入] }

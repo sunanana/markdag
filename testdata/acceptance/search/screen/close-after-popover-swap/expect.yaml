@@ -1,0 +1,12 @@
+kind: 境界
+checks: 使う人が開いていた吹き出しを、検索が別のノードの吹き出しに入れ替えたあとで閉じると、検索が開いたほうは閉じ、前の吹き出しは開き直さない
+spec:
+    - 決まったこと: 検索が開いた詳細 (吹き出し) は、検索バーと一緒に閉じる
+undecided: [U34, U96]
+steps:
+    - click: { info: 会場の下見 }
+      expect: { popover: 会場の下見 }
+    - search: 電気
+      expect: { count: 1 / 1, current: 屋台の募集, popover: 屋台の募集 }
+    - key: Escape
+      expect: { search_bar: closed, popover: none }

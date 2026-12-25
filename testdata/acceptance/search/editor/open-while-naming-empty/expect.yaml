@@ -1,0 +1,17 @@
+kind: 誤り
+checks: 名前を空にしたまま ⌘F を押すと、確定できないので、公開したバージョンで入力欄の外を押したときと同じ原文になる。検索は開く
+spec:
+    - GUI 編集: 確定できない (空の名前など) ときは
+steps:
+    - dblclick: { node: 看板の発注 }
+    - retype: ''
+    - key: mod+f
+      expect:
+          search_bar: open
+          focus: search
+          same_as_off:
+              steps:
+                  - dblclick: { node: 看板の発注 }
+                  - retype: ''
+                  - click: { empty: true }
+              fields: [source, changes, input]

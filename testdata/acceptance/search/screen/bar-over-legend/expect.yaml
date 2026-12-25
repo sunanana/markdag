@@ -1,0 +1,7 @@
+kind: 境界
+checks: 右上の凡例と重なるときは、検索バーが上に見える
+spec:
+    - 検索バー: 凡例や GUI 編集のパネルと重なるときは、検索バーを上にする
+steps:
+    - search: 会場
+      expect: { search_bar: open, bar_covers: [凡例] }

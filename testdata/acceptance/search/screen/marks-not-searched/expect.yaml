@@ -1,0 +1,18 @@
+kind: 境界
+checks: >-
+    画面に出ない文字は探さない。`$` の印、折りたたみのコメント、詳細の中のコメント、太字の `**` のどれも 0 件。
+    タグは、画面に出ているタグの文字で見つかる
+spec:
+    - 文字の比べ方: 探すのは画面に出る文字
+    - 文字の比べ方: 数式とロゴの中、コメント、記法の印
+steps:
+    - search: release
+      expect: { count: 0 件 }
+    - retype: fold
+      expect: { count: 0 件 }
+    - retype: 未定
+      expect: { count: 0 件 }
+    - retype: '**'
+      expect: { count: 0 件 }
+    - retype: 'system:決済'
+      expect: { count: 1 / 1, rows: [障害の連絡] }

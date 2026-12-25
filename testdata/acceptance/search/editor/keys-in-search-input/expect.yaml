@@ -1,0 +1,18 @@
+kind: 境界
+checks: ノードを選んだまま検索バーの中で打ったキー (X、T、J、Delete、矢印) は、GUI 編集のキーとして働かない。文字は入力欄に入る
+spec:
+    - キー: 検索バーの中で打ったキーは、GUI 編集のキー
+steps:
+    - click: { node: 看板の発注 }
+      expect: { selection: 'nodes:看板の発注' }
+    - key: mod+f
+      expect: { search_bar: open, focus: search, selection: 'nodes:看板の発注' }
+    - key: x
+    - key: t
+    - key: j
+      expect: { text: xtj, count: 0 件, selection: 'nodes:看板の発注', input: none, tool: select, source: input.md }
+    - key: Delete
+      expect: { source: input.md, changes: 0, selection: 'nodes:看板の発注' }
+    - retype: 決済
+    - key: ArrowDown
+      expect: { count: 2 / 2, selection: 'nodes:看板の発注', source: input.md, changes: 0 }

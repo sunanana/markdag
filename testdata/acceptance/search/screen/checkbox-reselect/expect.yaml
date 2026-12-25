@@ -1,0 +1,11 @@
+kind: 正常
+checks: 切り替えで今の一致が対象から外れたら、打ったときと同じ決まりで選び直す。検索が開いた吹き出しは閉じる
+spec:
+    - 既定 U7: 打ったときと同じ決まりで選び直す
+undecided: [U7]
+steps:
+    - search: 決済
+    - key: Enter
+      expect: { count: 2 / 3, current: 店舗の配置, popover: 店舗の配置 }
+    - click: { checkbox: 詳細も探す }
+      expect: { count: 1 / 2, current: 決済の契約, rows: [決済の契約, 決済の試し], popover: none }

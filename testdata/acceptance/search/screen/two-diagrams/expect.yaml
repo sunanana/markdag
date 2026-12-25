@@ -1,0 +1,21 @@
+kind: 境界
+checks: 1 つの頁に図が 2 つあるとき、⌘F も ⌘G も、受けた図だけが動く。ほかの図の件数も色も変わらない
+spec:
+    - キー: 1 つのページに図が 2 つあるとき、ほかの図のキーを取らない
+undecided: [U78]
+mount: { size: [700, 500], second: second.md }
+steps:
+    - hover: { empty: true }
+      in: second
+    - key: mod+f
+      expect: { search_bar: closed, second: { search_bar: open, focus: search } }
+    - type: 決済
+      expect: { colored: { 決済の契約: [] }, faded: none, second: { count: 1 / 2, colored: { 決済の解約: [決済] } } }
+    - click: { empty: true }
+      expect: { second: { search_bar: open } }
+    - search: 決済
+      expect: { search_bar: open, count: 1 / 2, second: { search_bar: open, count: 1 / 2 } }
+    - key: mod+g
+      expect: { count: 2 / 2, current: 決済の試し, second: { count: 1 / 2, current: 決済の解約 } }
+    - key: Escape
+      expect: { search_bar: closed, second: { search_bar: open, count: 1 / 2, colored: { 決済の解約: [決済] } } }

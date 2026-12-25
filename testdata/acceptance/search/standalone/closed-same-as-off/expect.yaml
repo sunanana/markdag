@@ -1,0 +1,7 @@
+kind: 正常
+checks: 検索を開いていない単体 HTML の図は、検索を付けない単体 HTML の図と同じ
+spec:
+    - 変えないこと: 検索を開いていないときの図の見た目、配置、キー、GUI 編集の動き
+steps:
+    - look: true
+      expect: { search_bar: closed, same_as_off: { fields: [drawing, folded, popover, focus] } }

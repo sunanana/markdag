@@ -1,0 +1,14 @@
+kind: 境界
+checks: 検索の間にタグのパネルを開いているときの Esc は、パネルだけを閉じ、検索は開いたまま。次の Esc で検索を閉じる
+spec:
+    - 既定 U9: 検索が開いていれば、検索を閉じる
+undecided: [U9, U82]
+steps:
+    - search: 決済
+    - click: { node: 看板の発注 }
+    - click: { menu: tag-add }
+      expect: { panel: tags, search_bar: open }
+    - key: Escape
+      expect: { panel: none, search_bar: open, current: 決済の契約, source: input.md }
+    - key: Escape
+      expect: { panel: none, search_bar: closed, source: input.md }

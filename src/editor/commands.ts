@@ -41,7 +41,7 @@ import {
 } from '../core';
 import type { KeyPlatform } from './keys';
 import { outlineTarget, type OutlineStep } from './navigation';
-import { drawnParts, keepDrawn, nodesSelection, sameSelection, selectedNodes, targetOf, type DrawnParts, type EditorSelection } from './selection';
+import { drawnParts, keepDrawn, nodesSelection, sameSelection, selectedNodes, targetOf, type DrawnParts, type EditorSelection, type SelectCause } from './selection';
 import type { ApplyStatus, EditAttempt, EditedOutcome, EditorSource } from './source';
 import { attachedTags, hasTag, mergeTags, registeredTags, rememberTag, tagChoiceOf, tagState, tagText, type TagChoice } from './tags';
 import { lockedTaskOf, taskLocksOf, taskPlan, type TaskFacts } from './tasks';
@@ -79,7 +79,7 @@ interface CommandHost {
     editing(): boolean;
     selection(): EditorSelection;
     // 選び直す (描き直しで図が外した印も付け直す)
-    select(next: EditorSelection): void;
+    select(next: EditorSelection, cause: SelectCause): void;
     // そのグループを選んだときに押した枠 (描いた順の番号)。覚えていなければ null
     pressedFrame(id: string): number | null;
     notice(message: string, kind: NoticeKind): void;
@@ -176,6 +176,13 @@ const TAG_PANEL_GAP_AROUND_BOUNDS = 12;
 const TAG_OPS: ReadonlySet<EditOp['kind']> = new Set(['setTag', 'removeTag', 'toggleTag']);
 // 今の選択のまま選び直し、図を動かさない操作 (選んだものを書き換えない操作)
 const KEEP_SELECTION_OPS: ReadonlySet<EditOp['kind']> = new Set(['toggleTaskMark', 'setDirection']);
+
+// 選んでいるものの中身を変えるだけで、ほかのものを選び直さない操作
+const KEEP_SUBJECT_OPS: ReadonlySet<EditOp['kind']> = new Set([...TAG_OPS, ...KEEP_SELECTION_OPS, 'renameNode', 'renameGroup', 'setDetails', 'setGroupDirection']);
+// グループの見た目を変える操作。選んでいないグループにも凡例から当てられ、当てたグループを選び直す
+const GROUP_LOOK_OPS: ReadonlySet<EditOp['kind']> = new Set(['setGroupColor', 'setGroupBoundary']);
+
+const selectCauseOf = (kind: EditOp['kind']): SelectCause => (KEEP_SUBJECT_OPS.has(kind) ? 'keep' : GROUP_LOOK_OPS.has(kind) ? 'user' : 'result');
 
 // 図を動かさないか (AM-07 と細部 3 の 1 つの決まり)。相手のノード (タグのパネルを開くときは選んでいるノード、書き換えたあとは選び直すノード、
 // グループにまとめたあとはまとめたノード) が 2 つ以上なら、見える所へ動かさない (ensureVisible を呼ばず、パンも開閉もしない)。1 つなら今までどおり動かす
@@ -509,7 +516,7 @@ export class EditCommands {
         if (!this.leaveInputs()) return;
         const target = this.stepTarget(step, node.id);
         if (target === null || !this.host.editing()) return;
-        this.host.select(nodesSelection([target]));
+        this.host.select(nodesSelection([target]), 'result');
         // 選び直しの知らせ (onSelectionChange) の中でアプリが片付けたら、見せるのも名前の入力もやめる
         if (!this.host.editing()) return;
         this.host.view.ensureVisible(target.id);
@@ -1037,10 +1044,10 @@ export class EditCommands {
         if (!this.host.editing()) return null;
         if (mismatch) {
             // 図と合わない選び直しは使わず、今の選択のうち描き直した図に残るものを選んだままにする
-            this.host.select(keepDrawn(this.host.selection(), drawn));
+            this.host.select(keepDrawn(this.host.selection(), drawn), 'keep');
             return null;
         }
-        this.host.select(select);
+        this.host.select(select, selectCauseOf(op.kind));
         // 選び直しの知らせ (onSelectionChange) の中でアプリが片付けたら、見せるのも名前の入力もやめる
         if (!this.host.editing()) return null;
         const chosen = selectedNodes(select);

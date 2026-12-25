@@ -1,0 +1,18 @@
+kind: 境界
+requires: [ime]
+checks: 日本語の変換中は検索しない。変換を確定する Enter では次へ移らず、確定した文字で検索する。そのあとの Enter で次へ移る
+spec:
+    - キー: 日本語の変換中は検索しない
+    - キー: 変換を確定する Enter で次へ移らない
+    - キー: 変換を確定したら、その文字で検索する
+steps:
+    - search: ''
+    - compose: けっさい
+      expect: { count: '', faded: none }
+    - compose: 決済
+      expect: { count: '', faded: none }
+    - compose_key: Enter
+    - compose: { commit: 決済 }
+      expect: { text: 決済, count: 1 / 2, current: 決済の契約 }
+    - key: Enter
+      expect: { count: 2 / 2, current: 決済の試し }

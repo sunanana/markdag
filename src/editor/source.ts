@@ -26,9 +26,9 @@ interface SourceListeners {
     onChange?: (markdown: string) => void;
     // 戻せるものかやり直せるものが変わったかもしれない
     onHistoryChange?: () => void;
-    // 編集の層の操作か元に戻す / やり直すで原文を差し替えて描き直す直前。返した関数は、描き直したあと (選び直しの前) に呼ぶ。
-    // beforeUpdate が取りやめたら呼ばない
-    beforeRedraw?: () => () => void;
+    // 編集の層の操作か元に戻す / やり直すで原文を差し替えて描き直す直前。返した関数は、描き直しが済んだところ (選び直しの前) で必ず 1 回呼ぶ。
+    // drawn は、その原文で描き直したか (beforeUpdate が取りやめたときと、途中で誤りが出たときは false)
+    beforeRedraw?: () => (drawn: boolean) => void;
 }
 
 // 書き換えた結果 (editSource の edited)
@@ -161,8 +161,13 @@ export class EditorSource {
     // 原文を next に差し替えて描き直し、前とあとに持ち主の受け口 (beforeRedraw) を呼ぶ
     private redraw(diagram: MarkdagDiagram, next: string): void {
         const redrawn = this.listeners.beforeRedraw?.();
-        diagram.update(next);
-        if (diagram.source === next) redrawn?.();
+        let drawn = false;
+        try {
+            diagram.update(next);
+            drawn = diagram.source === next;
+        } finally {
+            redrawn?.(drawn);
+        }
     }
 
     // 片付ける前に、最後の原文と診断を控えて受け付けを止める

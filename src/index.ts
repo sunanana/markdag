@@ -21,6 +21,8 @@ export type { MarkdagDiagram, RenderOptions } from './render';
 export type { RelationKind } from './layout/input-types';
 export type { PlacedEdge, Rect } from './layout/layout';
 export type { VisibleEdge } from './layout/project';
+export { attachSearch } from './search/attach';
+export type { DiagramSearch } from './search/attach';
 export { mountStandalone } from './standalone/mount';
 export type { StandaloneData, StandaloneDiagram, StandaloneState, StandaloneTasks, StandaloneViewOptions } from './standalone/mount';
 export type { IconResolver } from './view/icon-resolver';

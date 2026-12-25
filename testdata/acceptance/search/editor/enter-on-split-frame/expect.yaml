@@ -1,0 +1,19 @@
+kind: 境界
+checks: >-
+    1 つのグループの枠が 2 つに分かれていても、件数は 1 件で、Esc で閉じるとそのグループを選ぶ。Enter でグループの名前の入力が開く。
+    Esc で入力をやめるとグループを選んだままで、もう 1 度 Esc を押すと選択が解け、薄いノードがなくなる。
+    どちらの枠に入力が出るかは、枠の名前が同じで例では呼び分けられないので、ブラウザのテストで見る
+spec:
+    - GUI 編集: 今の一致がグループの枠なら、ノードは選ばない
+undecided: [U15, U127]
+steps:
+    - search: 決済
+      expect: { count: 1 / 1, current: 枠:決済の窓口 }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'group:desk', focus: diagram }
+    - key: Enter
+      expect: { input: group-name, input_value: 決済の窓口 }
+    - key: Escape
+      expect: { input: none, selection: 'group:desk', faded: [看板の発注] }
+    - key: Escape
+      expect: { selection: none, faded: [], source: input.md }

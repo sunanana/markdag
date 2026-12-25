@@ -1,0 +1,35 @@
+kind: 正常
+checks: >-
+    検索を閉じているときの GUI 編集のキー (矢印、X、Enter、⌘Z) は、検索を付けない図と同じに動く。
+    1 度開いて何も打たずに閉じたあとも同じ
+spec:
+    - 変えないこと: 検索を開いていないときの図の見た目、配置、キー、GUI 編集の動き
+steps:
+    - look: true
+      expect: { same_as_off: { fields: [drawing, transform, focus, mode, selection, tool] } }
+    - search: ''
+    - key: Escape
+      expect: { search_bar: closed, selection: none }
+    - click: { node: 看板の発注 }
+    - key: ArrowDown
+    - key: x
+      expect:
+          selection: 'nodes:決済の契約'
+          same_as_off:
+              steps:
+                  - click: { node: 看板の発注 }
+                  - key: ArrowDown
+                  - key: x
+              fields: [source, changes, selection, focus, tool, input]
+    - key: mod+z
+    - key: Enter
+      expect:
+          source: input.md
+          same_as_off:
+              steps:
+                  - click: { node: 看板の発注 }
+                  - key: ArrowDown
+                  - key: x
+                  - key: mod+z
+                  - key: Enter
+              fields: [source, changes, selection, focus, tool, input, input_value]

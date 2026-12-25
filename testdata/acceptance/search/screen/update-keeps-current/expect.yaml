@@ -1,0 +1,19 @@
+kind: 正常
+checks: >-
+    検索の間に文書が変わったら探し直す。今の一致がまだ一致していれば今の一致のまま。
+    検索で開いた枝の中にいて、続けて何度変わっても、図は動かさない
+spec:
+    - 既定 U8: 探し直す
+    - 既定 U8: 今の一致のノードがまだ一致していれば今の一致のまま
+    - 既定 U8: どちらも図は動かさない
+undecided: [U8, U95]
+steps:
+    - search: 見積もり
+    - key: Enter
+      expect: { count: 2 / 2, current: 照明の見積もり, folded: [] }
+    - update: added.md
+      expect: { count: 2 / 3, current: 照明の見積もり, rows: [見積もりの比較, 照明の見積もり, 見積もりの承認], folded: [], map: still }
+    - update: input.md
+      expect: { count: 2 / 2, current: 照明の見積もり, folded: [], map: still }
+    - update: added.md
+      expect: { count: 2 / 3, current: 照明の見積もり, folded: [], map: still }

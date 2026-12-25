@@ -1,0 +1,10 @@
+kind: 境界
+checks: 単体 HTML を作るときに search の値を false で渡すと検索は付かず、⌘F はブラウザの検索に任せる
+spec:
+    - 既定 U2: 'オプション search: false で切れる'
+undecided: [U2]
+mount: { search: false }
+steps:
+    - hover: { empty: true }
+    - key: mod+f
+      expect: { search_bar: closed, left_to_browser: true }

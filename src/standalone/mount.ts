@@ -9,10 +9,14 @@ import type { IconResolver } from '../view/icon-resolver';
 import { buildModel, renderDocument, type Diagnostic, type GraphModel } from '../model/model';
 import { replaceLeadingMark, toggleTask, type OutlineNode, type ParsedDocument, type TaskMark } from '../parse/document';
 import { nextTaskMark, taskMarkOf, taskStateOf } from '../parse/task';
+import { attachSearch } from '../search/attach';
 import { MarkdagView, type ViewHooks, type ViewOptions, type ViewTransform } from '../view/view';
 
 // 開いた先で効く表示の指定。見る人が変えられるものだけで、配置の差し替えのような関数は持てない
-export type StandaloneViewOptions = Partial<Pick<ViewOptions, 'theme' | 'details' | 'legend' | 'animate'>>;
+export type StandaloneViewOptions = Partial<Pick<ViewOptions, 'theme' | 'details' | 'legend' | 'animate'>> & {
+    // 図の中の検索 (⌘F、macOS 以外は Ctrl+F) を使うか。既定は true。false では ⌘F をブラウザの検索に任せる
+    search?: boolean;
+};
 
 // タスクのクリックの扱い。readonly は何も変えない。scratch はページの中だけで切り替わり、保存はしない
 export type StandaloneTasks = 'readonly' | 'scratch';
@@ -173,17 +177,19 @@ export async function mountStandalone(container: HTMLElement, data: StandaloneDa
         bridge.setDocument(current, model, fit);
     };
 
+    const { search = true, ...viewOptions } = data.view ?? {};
     const view = new MarkdagView(container, bridge.viewHooks);
     bridge.attach(view);
     container.dataset.tasks = tasks;
     if (container.clientHeight === 0) container.style.height = FALLBACK_HEIGHT;
     // 開閉の復元と最初の位置決めは動かさずに済ませ、そのあとで指定どおりの動きに戻す
-    view.setOptions({ ...data.view, animate: false });
+    view.setOptions({ ...viewOptions, animate: false });
     draw(false);
     if (data.state?.folded) view.setFolded(data.state.folded);
     if (data.state?.transform) view.setTransform(data.state.transform);
     else view.fit();
-    view.setOptions({ animate: data.view?.animate ?? true });
+    view.setOptions({ animate: viewOptions.animate ?? true });
+    if (search) attachSearch(view);
 
     return {
         view,

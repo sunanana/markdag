@@ -1,0 +1,14 @@
+kind: 境界
+checks: 0 件のときは「0 件」と出し、図は薄くせず動かさない。文字を全部消したら、件数も色も出さない
+spec:
+    - 件数と順番: 0 件なら「0 件」と出し、図は薄くせず、図も動かさない
+    - 件数と順番: 何も打っていなければ何も出さない
+steps:
+    - search: 決済
+      expect: { count: 1 / 1, faded: others }
+    - retype: 配送
+      expect: { count: 0 件, current: none, rows: [], faded: none, lines_faded: false, map: still }
+    - retype: 決済
+      expect: { count: 1 / 1, faded: others }
+    - retype: ''
+      expect: { count: '', current: none, rows: [], faded: none, lines_faded: false, colored: { 決済の契約: [] }, map: still }

@@ -1,0 +1,23 @@
+kind: 境界
+checks: >-
+    検索を開く前に選んでいたノードも、前の検索の間に選び直したノードも、「検索の間に選び直した」には数えない。
+    どちらのあとでも、Esc で閉じると今の一致のノードを選ぶ
+spec:
+    - GUI 編集: Esc で閉じると、今の一致のノードを選んだ状態にし
+    - 既定 U10: 使う人が選んだものを残す
+undecided: [U9, U10, U35]
+steps:
+    - click: { node: 看板の発注 }
+      expect: { selection: 'nodes:看板の発注' }
+    - search: 決済
+      expect: { count: 1 / 2, current: 決済の契約 }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'nodes:決済の契約', focus: diagram }
+    - search: 決済
+    - click: { node: 看板の発注 }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'nodes:看板の発注' }
+    - search: 決済
+      expect: { count: 1 / 2, current: 決済の契約 }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'nodes:決済の契約', focus: diagram }

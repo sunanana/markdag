@@ -1,0 +1,12 @@
+kind: 境界
+checks: 数式の中の文字と、ロゴの中の文字 (SVG の題名) は探さない。同じノードのほかの文字は見つかる
+spec:
+    - 文字の比べ方: 数式とロゴの中、コメント、記法の印
+mount: { logos: { 'simple-icons:github': github.svg } }
+steps:
+    - search: mc
+      expect: { count: 0 件 }
+    - retype: GitHub
+      expect: { count: 0 件 }
+    - retype: 手順
+      expect: { count: 1 / 1, rows: [手順を上げる] }

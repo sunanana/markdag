@@ -1,0 +1,12 @@
+kind: 正常
+checks: 名前の入力中に ⌘F を押すと、入力した名前を確定してから検索を開く。変えたあとの名前で見つかる
+spec:
+    - GUI 編集: 名前の入力中に ⌘F を押したら、入力した名前を確定してから検索を開く
+steps:
+    - dblclick: { node: 看板の発注 }
+      expect: { input: name, input_value: 看板の発注 }
+    - retype: 看板と決済の案内
+    - key: mod+f
+      expect: { source: renamed.md, changes: 1, input: none, search_bar: open, focus: search, left_to_browser: false }
+    - type: 決済
+      expect: { count: 1 / 2, rows: [看板と決済の案内, 決済の契約] }

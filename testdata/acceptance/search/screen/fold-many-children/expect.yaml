@@ -1,0 +1,12 @@
+kind: 境界
+checks: 子の多い枝が開いたり閉じ直したりして配置が大きく変わっても、移る先のノードは画面の中にある
+spec:
+    - 枝の開閉: 開け閉めで配置が変わっても、移る先のノードは画面の中にある
+mount: { size: [1000, 400] }
+steps:
+    - search: 差異
+      expect: { count: 2 / 2, current: 差異の承認, folded: [東の倉庫], in_view: [差異の承認] }
+    - key: Enter
+      expect: { count: 1 / 2, current: 差異の記録, folded: [], in_view: [差異の記録] }
+    - key: Enter
+      expect: { count: 2 / 2, current: 差異の承認, folded: [東の倉庫], in_view: [差異の承認] }

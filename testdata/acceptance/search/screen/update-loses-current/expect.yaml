@@ -1,0 +1,11 @@
+kind: 境界
+checks: 文書が変わって今の一致が一致しなくなったら、今の一致をなくし、件数だけ出す。ほかの一致へ勝手に移らず、図も動かさない
+spec:
+    - 既定 U8: 今の一致のノードがまだ一致していれば今の一致のまま
+    - 既定 U8: どちらも図は動かさない
+undecided: [U8, U94, U95]
+steps:
+    - search: 決済
+      expect: { count: 1 / 2, current: 決済の契約 }
+    - update: renamed.md
+      expect: { count: 1 件, current: none, rows: [決済の試し], map: still, search_bar: open }

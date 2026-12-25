@@ -1,0 +1,31 @@
+kind: 正常
+checks: >-
+    検索バーは図の右上に出る。中身は、入力欄、件数、前へ、次へ、閉じる、切り替え 2 つ、一致の一覧。
+    切り替えは「詳細も探す」「畳まれているノードも探す」のチェックボックスで、どちらも初めは入っている
+spec:
+    - 検索バー: 図の右上に置く
+    - 検索バー: 中身は、入力欄、件数、前へ、次へ、閉じる、切り替え 2 つ、一致の一覧
+    - 決まったこと: 検索の切り替えを 2 つ置く
+    - 決まったこと: どちらも既定はオン
+    - 決まったこと: 一致の一覧を検索バーの下に出す
+    - 件数と順番: 何も打っていなければ何も出さない
+    - 既定 U3: 入力欄の下の行に、チェックボックスを 2 つ
+    - 既定 U3: 「詳細も探す」「畳まれているノードも探す」
+undecided: [U3]
+steps:
+    - look: true
+      expect: { search_bar: closed }
+    - search: ''
+      expect:
+          search_bar: open
+          bar_corner: 右上
+          text: ''
+          count: ''
+          checkboxes: { 詳細も探す: true, 畳まれているノードも探す: true }
+    - type: 決済
+      expect:
+          bar_corner: 右上
+          bar_parts: [入力欄, 件数, 前へ, 次へ, 閉じる, 詳細も探す, 畳まれているノードも探す, 一覧]
+          checkboxes_below_input: true
+          list_below_input: true
+          rows: [決済の契約]

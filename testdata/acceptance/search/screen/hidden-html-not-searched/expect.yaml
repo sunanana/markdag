@@ -1,0 +1,12 @@
+kind: 境界
+checks: >-
+    Markdown に直に書いた HTML のうち、hidden の付いた要素の中と、閉じた details の中は探さない。
+    閉じた details の見出し (summary) と、open の付いた details の中は探す
+spec:
+    - 文字の比べ方: 探すのは画面に出る文字
+undecided: [U120]
+steps:
+    - search: 決済
+      expect: { count: 1 / 2, rows: [支払いの画面, 決済の記録], current: 支払いの画面, popover: 支払いの画面, popover_colored: [決済] }
+    - retype: 請求の控え
+      expect: { count: 1 / 1, rows: [書類の発行], popover: 書類の発行, popover_colored: [請求の控え] }

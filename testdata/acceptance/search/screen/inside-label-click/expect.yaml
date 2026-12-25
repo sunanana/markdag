@@ -1,0 +1,10 @@
+kind: 正常
+checks: 「中に N 件」を押すと、その枝の中の最初の一致へ移って枝を開く。ほかの閉じた枝は閉じたまま
+spec:
+    - 検索バー: 「中に N 件」の印を押すと、その枝の中の最初の一致へ移る
+    - 決まったこと: 閉じた枝の中の一致は、枝の所に件数の印
+steps:
+    - search: 見積もり
+      expect: { count: 1 / 4, current: 見積もりの比較, insides: { 内装: 中に 2 件, 広告: 中に 1 件 } }
+    - click: { inside: 内装 }
+      expect: { count: 2 / 4, current: 照明の見積もり, folded: [広告], insides: { 広告: 中に 1 件 }, in_view: [照明の見積もり] }

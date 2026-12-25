@@ -1,0 +1,15 @@
+kind: 正常
+checks: >-
+    長い名前でも、一覧の行の中に、色の付いた一致した文字が見える。
+    一致の終わりが頭から全角 14 字までに入れば名前を頭から出し、入らなければ一致の前に全角 6 字ぶんを残して「…」で切る
+spec:
+    - 検索バー: 一覧の 1 行は、名前
+undecided: [U122]
+steps:
+    - search: 決済
+      expect:
+          count: 1 / 3
+          row_details:
+              取引先から届いた請求書の内容を確かめてから月末までに決済の担当へ回す: { badges: [詳細], name: …ら月末までに決済の担当へ回す, colored: [決済], colored_in_view: true }
+              受け取った書類を綴じたら決済の担当へ回し、控えを本棚の右の端に置く: { badges: [詳細], name: 受け取った書類を綴じたら決済の担当へ回し、控えを本棚の右の端に置く, colored: [決済], colored_in_view: true }
+              Notes on the new checkout flow and the 決済の画面の一覧: { badges: [], name: …low and the 決済の画面の一覧, colored: [決済], colored_in_view: true }

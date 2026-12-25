@@ -1,0 +1,20 @@
+kind: 境界
+checks: 使う人が「i」の印を押して自分で開いた吹き出しは、検索を閉じても残る。検索を開く前に開いたものも、検索の間に開いたものも同じ
+spec:
+    - 決まったこと: 検索が開いた詳細 (吹き出し) は、検索バーと一緒に閉じる
+undecided: [U34, U96]
+steps:
+    - click: { info: 会場の下見 }
+      expect: { popover: 会場の下見 }
+    - search: 申請
+      expect: { count: 1 / 1, current: 電気の申請, popover: 会場の下見 }
+    - key: Escape
+      expect: { search_bar: closed, popover: 会場の下見 }
+    - key: Escape
+      expect: { popover: none }
+    - search: 申請
+      expect: { count: 1 / 1, popover: none }
+    - click: { info: 会場の下見 }
+      expect: { search_bar: open, popover: 会場の下見 }
+    - click: { button: 閉じる }
+      expect: { search_bar: closed, popover: 会場の下見 }

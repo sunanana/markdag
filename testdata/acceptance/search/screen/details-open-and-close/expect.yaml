@@ -1,0 +1,17 @@
+kind: 正常
+checks: >-
+    移った先の詳細に一致があれば、名前も一致していても吹き出しを開く。一致が名前だけなら、詳細があっても開かない。
+    ほかの一致へ移ると、前の吹き出しは閉じる
+spec:
+    - 決まったこと: 移った先の詳細に一致があれば、詳細 (吹き出し) を開いて見せる
+    - 決まったこと: ほかの一致へ移ったら、その詳細は閉じる
+    - 詳細: 名前と詳細の両方が一致していても、移ったら吹き出しを開く
+    - 詳細: 一致が名前だけなら開かない
+undecided: [U5]
+steps:
+    - search: 決済
+      expect: { count: 1 / 3, current: 決済の契約, popover: 決済の契約, popover_colored: [決済] }
+    - key: Enter
+      expect: { count: 2 / 3, current: 決済の試し, popover: none }
+    - key: Enter
+      expect: { count: 3 / 3, current: 店舗の配置, popover: 店舗の配置, popover_colored: [決済] }

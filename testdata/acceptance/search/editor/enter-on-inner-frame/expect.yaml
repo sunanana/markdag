@@ -1,0 +1,12 @@
+kind: 境界
+checks: 枠の入れ子の内側の枠へ移ってから Esc で閉じると、外側ではなく内側のグループを選ぶ。Enter でそのグループの名前の入力が開く
+spec:
+    - GUI 編集: 今の一致がグループの枠なら、ノードは選ばない
+undecided: [U127]
+steps:
+    - search: 決済
+      expect: { count: 1 / 1, current: 枠:決済の台の係 }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'group:till', focus: diagram }
+    - key: Enter
+      expect: { input: group-name, input_value: 決済の台の係 }

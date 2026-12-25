@@ -1,0 +1,27 @@
+kind: 境界
+checks: >-
+    検索の間に使う人がほかの枝を閉じると、検索が一時的に開いた枝も開いたままの形が、アプリへ byUser: true で届く。
+    検索を閉じたときの開閉がその形と違えば、もう 1 回 byUser: true で知らせ、同じなら知らせない
+spec:
+    - 既定 U11: 検索が一時的に開け閉めした分は byUser を false にする
+    - 既定 U11: 閉じて枝が残ったときは、残った開閉を byUser を true にして 1 回知らせる
+    - 枝の開閉: 閉じたとき (Esc、閉じるボタン)、その時点の見える開閉が
+undecided: [U11, U119]
+steps:
+    - search: 決済
+    - key: Enter
+      expect: { count: 2 / 3, current: 決済の台の設置, folded: [] }
+    - click: { fold: 宣伝 }
+      expect: { fold_notices: [{ by_user: true, folded: [宣伝] }] }
+    - click: { button: 次へ }
+      expect: { count: 3 / 3, current: 決済の試し, folded: [内装, 宣伝], notices_by_user: 0 }
+    - click: { button: 閉じる }
+      expect: { search_bar: closed, folded: [内装, 宣伝], fold_notices: [{ by_user: true, folded: [内装, 宣伝] }] }
+    - click: { fold: 宣伝 }
+      expect: { fold_notices: [{ by_user: true, folded: [内装] }] }
+    - search: 決済の台
+      expect: { count: 1 / 1, current: 決済の台の設置, folded: [] }
+    - click: { fold: 宣伝 }
+      expect: { fold_notices: [{ by_user: true, folded: [宣伝] }] }
+    - click: { button: 閉じる }
+      expect: { search_bar: closed, folded: [宣伝], fold_notices: [] }

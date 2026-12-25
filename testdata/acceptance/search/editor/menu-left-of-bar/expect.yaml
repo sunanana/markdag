@@ -1,0 +1,26 @@
+kind: 正常
+checks: >-
+    検索バーの近くのノードを選んで、ノードの上に出るコンテキストメニューが検索バーに重なるときは、メニューが検索バーの左へずれ、ボタンが全部押せる。
+    検索を閉じると、検索を付けない図と同じ所に戻り、開き直すと、またずれる
+spec:
+    - GUI 編集: コンテキストメニューが検索バーに重なるときは、検索バーの左へずらす
+undecided: [U10, U103]
+mount: { size: [1280, 700] }
+steps:
+    - search: ごみ
+      expect: { count: 1 / 1, current: ごみ箱の置き場所 }
+    - place: { node: 広場の使用許可, at: [0.85, 0.24] }
+      expect: { in_view: [広場の使用許可] }
+    - click: { node: 広場の使用許可 }
+      expect: { selection: 'nodes:広場の使用許可', search_bar: open, menu_usable: true, menu_side: above, menu_left_of_bar: true }
+    - key: Escape
+      expect:
+          search_bar: closed
+          selection: 'nodes:広場の使用許可'
+          same_as_off:
+              steps:
+                  - place: { node: 広場の使用許可, at: [0.85, 0.24] }
+                  - click: { node: 広場の使用許可 }
+              fields: [drawing]
+    - key: mod+f
+      expect: { search_bar: open, selection: 'nodes:広場の使用許可', menu_usable: true, menu_side: above, menu_left_of_bar: true }

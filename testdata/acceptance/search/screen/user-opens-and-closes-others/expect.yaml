@@ -1,0 +1,18 @@
+kind: 正常
+checks: 検索の間に使う人が自分で開けた枝と閉じた枝は、ほかの一致へ移っても、検索を閉じても、使う人がした形のまま
+spec:
+    - 枝の開閉: 検索の間に、使う人が自分で枝を開けたら、移っても閉じ直さない
+    - 枝の開閉: 「使う人が畳んでいる枝」は、検索を開いたときの開閉に
+steps:
+    - search: 見積もり
+      expect: { count: 1 / 3, current: 見積もりの比較, folded: [内装] }
+    - click: { fold: 内装 }
+      expect: { count: 1 / 3, current: 見積もりの比較, folded: [], insides: {} }
+    - click: { fold: 採用 }
+      expect: { count: 1 / 3, current: 見積もりの比較, folded: [採用] }
+    - click: { button: 次へ }
+      expect: { count: 2 / 3, current: 照明の見積もり, folded: [採用] }
+    - click: { button: 次へ }
+      expect: { count: 3 / 3, current: 見積もりの承認, folded: [採用] }
+    - click: { button: 閉じる }
+      expect: { folded: [採用] }

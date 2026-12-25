@@ -1,0 +1,16 @@
+kind: 境界
+checks: >-
+    文書に項目が 1 つ足されたとき、閉じたままになるのは、今の一致が中にある枝だけ。
+    使う人が開け閉めしたほかの枝は、検索を付けない図と同じに、文書に書いた初めの開閉に戻る
+spec:
+    - 枝の開閉: 検索で開いた枝を使う人が閉じたあとで文書が書き換わっても、その枝は閉じたままにする
+undecided: [U105]
+steps:
+    - search: 電気の当番
+      expect: { count: 1 / 1, current: 電気の当番, folded: [前日] }
+    - click: { fold: 当日 }
+    - click: { fold: 片付け }
+    - click: { fold: 前日 }
+      expect: { folded: [当日, 片付け] }
+    - update: added.md
+      expect: { count: 1 / 1, current: 電気の当番, folded: [前日, 当日], insides: { 当日: 中に 1 件 }, drawn: [ごみの回収, 会計の報告] }

@@ -1,0 +1,12 @@
+kind: 正常
+checks: 小さい図で件数だけの丸になった印を押しても、その枝の中の最初の一致へ移る。枝を開き、等倍まで拡大する
+spec:
+    - 検索バー: 「中に N 件」の印を押すと、その枝の中の最初の一致へ移る
+    - 検索バー: 図を小さくして、ノードの名前が画面で
+    - 決まったこと: 拡大するのは画面で
+steps:
+    - search: 電気
+    - place: { node: 屋台, at: [0.4, 0.5], zoom: 0.5 }
+      expect: { insides: { 当日: '2', 片付け: '1' }, inside_dots: [当日, 片付け] }
+    - click: { inside: 当日 }
+      expect: { count: 1 / 5, current: 電気の当番, folded: [片付け], map: enlarged, zoom: 1, in_view: [電気の当番], insides: { 片付け: 中に 1 件 }, inside_dots: [] }

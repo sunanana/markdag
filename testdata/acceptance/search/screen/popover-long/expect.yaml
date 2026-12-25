@@ -1,0 +1,9 @@
+kind: 境界
+checks: 吹き出しが画面より長いときは、中をスクロールして、一致した文字を見せる。吹き出しは図からはみ出さない
+spec:
+    - 詳細: 吹き出しが画面より長いときは、中をスクロールして一致した文字を見せる
+undecided: [U5, U63]
+mount: { size: [1000, 400] }
+steps:
+    - search: 切り戻し
+      expect: { count: 1 / 1, current: 当日の作業, popover: 当日の作業, in_view: [当日の作業], popover_in_view: true, match_in_view: true }

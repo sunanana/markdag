@@ -1,0 +1,14 @@
+kind: 正常
+checks: 移る先の全体が見えていれば、図は動かさない。画面の外にあれば、見える所まで動かし、倍率は変えない
+spec:
+    - 決まったこと: 図は、移る先が画面の外にあるときだけ動かす
+    - キー: Enter、↓ (入力欄)
+steps:
+    - search: 荷物
+      expect: { count: 1 / 2, current: 荷物の下見, map: still }
+    - key: Enter
+      expect: { count: 2 / 2, current: 荷物の搬入, map: still }
+    - place: { node: 荷物の下見, at: [0.3, -0.5] }
+      expect: { out_of_view: [荷物の下見] }
+    - key: Enter
+      expect: { count: 1 / 2, current: 荷物の下見, map: panned, in_view: [荷物の下見] }

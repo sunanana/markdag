@@ -1,0 +1,14 @@
+kind: 境界
+checks: 図の幅が狭く、コンテキストメニューが検索バーの左に入らないときは、メニューがノードの下に出て、ボタンが全部押せる
+spec:
+    - GUI 編集: コンテキストメニューが検索バーに重なるときは、検索バーの左へずらす
+    - GUI 編集: 左に入らないときは、ノードの下に出す
+undecided: [U103]
+mount: { size: [900, 700] }
+steps:
+    - search: ごみ
+      expect: { count: 1 / 1, current: ごみ箱の置き場所 }
+    - place: { node: 広場の使用許可, at: [0.75, 0.24] }
+      expect: { in_view: [広場の使用許可] }
+    - click: { node: 広場の使用許可 }
+      expect: { selection: 'nodes:広場の使用許可', search_bar: open, menu_usable: true, menu_side: below }

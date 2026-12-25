@@ -1,0 +1,20 @@
+kind: 境界
+checks: >-
+    動いている途中でもう 1 回 Enter を押すと、その途中の位置から次の一致へ向かう (1 回目の Enter の移る先「看板の明かりをつける」は、一度も見える所に来ない)。
+    着く所は、1 回ずつ動き終わるのを待ったときと同じ
+spec:
+    - 決まったこと: 枝の開閉を伴わない移動は、0.25 秒で動いて見せる
+undecided: [U97, U98]
+mount: { size: [700, 400] }
+steps:
+    - place: { node: 看板の場所を決める, at: [0.5, 0.5], zoom: 2 }
+    - search: 看板
+      expect: { count: 1 / 2, current: 看板の場所を決める }
+    - key: Enter
+      expect: { count: 2 / 2, current: 看板の明かりをつける, in_view: [看板の明かりをつける], out_of_view: [看板の場所を決める] }
+    - key: Enter
+      expect: { count: 1 / 2, current: 看板の場所を決める, in_view: [看板の場所を決める], out_of_view: [看板の明かりをつける] }
+    - key: Enter
+      times: 2
+      midway: true
+      expect: { count: 1 / 2, current: 看板の場所を決める, map: still, travel: shown, never_in_view: [看板の明かりをつける] }

@@ -1,0 +1,13 @@
+kind: 正常
+checks: 検索が開いた吹き出しは、検索バーと一緒に閉じる。Esc で閉じても、「閉じる」ボタンで閉じても同じ
+spec:
+    - 決まったこと: 検索が開いた詳細 (吹き出し) は、検索バーと一緒に閉じる
+steps:
+    - search: 電気
+      expect: { count: 1 / 1, current: 屋台の募集, popover: 屋台の募集 }
+    - key: Escape
+      expect: { search_bar: closed, popover: none }
+    - search: 電気
+      expect: { search_bar: open, popover: 屋台の募集 }
+    - click: { button: 閉じる }
+      expect: { search_bar: closed, popover: none }

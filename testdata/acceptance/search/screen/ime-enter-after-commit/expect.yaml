@@ -1,0 +1,15 @@
+kind: 境界
+requires: [ime]
+checks: 変換を確定した Enter が、確定のあとに遅れて届いても、次へ移らない (届く順はブラウザで違う)。そのあとの普通の Enter では次へ移る
+spec:
+    - キー: 変換を確定する Enter で次へ移らない
+    - キー: 変換を確定したら、その文字で検索する
+steps:
+    - search: ''
+    - compose: 決済
+    - compose: { commit: 決済 }
+      expect: { count: 1 / 2, current: 決済の契約 }
+    - compose_key: Enter
+      expect: { text: 決済, count: 1 / 2, current: 決済の契約 }
+    - key: Enter
+      expect: { count: 2 / 2, current: 決済の試し }

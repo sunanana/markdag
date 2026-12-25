@@ -1,0 +1,16 @@
+kind: 正常
+checks: >-
+    検索の間に使う人がほかのノードを選び直したら、図にフォーカスがあるときの Esc で検索が閉じ、使う人が選んだものが残る。
+    今の一致のノードは選び直さない
+spec:
+    - 既定 U9: 検索が開いていれば、検索を閉じる
+    - 既定 U10: 使う人が選んだものを残す
+    - 既定 U10: 今の一致のノードを選び直さない
+undecided: [U9, U10, U35]
+steps:
+    - search: 決済
+      expect: { current: 決済の契約 }
+    - click: { node: 看板の発注 }
+      expect: { search_bar: open, current: 決済の契約, selection: 'nodes:看板の発注', focus: diagram }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'nodes:看板の発注' }

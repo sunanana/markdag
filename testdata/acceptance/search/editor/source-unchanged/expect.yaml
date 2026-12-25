@@ -1,0 +1,13 @@
+kind: 正常
+checks: GUI 編集でも、検索して移り、枝と詳細を開き、閉じるだけでは、元の Markdown は変わらず、onChange は呼ばれない
+spec:
+    - 変えないこと: 元の Markdown
+    - 変えないこと: 検索しても、元の Markdown も onChange も変わらない
+undecided: [U5]
+steps:
+    - search: 決済
+      expect: { popover: 決済の契約 }
+    - key: Enter
+      expect: { current: 決済の台の設置, folded: [] }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'nodes:決済の台の設置', source: input.md, changes: 0 }

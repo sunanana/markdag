@@ -1,0 +1,11 @@
+kind: 正常
+checks: 詳細に一致があるノードの「i」の印は、移る前から一致の色になる。詳細に一致のないノードの「i」の印は変わらない
+spec:
+    - 詳細: 詳細に一致があるノードの「i」の印を、一致の色にする
+steps:
+    - look: true
+      expect: { info_colored: [] }
+    - search: 決済
+      expect: { current: 決済の契約, popover: none, info_colored: [店舗の配置] }
+    - key: Escape
+      expect: { info_colored: [] }

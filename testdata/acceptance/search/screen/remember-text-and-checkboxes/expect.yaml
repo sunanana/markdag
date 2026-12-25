@@ -1,0 +1,17 @@
+kind: 正常
+checks: 打った文字と切り替えは、検索を閉じて開き直しても残る。ページを開き直すと、文字なし、両方オンに戻る
+spec:
+    - 既定 U4: 図を表示している間は、閉じて開き直しても覚える
+    - 既定 U4: ページを開き直すと既定 (両方オン、文字なし) に戻る
+undecided: [U4, U25, U32]
+steps:
+    - search: 決済
+    - click: { checkbox: 詳細も探す }
+      expect: { count: 1 / 1 }
+    - key: Escape
+    - key: mod+f
+      expect: { text: 決済, checkboxes: { 詳細も探す: false, 畳まれているノードも探す: true }, count: 1 / 1 }
+    - reload: true
+    - hover: { empty: true }
+    - key: mod+f
+      expect: { text: '', checkboxes: { 詳細も探す: true, 畳まれているノードも探す: true }, count: '' }

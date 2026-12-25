@@ -1,0 +1,15 @@
+kind: 正常
+checks: >-
+    一覧の行には、一致した所に色の付いた名前、どこに一致したかの印、親の道筋、詳細の前後の文 (2 行まで) が出る。
+    詳細に 2 か所あれば「詳細に 2 か所」と出る。親がルートだけなら道筋は出ない
+spec:
+    - 検索バー: 一覧の 1 行は、名前
+    - 検索バー: 詳細の中に 2 か所以上あれば「詳細に N か所」
+steps:
+    - search: 決済
+      expect:
+          rows: [支払いの画面, 決済の取り消し, 決済会社の契約]
+          row_details:
+              支払いの画面: { badges: [詳細], path: 開発 › Web, excerpt: 決済が終わったら, excerpt_lines: 2, places: 詳細に 2 か所, colored: [] }
+              決済の取り消し: { badges: [], path: 開発 › 受付, places: '', colored: [決済] }
+              決済会社の契約: { badges: [], path: '', colored: [決済] }

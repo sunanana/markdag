@@ -110,7 +110,7 @@ describe('文書の指定の比べ方 (sameEditorSettings)', () => {
 });
 
 // EditorOptions のうち render から受け取る欄
-type RenderKeys = 'theme' | 'animate' | 'injectStyle' | 'types' | 'icons' | 'resolveIcon' | 'hookRefs' | 'hooks' | 'onDiagnostic' | 'onHookError' | 'onFoldChange' | 'onTransform' | 'onLayout';
+type RenderKeys = 'theme' | 'animate' | 'injectStyle' | 'types' | 'icons' | 'resolveIcon' | 'hookRefs' | 'hooks' | 'search' | 'onDiagnostic' | 'onHookError' | 'onFoldChange' | 'onTransform' | 'onLayout';
 // EditorOptions と MarkdagEditor の欄の全部。これ以外の欄 (編集できる範囲、凡例の初めの開閉、モードの記憶、selectAtLine、getModeSetting) は持たない
 type DesignedOptionKeys = RenderKeys | 'mode' | 'onChange' | 'onModeChange' | 'onSelectionChange';
 type DesignedEditorKeys = 'view' | 'diagnostics' | 'getSource' | 'setSource' | 'getMode' | 'setMode' | 'getSelection' | 'undo' | 'redo' | 'setTheme' | 'fit' | 'destroy';

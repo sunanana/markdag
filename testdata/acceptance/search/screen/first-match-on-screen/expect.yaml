@@ -1,0 +1,19 @@
+kind: 正常
+checks: >-
+    打ったときの最初の一致は、画面に全体が見えている一致のうち文書の順で最初のもの (先頭の一致は画面の外にある)。
+    見えている一致が 1 つもなければ、文書の順で最初のものへ移る
+spec:
+    - 件数と順番: 打ったときの最初の一致は、画面に全体が見えている一致のうち
+    - 件数と順番: なければ文書の順で最初のもの
+    - 決まったこと: 図は、移る先が画面の外にあるときだけ動かす
+mount: { size: [1000, 500] }
+steps:
+    - place: { node: 荷物の搬入, at: [0.3, 0.6], zoom: 2 }
+      expect: { in_view: [荷物の搬入], out_of_view: [荷物の下見] }
+    - search: 荷物
+      expect: { count: 2 / 3, current: 荷物の搬入, map: still }
+    - key: Escape
+    - place: { node: 荷物の搬入, at: [-2, 0.6], zoom: 2 }
+      expect: { out_of_view: [荷物の下見, 荷物の搬入, 荷物の開梱] }
+    - search: 荷物
+      expect: { count: 1 / 3, current: 荷物の下見, in_view: [荷物の下見] }

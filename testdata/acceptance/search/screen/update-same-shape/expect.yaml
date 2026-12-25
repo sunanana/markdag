@@ -1,0 +1,20 @@
+kind: 境界
+checks: >-
+    外からの差し替えで木の形が同じまま行が入れ替わったら、前と同じ名前のノードを今の一致のままにする。
+    名前を書き換えただけなら、同じ所のノードのまま。図は動かさない
+spec:
+    - 既定 U8: 今の一致のノードがまだ一致していれば今の一致のまま
+    - 既定 U8: どちらも図は動かさない
+undecided: [U8, U116]
+steps:
+    - search: 決済
+    - key: Enter
+      expect: { count: 2 / 2, current: 決済の試し }
+    - update: shifted.md
+      expect: { count: 2 / 2, current: 決済の試し, rows: [決済の契約, 決済の試し], map: still }
+    - update: input.md
+      expect: { count: 2 / 2, current: 決済の試し, map: still }
+    - update: swapped.md
+      expect: { count: 1 / 2, current: 決済の試し, rows: [決済の試し, 決済の契約], map: still }
+    - update: renamed.md
+      expect: { count: 1 / 2, current: 決済の練習, rows: [決済の練習, 決済の契約], map: still }

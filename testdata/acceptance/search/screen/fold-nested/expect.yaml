@@ -1,0 +1,15 @@
+kind: 境界
+checks: 閉じた枝の中に閉じた枝があるとき、今の一致までの枝だけを開く。移るたびに「中に N 件」の場所と数が変わる
+spec:
+    - 枝の開閉: 検索している間に畳まれて見える枝
+    - 決まったこと: 移った先が閉じた枝の中なら、枝を開いて見せる
+    - 決まったこと: ほかの一致へ移ったら、検索で開いた枝は閉じ直す
+steps:
+    - search: 予約
+      expect: { count: 1 / 3, current: 会場の予約, folded: [教材, 動画], insides: { 教材: 中に 2 件 } }
+    - key: Enter
+      expect: { count: 2 / 3, current: 印刷所の予約, folded: [動画], insides: { 動画: 中に 1 件 } }
+    - key: Enter
+      expect: { count: 3 / 3, current: 撮影場所の予約, folded: [], stays_open: [教材], insides: {} }
+    - key: Enter
+      expect: { count: 1 / 3, current: 会場の予約, folded: [教材, 動画], insides: { 教材: 中に 2 件 } }

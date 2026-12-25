@@ -1,0 +1,17 @@
+kind: 正常
+checks: >-
+    枝の開閉を伴わない移動は、途中の位置を見せながら動いて、移る先が見える所に着く。
+    Enter で移ったときも、一覧の行を押して移ったときも同じ
+spec:
+    - 決まったこと: 枝の開閉を伴わない移動は、0.25 秒で動いて見せる
+    - 決まったこと: 図は、移る先が画面の外にあるときだけ動かす
+undecided: [U97]
+steps:
+    - place: { node: 看板の場所を決める, at: [0.5, 0.5], zoom: 2 }
+      expect: { in_view: [看板の場所を決める], out_of_view: [看板の明かりをつける] }
+    - search: 看板
+      expect: { count: 1 / 2, current: 看板の場所を決める, map: still }
+    - key: Enter
+      expect: { count: 2 / 2, current: 看板の明かりをつける, map: panned, travel: shown, in_view: [看板の明かりをつける] }
+    - click: { row: 看板の場所を決める }
+      expect: { count: 1 / 2, current: 看板の場所を決める, map: panned, travel: shown, in_view: [看板の場所を決める] }

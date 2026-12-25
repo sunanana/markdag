@@ -1,0 +1,12 @@
+kind: 正常
+checks: 今の一致のノードをほかの親へドラッグして付け替えても、付け替えたあとのノードが今の一致のまま。件数の番号は新しい並びで数える
+spec:
+    - 既定 U8: 探し直す
+    - 既定 U8: 今の一致のノードがまだ一致していれば今の一致のまま
+undecided: [U8, U117]
+steps:
+    - search: 決済
+    - key: Enter
+      expect: { count: 2 / 3, current: 決済の契約 }
+    - drag: { from: { node: 決済の契約 }, to: { node: 宣伝 } }
+      expect: { source: moved.md, count: 3 / 3, current: 決済の契約, rows: [決済の台の設置, 決済の試し, 決済の契約] }

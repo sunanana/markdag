@@ -1,0 +1,10 @@
+kind: 誤り
+checks: 検索のためのキーは frontmatter にない。書いても、公開したバージョンと同じに知らないキーの警告が出るだけで、検索は使える
+spec:
+    - 変えないこと: 検索のためのキーを frontmatter に足さない
+    - 変えないこと: Markdown の記法と frontmatter のキー、診断
+steps:
+    - look: true
+      expect: { diagnostics: [{ code: option-unknown, severity: warning }], same_as_off: { fields: [diagnostics] } }
+    - search: 決済
+      expect: { search_bar: open, count: 1 / 1, diagnostics: [{ code: option-unknown, severity: warning }] }

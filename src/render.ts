@@ -6,6 +6,7 @@ import { createRenderBridge } from './bridge';
 import type { HookEvent, HookModule } from './model/hooks';
 import { renderDocument, type Diagnostic, type ModelOptions } from './model/model';
 import { toggleTask, type ParsedDocument } from './parse/document';
+import { attachSearch } from './search/attach';
 import styleSheet from './style.css?inline';
 import type { IconResolver } from './view/icon-resolver';
 import { MarkdagView, type ViewHooks, type ViewOptions } from './view/view';
@@ -13,6 +14,8 @@ import { MarkdagView, type ViewHooks, type ViewOptions } from './view/view';
 export interface RenderOptions extends Partial<ViewOptions>, ModelOptions, Pick<ViewHooks, 'onFoldChange' | 'onLayout' | 'onTransform'> {
     // 図のスタイルシートを、ページの head に差し込むか。自分でスタイルシートを読み込むページでは false にする
     injectStyle?: boolean;
+    // 図の中の検索 (⌘F、macOS 以外は Ctrl+F) を使うか。既定は true。false では ⌘F をブラウザの検索に任せる
+    search?: boolean;
     // タスクの項目のクリックなどで、原文が書き換わったときに呼ぶ
     onChange?: (markdown: string) => void;
     // 呼び出し側のコードが直接渡すフック。文書の宣言 (markdag.hooks) とは関係なく動き、宣言したフックのあとに呼ばれる
@@ -96,7 +99,7 @@ export function render(container: HTMLElement, markdown: string, options: Render
 
 // render の本体。loadDecorators を渡すと (既定の入口)、描いたあとに飾りのライブラリを読み、読めたら描き直す (A-194 (2))。null なら読まない
 export function renderWith(container: HTMLElement, markdown: string, options: RenderOptions, loadDecorators: DecoratorLoader | null): MarkdagDiagram {
-    const { injectStyle = true, onChange, onFoldChange, onLayout, onTransform, types, hookRefs, icons, hooks, onDiagnostic, onHookError, resolveIcon, ...viewOptions } = options;
+    const { injectStyle = true, search = true, onChange, onFoldChange, onLayout, onTransform, types, hookRefs, icons, hooks, onDiagnostic, onHookError, resolveIcon, ...viewOptions } = options;
     if (injectStyle) injectStyleSheet();
 
     // 文書に書かれたままの原文。タスクの切り替えと update が書き換えるのはこちら
@@ -179,6 +182,7 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
     if (container.clientHeight === 0) container.style.height = FALLBACK_HEIGHT;
     view.setOptions(viewOptions);
     draw(true);
+    if (search) attachSearch(view);
 
     return {
         view,

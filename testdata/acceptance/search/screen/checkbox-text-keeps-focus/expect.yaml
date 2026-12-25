@@ -1,0 +1,21 @@
+kind: 正常
+checks: >-
+    チェックボックスの右の文字の所を押しても、フォーカスは入力欄のまま。切り替えは 1 回だけ効き、
+    続けて Enter で次へ移り、続きの文字も入力欄に入る
+spec:
+    - 決まったこと: 検索の切り替えを 2 つ置く
+    - 検索バー: 入力欄のフォーカスは外れない
+undecided: [U3, U75]
+steps:
+    - search: 決済
+      expect: { count: 1 / 4, checkboxes: { 詳細も探す: true, 畳まれているノードも探す: true }, focus: search }
+    - click: { checkbox_text: 詳細も探す }
+      expect: { count: 1 / 3, checkboxes: { 詳細も探す: false, 畳まれているノードも探す: true }, focus: search }
+    - click: { checkbox_text: 畳まれているノードも探す }
+      expect: { count: 1 / 2, checkboxes: { 詳細も探す: false, 畳まれているノードも探す: false }, focus: search }
+    - key: Enter
+      expect: { count: 2 / 2, current: 決済の試し, checkboxes: { 詳細も探す: false, 畳まれているノードも探す: false } }
+    - click: { checkbox_text: 詳細も探す }
+      expect: { count: 3 / 3, checkboxes: { 詳細も探す: true, 畳まれているノードも探す: false }, focus: search }
+    - type: の試
+      expect: { text: 決済の試, count: 1 / 1, current: 決済の試し }

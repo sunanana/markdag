@@ -139,6 +139,7 @@ Options:
 | `legend` | `boolean` | `true` | Show the legend. Which items appear and the corner where it is placed follow `markdag.legend.display` and `markdag.legend.position` in the document |
 | `animate` | `boolean` | `true` | Animate fold and relayout |
 | `injectStyle` | `boolean` | `true` | Add the stylesheet to `<head>` |
+| `search` | `boolean` | `true` | Let the reader search the diagram with ⌘F / Ctrl+F. `false` leaves the key to the browser, or to a search of your own. See [Searching in the diagram](#searching-in-the-diagram) |
 | `types` | `Record<string, unknown>` | none | The files referenced by `markdag.types.$ref`, keyed by the path exactly as written in the document, each parsed from YAML (`null` when it could not be read). markdag does not read files; see [Tag types from other files](#tag-types-from-other-files) |
 | `icons` | `Record<string, unknown>` | none | The files referenced by `markdag.icons.$ref`, in the same shape as `types`. See [Logo aliases from other files](#logo-aliases-from-other-files) |
 | `resolveIcon` | `IconResolver` | none | Returns the SVG of a logo the document names. Without it, logos stay as text. See [Logos](#logos) |
@@ -174,6 +175,10 @@ Colors, fonts and the node width are CSS custom properties that the stylesheet s
 | `--markdag-code-color` | `#555` | `#ddd` | Text of inline code and code blocks in nodes |
 | `--markdag-highlight-bg` | `#ffeaa7` | same | Background of highlighted text (`==text==`) in nodes |
 | `--markdag-table-border` | `1px solid currentColor` | same | Borders of tables in nodes |
+| `--markdag-search-bg` | `#ffd54a` | `#8a6700` | Background of the text that matches the search, and of the match count on a folded branch |
+| `--markdag-search-text` | `#1f2933` | `#ffffff` | Text on that background |
+| `--markdag-search-current-bg` | `#ff9f1a` | same | Background of the matching text in the current match, and the outline of its node or frame |
+| `--markdag-search-current-text` | `#1f2933` | same | Text on that background |
 
 Override a variable on the container itself. The stylesheet sets them with the selector `.markdag`: a rule with the same selector takes effect only when it is loaded after the stylesheet (`render` adds it at the end of `<head>` on its first call; with `injectStyle: false`, it is where you load `markdag/style.css`), and a more specific selector, such as `.app .markdag`, takes effect wherever it is. The `dark` values are set with `.markdag.markdag-dark`, so override them with a selector more specific than that, such as `.app .markdag.markdag-dark`. A value set on an ancestor of the container has no effect, because the container sets every variable itself.
 
@@ -185,6 +190,79 @@ Override a variable on the container itself. The stylesheet sets them with the s
 ## `markdag` and `markdag/core`
 
 The two entries export the same names and parse the same way. The difference is what `render` does when a document uses math or code highlighting and the page has no `window.katex` or `window.hljs`: `render` from `markdag` loads the missing script from jsDelivr (see [Render a document](#render-a-document)), and `render` from `markdag/core` does not, so math stays as TeX source and code stays uncolored unless the page loaded KaTeX or highlight.js itself. Use `markdag/core` when the page must not load scripts from outside.
+
+## Searching in the diagram
+
+A diagram drawn by `render` or `mountEditor`, and a page made by `markdag/standalone`, can be searched: ⌘F (Ctrl+F outside macOS and iOS) opens a search bar at the top right of the diagram. Searching never changes the source, and `onChange` is not called. The labels of the search bar are in Japanese.
+
+Pass `search: false` to turn it off. Do so when your application has its own search on ⌘F: otherwise both can open.
+
+**What is searched**
+
+- Node names, details, tags, the labels of group frames (`boundary: true`), and the group name shown as `%` + label to the right of a node in a group without a `color`. The label is searched, not the name written in the source. The legend is not searched, so a group with a `color` and no frame is not found.
+- The text as it is shown. Bold text and links do not split it, but a match does not run across paragraphs, list items, table cells or lines of a code block. Math, logos and HTML comments are not searched, nor is raw HTML inside an element with `hidden` or in a closed `<details>` (its `<summary>` is). The readings of `<ruby>` are searched apart from the text they annotate.
+- Upper and lower case, and full-width and half-width forms, are the same. Hiragana and katakana are not. White space around the search text is dropped; white space inside it has to match.
+- Details and tags the document never shows (`never` in `markdag.tags.display`, or in the `details` and `tags` of `markdag.tasks.dim`) are not searched.
+- Two checkboxes narrow the search, both on at first: 「詳細も探す」 (details too) and 「畳まれているノードも探す」 (nodes in folded branches too). The checkboxes and the search text are remembered while the diagram exists.
+
+**What the reader sees**
+
+- Each keystroke searches and goes to a match: the current one while it still matches, or else the first match that is fully on the screen, or else the first in document order. The bar shows the position and the count (`2 / 10`), and lists the matches. The count is of nodes and groups, not of occurrences.
+- Matching text is colored, and the other nodes and the lines fade. When nothing matches, nothing fades and the diagram does not move.
+- The diagram moves only when the match is off the screen or behind the search bar. The move takes 0.25 seconds; with `animate: false`, or when the reader's system asks for reduced motion, it is immediate. When the matching text would be smaller than 11 screen pixels, the diagram is also zoomed in until it is 16 pixels, or to scale 1 if that comes first.
+- A match in the details popover opens the popover, and going on closes it. A `beforeDetailsShow` hook that returns `false` keeps it closed.
+- A folded branch with matches shows how many it holds. Going to one of them opens the branch, and going on to a match elsewhere folds it again. Closing the search keeps open only the branches around the current match. Branches the reader opens or folds during the search stay as the reader left them.
+
+**Keys**
+
+| Key | What it does |
+| --- | --- |
+| ⌘F / Ctrl+F | Open the search bar. When it is open, go back to its field and select the text |
+| Enter or ↓, Shift+Enter or ↑ (in the field) | Next match, previous match. After the last match comes the first |
+| ⌘G / Ctrl+G, with Shift | Next match, previous match, while the search bar is open |
+| Esc | Close the search bar. The next Esc is the diagram's own |
+
+- The diagram takes ⌘F only when focus is inside its container, or when nothing has focus and the pointer was last over the container. Elsewhere on the page ⌘F is the browser's, and two diagrams on one page do not take each other's keys. Inside a shadow root ⌘F is not taken; use `open()` below.
+- While an IME is composing, nothing is searched. The Enter that commits the text does not go to the next match.
+- In the GUI editor, the keys typed in the search bar are not commands. ⌘G with focus in the diagram still makes a group. ⌘F commits an open name or details input first. Closing the search selects the current match, the node or the group whose frame label matched, unless the reader selected something else meanwhile. So Enter then renames it.
+
+**Callbacks**
+
+`onFoldChange` reports the branches the search opens and folds with `byUser` `false`. When closing the search leaves the fold state different from what your application last heard as the reader's, it is reported once more with `byUser` `true`. So an application that stores the fold state can store it on `byUser` `true` alone; what `getFolded()` returns while the search bar is open includes the branches opened for the moment. `onTransform` gets `byUser` `false`: on each frame of a move, and once when the move also opens or folds a branch.
+
+### Searching a `MarkdagView`
+
+A `MarkdagView` you create yourself has no search until you attach one:
+
+```ts
+import { attachSearch, init, MarkdagView } from 'markdag/core';
+
+await init();
+const view = new MarkdagView(container);
+const search = attachSearch(view); // ⌘F works from here on
+
+searchButton.addEventListener('click', () => search.open());
+```
+
+`attachSearch(view)` is exported from `markdag` and `markdag/core`, and returns a `DiagramSearch`. Calling it again for the same view returns the same object, also for the view of `render` and `mountEditor`, so a button of your own can open their search with `attachSearch(diagram.view).open()`. (With `search: false`, this call attaches one.)
+
+| Member | Meaning |
+| --- | --- |
+| `isOpen` | Whether the search bar is open |
+| `open()` | As ⌘F: open the search bar and focus its field |
+| `close()` | As Esc |
+| `destroy()` | Close the search and remove it from the diagram. ⌘F goes back to the browser. `view.destroy()` does this too |
+
+### Markup of the search
+
+| Element or attribute | Meaning |
+| --- | --- |
+| `.mdag-search` | The search bar, a child of the container. `data-empty` when nothing matches |
+| `.mdag-search-item` | A row of the list, with `aria-selected="true"` on the current match |
+| `.mdag-search-inside` | The count on a folded branch: a button that goes to the first match inside. `data-count-only` while the diagram is so small that only the number is shown |
+| `.mdag-node[data-search-current]`, `.mdag-frame[data-search-current]` | The node or the group frame of the current match |
+| `.mdag-node[data-search-details]` | A node whose match is in the popover: its `i` button takes the search color |
+| `::highlight(mdag-search)`, `::highlight(mdag-search-current)` | The matching text, colored with the CSS Custom Highlight API. In a browser without it the text is not colored; the rest works the same |
 
 ## GUI editing (`markdag/editor`)
 
@@ -219,7 +297,7 @@ Options:
 | `onChange` | `(markdown: string) => void` | none | The source changed through the diagram: an editing operation, undo or redo, a task click, Space on selected tasks, or a hook's `ctx.api.update`. Not called for `setSource` |
 | `onModeChange` | `(mode: EditorMode, byUser: boolean) => void` | none | The mode changed between `view` and `edit`. `byUser` is `true` only for a click on the segment (the view / edit switch in the diagram). Not called on mount |
 | `onSelectionChange` | `(selection: EditorSelection) => void` | none | The selection changed, including the selection the editor picks after a rewrite or a redraw, and the clearing when the mode switches to `view`. Not called on mount |
-| `theme`, `animate`, `injectStyle`, `types`, `icons`, `resolveIcon`, `hookRefs`, `hooks`, `onDiagnostic`, `onHookError`, `onFoldChange`, `onTransform`, `onLayout` | | | As in the [`render` options](#rendercontainer-markdown-options). `onFoldChange`, `onTransform` and `onLayout` are not called after `destroy` |
+| `theme`, `animate`, `injectStyle`, `search`, `types`, `icons`, `resolveIcon`, `hookRefs`, `hooks`, `onDiagnostic`, `onHookError`, `onFoldChange`, `onTransform`, `onLayout` | | | As in the [`render` options](#rendercontainer-markdown-options). `onFoldChange`, `onTransform` and `onLayout` are not called after `destroy` |
 
 `legend` and `details` are not options. The editor does not draw the view's legend; it shows its own legend panel (line colors and groups) in the corner `markdag.legend.position` names: in `view` mode with the items `markdag.legend.display` asks for, in `edit` mode with both sections, opened and closed from its heading. In `edit` mode the details are shown as chosen in the toolbox (on hover at first), in `view` mode as the document says. Neither changes the source.
 
@@ -315,6 +393,7 @@ A diagram is in one of two modes: `view` (reading: the diagram behaves as with `
 - The arrow keys follow the direction in which the nodes are laid out (`markdag.direction` and the `direction` of the groups). From left to right (`LR`): ← the parent, → the topmost child, ↑ and ↓ the siblings above and below. From top to bottom (`TB`): ↑ the parent, ↓ the leftmost child, ← and → the siblings on the left and right. The key for the child opens the node's branch when it is folded. Going past the last sibling comes back to the first.
 - Where the direction changes, at the top node of a group whose direction differs from the one around it, the parent and the siblings follow the direction outside and the child the one inside. The child takes a key both ask for, and the next sibling moves to the key left over. On the heading of an `LR` group in a `TB` diagram: ↑ parent, ← previous sibling, → child, ↓ next sibling. On the heading of a `TB` group in an `LR` diagram: ← parent, ↑ previous sibling, ↓ child, → next sibling.
 - In a group that holds siblings without their parent and has another direction, the keys on those siblings follow the direction of the group and go around inside it; the key for the child, on one without children, goes on to the sibling after the group. From the siblings outside, the group counts as one, entered at its first node.
+- ⌘F / Ctrl+F opens the search bar in both modes. See [Searching in the diagram](#searching-in-the-diagram) for its keys, and for what happens to the selection and to an open input.
 - When the container has no `tabindex`, the editor sets `tabindex="-1"` so that the container can take focus, and removes it on `destroy`. A press on the diagram moves focus to the container.
 
 Enter with a modifier works with one node selected and in a node's name input. What each modifier does depends on the platform, which the editor reads from `navigator.platform` once, when it is mounted (macOS and iOS, or the rest):
@@ -411,6 +490,7 @@ draw(true);
 ```
 
 - `MarkdagView` does not add the stylesheet. Load `markdag/style.css` on the page.
+- `MarkdagView` has no search of its own. Add it with `attachSearch(view)` (see [Searching a `MarkdagView`](#searching-a-markdagview)).
 - `setDocument(parsed, model, fit)`: with `fit` false, zoom and pan are kept, and the reader's fold state is kept when the tree shape and the document's initial fold state are unchanged. With `fit` true, the fold state goes back to the document's initial state and the diagram is fitted.
 - `toggleTask(source, line, cycle?)` moves the mark on that line to the next one in `cycle` (default `[' ', 'x']`; pass `GraphModel.taskCycle` to follow the document's `markdag.tasks.cycle`) and keeps line endings. A line outside the source, or a mark that is not in `cycle`, returns the source unchanged. `nextTaskMark(mark, cycle)`, `taskStateOf(mark)` and `taskMarkOf(state)` are exported for applications that write their own toggling.
 - A task is a list item or a heading whose first line starts with `[ ]`, `[/]`, `[x]` (`[X]`) or `[-]`. `node.task` is `{ line, state, checked }`: `line` is that source line, `state` is `todo`, `doing`, `done` or `canceled`, and `checked` is `state === 'done'`.
@@ -690,7 +770,7 @@ These are passed to the `MarkdagView` constructor, or added later with `view.add
 | `beforeSelectGroup(id, byUser)` / `onSelectGroup` | The same for a group frame (`id` is `null` when clearing). A line and a group are never highlighted together: selecting one clears the other, and the cleared one is reported with `null` too |
 | `beforeDetailsShow(node, pinned, byUser)` / `onDetailsShow` | The details popover is about to open. `false` keeps it closed |
 | `onDetailsHide(node, pinned)` | The popover closed, including when a redraw closed it |
-| `onFoldChange(folded, byUser)` | The fold state changed. `byUser` is `true` for a click on a fold circle, `false` for `setFolded`, `revealNode`, `focusNode`, `expandAll` and `resetFold`. Not called when `setDocument` resets the fold state, and not called when `setFolded` is given the current state |
+| `onFoldChange(folded, byUser)` | The fold state changed. `byUser` is `true` for a click on a fold circle, `false` for `setFolded`, `revealNode`, `focusNode`, `expandAll` and `resetFold` (for the search, see [Searching in the diagram](#searching-in-the-diagram)). Not called when `setDocument` resets the fold state, and not called when `setFolded` is given the current state |
 | `onTransform(transform, byUser)` | Pan or zoom changed. `byUser` is `true` for drag, wheel and pinch, `false` for `setTransform`, `panBy`, `zoomBy`, `fit` and `focusNode` |
 | `onLayout(snapshot)` | A layout pass finished (see [The layout snapshot](#the-layout-snapshot)). Also called from `setDocument` and after images load, so it does not tell you that the reader folded a branch |
 | `onNodePointerDown(node, event)` | `pointerdown` on a node box, with any button, before the node's own handlers. `event.preventDefault()` here stops text selection and the other default actions |
@@ -707,7 +787,7 @@ These are passed to the `MarkdagView` constructor, or added later with `view.add
 - `addHooks` adds callbacks after the constructor's, in the order added. For a `before*` callback, the first `false` cancels and the ones after it are not called.
 - `createHookBridge` passes these callbacks from its `viewHooks` option to the view as they are; they are not hook events. `render` has no options for them: add them with `diagram.view.addHooks(...)`.
 
-Several diagrams can live on one page. SVG marker ids are prefixed per instance, so each diagram's arrowheads keep their own colors. Esc closes the details popover and clears the line and group highlight (with `interaction: 'edit'`, it only closes the popover); a diagram takes Esc only when focus is inside its container, or when nothing has focus and the pointer was last over the container, so Esc typed elsewhere on the page or meant for another diagram leaves it alone.
+Several diagrams can live on one page. SVG marker ids are prefixed per instance, so each diagram's arrowheads keep their own colors. Esc closes the details popover and clears the line and group highlight (with `interaction: 'edit'`, it only closes the popover); a diagram takes Esc only when focus is inside its container, or when nothing has focus and the pointer was last over the container, so Esc typed elsewhere on the page or meant for another diagram leaves it alone. While the search bar is open, Esc closes only the search bar.
 
 #### The layout snapshot
 
@@ -948,7 +1028,7 @@ Modules run in the order they are declared, the application's own hooks last. A 
 
 ## Standalone HTML
 
-`markdag/standalone` turns a diagram into one HTML file that opens on its own (from `file://`, as an attachment, on a static host), with folding, pan, zoom, the legend, the task marks and the details popover still working. The core runtime (`dist/markdag.core.iife.js`, with `markdag.wasm` embedded) and the stylesheet are baked into the module at build time, so the caller's bundler needs no special handling, and the page loads nothing from outside: whatever should be visible has to be inside what you pass.
+`markdag/standalone` turns a diagram into one HTML file that opens on its own (from `file://`, as an attachment, on a static host), with folding, pan, zoom, the legend, the task marks, the details popover and the search still working. The core runtime (`dist/markdag.core.iife.js`, with `markdag.wasm` embedded) and the stylesheet are baked into the module at build time, so the caller's bundler needs no special handling, and the page loads nothing from outside: whatever should be visible has to be inside what you pass.
 
 ```ts
 import { buildStandaloneHtml, init } from 'markdag/standalone';
@@ -974,7 +1054,7 @@ const html = buildStandaloneHtml({
 | `hookScripts` | The source text of the modules named by `markdag.hooks.$ref`, keyed by the path as written. They are loaded as modules when the page opens (through a blob URL), so each has to be self-contained JavaScript. Omit it and no hooks are loaded (`markdag.rules` still work). Hooks run unsandboxed in the reader's browser: include them only for trusted documents |
 | `iconAliases` | The resolved `markdag.icons.$ref` files, keyed by the path as written. The same object you pass as `icons` to `buildModel` or `render` |
 | `icons` | The resolved logos: `ref` (`set:name` or relative path, as written) to SVG string. See [Logos in standalone HTML](#logos-in-standalone-html) |
-| `view` | `theme`, `details`, `legend`, `animate`, as in the `render` options |
+| `view` | `theme`, `details`, `legend`, `animate`, `search`, as in the `render` options |
 | `state` | `folded`: the ids from `view.getFolded()`, applied over the document's initial fold state. `transform`: `{ x, y, k }`; when omitted the page fits the whole diagram, which is the sensible default because the transform depends on the container size |
 | `tasks` | `readonly` (default): a click on a task changes nothing. `scratch`: a click moves the task along `markdag.tasks.cycle` inside the page only, by swapping the state and the mark on the parsed document (`ParsedDocument.taskIcons`); `markdag.rules` and the hooks still decide first. Nothing is saved: reopening the file shows the exported state |
 | `title` | The page title. `markdag` by default |
@@ -991,7 +1071,7 @@ What the page does:
 - `styleUrls` of the parsed document are ignored: the page links no external stylesheet. Put what the document needs (KaTeX, Prism) into `css`.
 - When the page opens, it awaits `markdag.init()` (the embedded module) and then draws. If that fails, the reason is shown in the container and logged with `console.error`.
 - Diagnostics go to the developer console (`console.warn`), and the diagram handle is `window.markdagStandalone`.
-- Size: the core runtime is about 3.8 MB (1.4 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 11 KB, plus the embedded data. `docs/examples/notation.md` exports to 3.85 MB (1.40 MB gzipped), about 30 times the size of the same export in 0.7.
+- Size: the core runtime is about 5.0 MB (1.8 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 72 KB, plus the embedded data. `docs/examples/notation.md` exports to 5.1 MB (1.8 MB gzipped).
 
 The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`. It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
 

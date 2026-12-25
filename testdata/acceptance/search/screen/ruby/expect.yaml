@@ -1,0 +1,10 @@
+kind: 境界
+checks: ふりがな (ruby) の付いた言葉は、ふりがなを飛ばして前後の文字と続けて探す。ふりがなは、それだけで探せる
+spec:
+    - 文字の比べ方: 探すのは画面に出る文字
+undecided: [U121]
+steps:
+    - search: 決済画面
+      expect: { count: 1 / 2, rows: [決済画面の説明, 支払いの流れ], row_details: { 支払いの流れ: { badges: [詳細], excerpt: 決済画面の写しを付ける } } }
+    - retype: けっさい
+      expect: { count: 1 / 1, rows: [支払いの流れ], popover: 支払いの流れ, popover_colored: [けっさい] }

@@ -15,6 +15,10 @@ export type EditorSelection = EditSelection | { kind: 'groups'; ids: string[] };
 
 export const NO_SELECTION: EditorSelection = { kind: 'none' };
 
+// 選択を替えるきっかけ。user は使う人が図か凡例かキーで選んだ、result は操作の結果として別のものを選び直した、
+// keep は今の選択を引き継いだだけ (描き直し、枝が閉じて隠れたものを外す、選んだものの中身の書き換え)
+export type SelectCause = 'user' | 'result' | 'keep';
+
 // 選び直しを確かめる、描いている文書の中身 (ノード、関係の線、グループの名前と、渡したときだけ配置の集約のキー)
 export interface DrawnParts {
     nodes: readonly Pick<OutlineNode, 'id' | 'refText' | 'parent'>[];

@@ -1,0 +1,16 @@
+kind: 正常
+checks: 検索の間に、一致しないノードを使う人が選ぶと、選んでいる間はそのノードだけ薄くない。2 つ選べば 2 つとも。選択を外すと、また薄くなる
+spec:
+    - GUI 編集: 検索の間に、一致しないノードを使う人が選んだら
+    - GUI 編集: 選択を外したら、また薄くする
+undecided: [U35, U102]
+steps:
+    - search: 契約
+      expect: { count: 1 / 1, faded: [新しい店の準備, 照明の取り付け, 床の張り替え] }
+    - click: { node: 照明の取り付け }
+      expect: { selection: 'nodes:照明の取り付け', faded: [新しい店の準備, 床の張り替え] }
+    - click: { node: 床の張り替え }
+      mod: shift
+      expect: { selection: 'nodes:照明の取り付け,床の張り替え', faded: [新しい店の準備] }
+    - click: { empty: true }
+      expect: { selection: none, search_bar: open, faded: [新しい店の準備, 照明の取り付け, 床の張り替え] }

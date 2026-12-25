@@ -1,0 +1,14 @@
+kind: 正常
+checks: 一覧の行を押すとその一致へ移り、閉じた枝の中なら枝を開く。入力欄のフォーカスは外れないので、続けて打てる
+spec:
+    - 検索バー: 一覧の行を押すと、その一致へ移る
+    - 検索バー: 入力欄のフォーカスは外れない
+steps:
+    - search: 荷物
+      expect: { count: 1 / 3, focus: search }
+    - click: { row: 荷物の搬入 }
+      expect: { count: 3 / 3, current: 荷物の搬入, focus: search }
+    - click: { row: 荷物の仕分け }
+      expect: { count: 2 / 3, current: 荷物の仕分け, folded: [], in_view: [荷物の仕分け], focus: search }
+    - type: の
+      expect: { text: 荷物の, current: 荷物の仕分け }

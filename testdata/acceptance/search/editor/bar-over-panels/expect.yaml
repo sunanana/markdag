@@ -1,0 +1,8 @@
+kind: 境界
+checks: 右上に置いたモードの切り替えと、凡例のパネルに重なるときは、検索バーが上に見える
+spec:
+    - 検索バー: 凡例や GUI 編集のパネルと重なるときは、検索バーを上にする
+mount: { mode: document }
+steps:
+    - search: 会場
+      expect: { mode: edit, bar_corner: 右上, bar_covers: [モードの切り替え, 凡例] }

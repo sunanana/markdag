@@ -1,0 +1,15 @@
+kind: 境界
+checks: 検索の間に選び直したノードが、枝を閉じて選択から外れたあとに Esc で閉じると、残すものがないので、今の一致のノードを選ぶ
+spec:
+    - GUI 編集: Esc で閉じると、今の一致のノードを選んだ状態にし
+    - 既定 U10: 使う人が選んだものを残す
+undecided: [U10, U35, U52]
+steps:
+    - search: 決済
+      expect: { count: 1 / 2, current: 決済の契約 }
+    - click: { node: 看板の発注 }
+      expect: { selection: 'nodes:看板の発注' }
+    - click: { fold: 内装 }
+      expect: { folded: [内装], selection: none, search_bar: open, current: 決済の契約 }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'nodes:決済の契約', focus: diagram, folded: [内装] }

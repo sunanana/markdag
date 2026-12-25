@@ -1,0 +1,13 @@
+kind: 正常
+checks: mountEditor の閲覧でも、何も指定せずに検索が使える。移っても、ノードは選ばれない
+spec:
+    - 既定 U2: render、mountEditor、単体 HTML は初めから使える
+undecided: [U2]
+mount: { by: editor, mode: view }
+steps:
+    - search: 決済
+      expect: { search_bar: open, count: 1 / 2, current: 決済の契約, insides: { 内装: 中に 1 件 } }
+    - key: Enter
+      expect: { count: 2 / 2, current: 決済の台の設置, folded: [] }
+    - key: Escape
+      expect: { search_bar: closed, folded: [], mode: view, selection: none }

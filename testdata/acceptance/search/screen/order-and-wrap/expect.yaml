@@ -1,0 +1,20 @@
+kind: 正常
+checks: 文書の順に移り、グループの枠は最初のメンバーの前に入る。最後の次は最初へ、最初の前は最後へ回る
+spec:
+    - 件数と順番: 順番は文書の順
+    - 件数と順番: グループは、最初のメンバーのノードの前に入る
+    - 件数と順番: 端まで行くと反対の端へ回る
+    - 件数と順番: 入力欄の右に「今の番号 / 件数」を出す
+steps:
+    - search: 出荷
+      expect: { count: 1 / 4, current: 出荷の計画, rows: [出荷の計画, 枠:出荷の担当, 出荷の棚, 出荷の試し] }
+    - key: Enter
+      expect: { count: 2 / 4, current: 枠:出荷の担当 }
+    - key: Enter
+      expect: { count: 3 / 4, current: 出荷の棚 }
+    - key: Enter
+      expect: { count: 4 / 4, current: 出荷の試し }
+    - key: Enter
+      expect: { count: 1 / 4, current: 出荷の計画 }
+    - key: shift+Enter
+      expect: { count: 4 / 4, current: 出荷の試し }

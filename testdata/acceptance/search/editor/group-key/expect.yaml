@@ -1,0 +1,27 @@
+kind: 境界
+checks: >-
+    検索が開いていても、図にフォーカスがあるときの ⌘G は、公開したバージョンと同じにグループにまとめる。
+    検索の入力欄での ⌘G は次の一致へ移る
+spec:
+    - キー: GUI 編集で図にフォーカスがあるときの ⌘G は、公開したバージョンと同じ
+    - 変えないこと: GUI 編集で図にフォーカスがあるときの ⌘G
+undecided: [U35]
+steps:
+    - search: 決済
+    - key: mod+g
+      expect: { count: 2 / 2, current: 決済の試し, source: input.md, changes: 0 }
+    - click: { node: 看板の発注 }
+    - click: { node: 電源の増設 }
+      mod: shift
+      expect: { selection: 'nodes:看板の発注,電源の増設', focus: diagram }
+    - key: mod+g
+      expect:
+          changes: 1
+          current: 決済の試し
+          same_as_off:
+              steps:
+                  - click: { node: 看板の発注 }
+                  - click: { node: 電源の増設 }
+                    mod: shift
+                  - key: mod+g
+              fields: [source, selection, input, input_value]

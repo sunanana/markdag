@@ -1,0 +1,19 @@
+kind: 正常
+checks: >-
+    検索が一時的に枝を開け閉めしている間、アプリの onFoldChange には byUser が false で届く。
+    閉じるボタンで閉じて枝が残ると、残った開閉が byUser を true にして 1 回だけ届く
+spec:
+    - 既定 U11: 検索が一時的に開け閉めした分は byUser を false にする
+    - 既定 U11: 閉じて枝が残ったときは、残った開閉を byUser を true にして 1 回知らせる
+    - 枝の開閉: 閉じたとき (Esc、閉じるボタン)、その時点の見える開閉が
+undecided: [U11]
+steps:
+    - search: 見積もり
+      expect: { current: 見積もりの比較, fold_notices: [] }
+    - key: Enter
+      expect: { current: 照明の見積もり, notices_by_user: 0, last_notice: { by_user: false, folded: [] } }
+    - key: shift+Enter
+      expect: { current: 見積もりの比較, notices_by_user: 0, last_notice: { by_user: false, folded: [内装] } }
+    - key: Enter
+    - click: { button: 閉じる }
+      expect: { search_bar: closed, folded: [], notices_by_user: 1, last_notice: { by_user: true, folded: [] } }

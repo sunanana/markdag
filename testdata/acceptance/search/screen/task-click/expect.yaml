@@ -1,0 +1,12 @@
+kind: 正常
+checks: 検索の間も、タスクを押すとチェックが付く。今の一致と件数はそのままで、図は動かない
+spec:
+    - 既定 U8: 探し直す
+    - 既定 U8: 今の一致のノードがまだ一致していれば今の一致のまま
+undecided: [U8]
+steps:
+    - search: 決済
+    - key: Enter
+      expect: { count: 2 / 2, current: 決済の試し }
+    - click: { node: 決済の試し }
+      expect: { source: checked.md, changes: 1, search_bar: open, count: 2 / 2, current: 決済の試し, map: still }

@@ -1,0 +1,12 @@
+kind: 正常
+checks: Esc で閉じると、今の一致のノードを選んだ状態にして、フォーカスを図へ戻す。閉じた枝の中の一致なら、枝は開いたまま
+spec:
+    - GUI 編集: Esc で閉じると、今の一致のノードを選んだ状態にし
+    - 決まったこと: Esc で閉じると、今の一致の所に残る
+steps:
+    - search: 決済
+      expect: { count: 1 / 2, current: 決済の契約, selection: none }
+    - key: Enter
+      expect: { count: 2 / 2, current: 決済の台の設置, folded: [] }
+    - key: Escape
+      expect: { search_bar: closed, selection: 'nodes:決済の台の設置', focus: diagram, folded: [], same_place: [決済の台の設置] }
