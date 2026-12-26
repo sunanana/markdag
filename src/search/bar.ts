@@ -36,7 +36,7 @@ interface Item {
 }
 
 const MARK_LABEL: Record<RowMark, string> = { details: '詳細', tags: 'タグ', group: 'グループ', closed: '閉じた枝' };
-// 一覧の高さは図の高さに合わせる (画面の px)
+// 一覧の高さは図の高さに合わせる (図の要素の中の px)
 const LIST_HEIGHT = { share: 0.4, min: 96, max: 260 };
 // 一覧の上下の余白 (見た目の規則と同じ)
 const LIST_PADDING = 4;
@@ -207,7 +207,7 @@ export class SearchBar {
         this.input.focus({ preventScroll: true });
     }
 
-    // figureHeight は図の領域の高さ (画面の px)
+    // figureHeight は図の領域の高さ (図の要素の中の px)
     render({ searching, at, rows, current, follows, settings }: BarContent, figureHeight: number): void {
         const count = rows.length;
         this.element.toggleAttribute('data-empty', searching && count === 0);

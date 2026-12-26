@@ -194,12 +194,12 @@ const DETAILS_PICK_NOTICE = '詳細を書くノードを 1 つだけ選んでか
 // GUI 編集で最初に使う詳細の見せ方 (文書の指定によらない)
 const INITIAL_DETAILS: DisplayMode = 'hover';
 
-// 操作の帯と相手の間 (画面の px)。2 つ以上を選んだときは、全体の外枠の破線の外にさらに離す
+// 操作の帯と相手の間 (図の要素の中の px)。2 つ以上を選んだときは、全体の外枠の破線の外にさらに離す
 const BAR_GAP = 20;
 const BAR_GAP_AROUND_BOUNDS = 24;
-// 操作の帯と、道具箱の右の辺と図の領域の右の辺の間 (画面の px。帯はこの間に収まるよう左右にずれる)
+// 操作の帯と、道具箱の右の辺と図の領域の右の辺の間 (図の要素の中の px。帯はこの間に収まるよう左右にずれる)
 const BAR_EDGE = 8;
-// GUI 編集の全体表示で、道具箱とセグメントの右の辺から空ける幅 (画面の px)
+// GUI 編集の全体表示で、道具箱とセグメントの右の辺から空ける幅 (図の要素の中の px)
 const FIT_GAP = 8;
 
 // ルートを修飾キーで選択に足そうとしたときの理由 (ルートは複数の選択の操作 (合流など) に使えない)
@@ -224,7 +224,7 @@ const HEX_INVALID_NOTICE = '16 進の色は #RGB か #RRGGBB の形で入れて�
 
 const sameTransform = (a: ViewTransform, b: ViewTransform): boolean => a.k === b.k && a.x === b.x && a.y === b.y;
 
-// 帯を画面の上で保つ左の位置 (図の領域の左上からの画面の px) と、保つのをやめるかを比べる、押した書き換えのあとの原文、図の表示位置、
+// 帯を画面の上で保つ左の位置 (図の領域の左上からの、図の要素の中の px) と、保つのをやめるかを比べる、押した書き換えのあとの原文、図の表示位置、
 // 図の領域の幅、閉じた枝。after は押している途中は null (その間の描き直しでは保ったままにする)
 interface BarHold {
     left: number;
@@ -409,6 +409,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             pressNode,
             boxNodes,
             clickBlank,
+            toFigure: (clientX, clientY) => view.clientSpace().point(clientX, clientY),
+            figureSize: () => view.clientSpace(),
             nodeRects: () => view.nodeRects(),
             nodeDirection: (id) => view.nodeDirection(id),
             moveSource,
@@ -1057,13 +1059,13 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         barTarget = key;
     }
 
-    // 帯を左右に収める範囲 (図の領域の左上からの画面の px。編集の層は図の領域と同じ位置と大きさ)。
+    // 帯を左右に収める範囲 (図の領域の左上からの、図の要素の中の px)。
     // 帯を保っている間は、保つ位置にちょうど帯の幅だけの範囲 (図の側はそこへ帯をずらす)
     function barSpan(): OverlaySpan {
-        const area = layer.getBoundingClientRect();
+        const area = view.clientSpace();
         const held = heldBarSpan(area.width);
         if (held !== null) return held;
-        const left = toolbox.element.hidden ? 0 : toolbox.element.getBoundingClientRect().right - area.left;
+        const left = toolbox.element.hidden ? 0 : area.point(toolbox.element.getBoundingClientRect().right, 0).x;
         return { left: left + BAR_EDGE, right: area.width - BAR_EDGE };
     }
 
@@ -1091,10 +1093,9 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             taskSelected();
             return;
         }
-        const area = layer.getBoundingClientRect();
-        barHold = detachBar !== null && !bar.element.hidden ? { left: bar.element.getBoundingClientRect().left - area.left, after: null } : null;
+        barHold = detachBar !== null && !bar.element.hidden ? { left: view.clientSpace().point(bar.element.getBoundingClientRect().left, 0).x, after: null } : null;
         taskSelected();
-        if (barHold !== null) barHold = { ...barHold, after: { source: source.source, transform: view.getTransform(), areaWidth: layer.getBoundingClientRect().width, folded: view.getFolded().join(',') } };
+        if (barHold !== null) barHold = { ...barHold, after: { source: source.source, transform: view.getTransform(), areaWidth: view.clientSpace().width, folded: view.getFolded().join(',') } };
     }
 
     // 帯を保つのをやめる。帯を出していれば、図の側の次の置き直しを待たずに今の相手の左右の中央へ置き直す
@@ -1128,12 +1129,12 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         fittedAt = view.getTransform();
     }
 
-    // GUI 編集で、道具箱と左の隅のセグメントが覆う幅 (図の領域の左からの画面の px。右の辺から FIT_GAP 離す)。覆うものがなければ 0
+    // GUI 編集で、道具箱と左の隅のセグメントが覆う幅 (図の領域の左からの、図の要素の中の px。右の辺から FIT_GAP 離す)。覆うものがなければ 0
     function leftBlocked(): number {
         if (mode !== 'edit') return 0;
-        const area = layer.getBoundingClientRect();
+        const area = view.clientSpace();
         const blockers = [toolbox.element, ...(segment !== null && segmentCorner !== null && segmentCorner.endsWith('-left') ? [segment.element] : [])];
-        const right = Math.max(0, ...blockers.filter((element) => !element.hidden).map((element) => element.getBoundingClientRect().right - area.left));
+        const right = Math.max(0, ...blockers.filter((element) => !element.hidden).map((element) => area.point(element.getBoundingClientRect().right, 0).x));
         return right > 0 ? right + FIT_GAP : 0;
     }
 
@@ -1524,11 +1525,9 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         view.ensureVisible(node.id);
     }
 
-    // 最後のポインタの位置を、図の領域の左上からの座標にする (編集の層は図の領域と同じ位置と大きさ)
+    // 最後のポインタの位置を、図の領域の左上からの、図の要素の中の px にする
     function pointerInArea(): Point | null {
-        if (pointerAt === null) return null;
-        const origin = layer.getBoundingClientRect();
-        return { x: pointerAt.x - origin.left, y: pointerAt.y - origin.top };
+        return pointerAt === null ? null : view.clientSpace().point(pointerAt.x, pointerAt.y);
     }
 
     // 操作の帯のボタン。名前、子の追加、兄弟追加、詳細編集は選んだノード (1 つ) に、削除、合流、グループ、タグ追加、タグ選択、タスク化は選んだノードの全部に、

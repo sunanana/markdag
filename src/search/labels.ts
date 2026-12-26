@@ -29,7 +29,7 @@ export class InsideLabels {
         private readonly view: MarkdagView,
         private readonly port: SearchPort,
         private readonly onPick: (key: HitKey) => void,
-        // ノードに出ているほかの部品の、箱の辺からいちばん外の端まで (画面の px)。札はその外に置く
+        // ノードに出ているほかの部品の、箱の辺からいちばん外の端まで (図の要素の中の px)。札はその外に置く
         private readonly reach: (id: number) => number = () => 0,
     ) {}
 

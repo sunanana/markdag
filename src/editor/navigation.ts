@@ -70,7 +70,7 @@ function distances(point: Point, rect: Rect): [number, number] {
     return [toBox, toCenter];
 }
 
-// 左から右の範囲のノード from から移る先。rects は見えているノードの矩形 (図の領域の左上からの画面の座標)。移る先がなければ null
+// 左から右の範囲のノード from から移る先。rects は見えているノードの矩形 (図の領域の左上からの、図の要素の中の px)。移る先がなければ null
 export function arrowTarget(key: ArrowKey, from: number, nodes: readonly NavigationNode[], rects: ReadonlyMap<number, Rect>): number | null {
     return arrowTargetIn('LR', key, from, nodes, rects);
 }

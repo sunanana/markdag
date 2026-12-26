@@ -386,7 +386,21 @@ test('GUI 編集で、検索の前から選んでいたグループの別の枠�
         },
         { figure: FIGURE, source: SPLIT },
     );
-    await still(page);
+    // 図を動かして見せている間は、ノードの位置が変わらないこまでも枠を毎こま作り直す。押してから離すまでに作り直しが挟まると
+    // click が届かないので、ノードが止まったあと、枠の名前の要素が続けて同じものになるまで待つ
+    const settled = async (): Promise<void> => {
+        await still(page);
+        await page.evaluate(async () => {
+            const labels = (): Element[] => [...document.querySelectorAll('.mdag-frame-label')];
+            for (let last = labels(), same = 0; same < 3; ) {
+                await new Promise((done) => requestAnimationFrame(done));
+                const now = labels();
+                same = now.length === last.length && now.every((label, at) => label === last[at]) ? same + 1 : 0;
+                last = now;
+            }
+        });
+    };
+    await settled();
     const selected = (): Promise<unknown> => page.evaluate(() => (window as unknown as { editor: ReturnType<typeof mountEditor> }).editor.getSelection());
     // 名前が上から何番目の枠か
     const label = async (at: number): Promise<{ x: number; y: number }> => {
@@ -395,13 +409,14 @@ test('GUI 編集で、検索の前から選んでいたグループの別の枠�
     };
     const press = async ({ x, y }: { x: number; y: number }): Promise<void> => {
         await page.mouse.click(x, y);
-        await still(page);
+        await settled();
     };
 
     await press(await label(0));
     await page.keyboard.press(OPEN);
     await page.keyboard.type('決済');
-    await still(page);
+    await expect(page.locator('.mdag-search-count')).toHaveText('1 / 1');
+    await settled();
     await press(await label(1));
     await page.keyboard.press('Escape');
     expect(await selected()).toEqual({ kind: 'group', id: 'desk' });

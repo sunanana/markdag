@@ -26,7 +26,11 @@ interface PointerHandlers {
     // 矩形にかかったノードの id (見えているノードの文書の順)
     boxNodes(ids: number[], additive: boolean): void;
     clickBlank(): void;
-    // 見えているノードの矩形 (図の領域の左上からの画面の座標)
+    // マウスの位置 (画面の座標) を、図の領域の左上からの、図の要素の中の px (nodeRects と同じ) に直す
+    toFigure(clientX: number, clientY: number): { x: number; y: number };
+    // 図の領域の大きさ (図の要素の中の px)
+    figureSize(): { width: number; height: number };
+    // 見えているノードの矩形 (図の領域の左上からの、図の要素の中の px)
     nodeRects(): ReadonlyMap<number, Rect>;
     // ノードのいる範囲の向き
     nodeDirection(id: number): Direction;
@@ -47,7 +51,7 @@ interface PointerHandlers {
 // 押してからこれより動いたらドラッグ (図のクリックの判定と同じ)
 const CLICK_SLOP = 4;
 
-// 名前の影をポインタから離す量 (画面の px。ポインタの下の移す先の枠を隠さないよう、右下にずらす)
+// 名前の影をポインタから離す量 (図の要素の中の px。ポインタの下の移す先の枠を隠さないよう、右下にずらす)
 const GHOST_OFFSET = { x: 14, y: 12 };
 
 // ドラッグの共通の欄。押した所と、ドラッグの間だけ付ける window の受け口を外すもの
@@ -257,21 +261,16 @@ export class PointerInput {
         window.addEventListener('blur', () => this.cancel(), { signal });
     }
 
-    // 画面の座標を、図の領域の左上からの座標にする
+    // ポインタの位置を、図の領域の左上からの、図の要素の中の px にする
     private local(event: PointerEvent): { x: number; y: number } {
-        const origin = this.layer.getBoundingClientRect();
-        return { x: event.clientX - origin.left, y: event.clientY - origin.top };
+        return this.handlers.toFigure(event.clientX, event.clientY);
     }
 
-    // 押した所と今の所を角とする矩形 (図の領域の左上からの座標)
+    // 押した所と今の所を角とする矩形 (図の領域の左上からの、図の要素の中の px)
     private areaOf(drag: MarqueeDrag, event: PointerEvent): { left: number; top: number; right: number; bottom: number } {
-        const origin = this.layer.getBoundingClientRect();
-        return {
-            left: Math.min(drag.start.x, event.clientX) - origin.left,
-            top: Math.min(drag.start.y, event.clientY) - origin.top,
-            right: Math.max(drag.start.x, event.clientX) - origin.left,
-            bottom: Math.max(drag.start.y, event.clientY) - origin.top,
-        };
+        const from = this.handlers.toFigure(drag.start.x, drag.start.y);
+        const to = this.local(event);
+        return { left: Math.min(from.x, to.x), top: Math.min(from.y, to.y), right: Math.max(from.x, to.x), bottom: Math.max(from.y, to.y) };
     }
 
     private extend(drag: MarqueeDrag, event: PointerEvent): void {
@@ -303,7 +302,7 @@ export class PointerInput {
     // ポインタの下のノード (図の領域の左上からの座標で、箱の矩形の中)。ノードの外なら null。
     // 図の領域の外も null (パンで領域の外に出ているノードは見えないので、その上で離しても相手にしない)
     private nodeAt(point: { x: number; y: number }): number | null {
-        const area = this.layer.getBoundingClientRect();
+        const area = this.handlers.figureSize();
         if (point.x < 0 || point.y < 0 || point.x > area.width || point.y > area.height) return null;
         for (const [id, rect] of this.handlers.nodeRects()) {
             if (point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height) return id;

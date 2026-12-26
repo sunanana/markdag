@@ -17,10 +17,10 @@ export interface SearchHost {
     beforeMove(): boolean;
     // 閉じたあと。match は今の一致。見えていないか、今の一致がなければ null
     closed(match: ClosedMatch | null): void;
-    // 左のツールバーの右の端 (図の左からの画面の px)。なければ 0
+    // 左のツールバーの右の端 (図の左からの、図の要素の中の px)。なければ 0
     leftInset(): number;
     // そのノードに出ているつまみの、札を置く側 (左から右なら右、上から下なら下) のいちばん外の端。
-    // 箱の辺からの画面の px で、当たり判定の広がりを含む。つまみがなければ 0
+    // 箱の辺からの、図の要素の中の px で、当たり判定の広がりを含む。つまみがなければ 0
     handleReach(id: number): number;
 }
 
@@ -43,7 +43,7 @@ export interface SearchLink {
     keepFolds(): SearchKeep | null;
     // つまみが変わったので、「中に N 件」の札を置き直す
     placeLabels(): void;
-    // 図に重ねる部品がよける、検索バーの矩形 (図の領域の左上からの画面の px)。検索が閉じていれば null
+    // 図に重ねる部品がよける、検索バーの矩形 (図の領域の左上からの、図の要素の中の px)。検索が閉じていれば null
     barRect(): Rect | null;
 }
 

@@ -2,6 +2,7 @@
 // 図の側は検索の側のコードを読まないので、両方が使う型を図の側に置く。
 // 口は図のメソッドにすると公開の型に出るので、図ごとの入れ物から引く。
 import type { Rect } from '../layout/layout';
+import type { ClientSpace } from './client-space';
 import type { ViewTransform } from './view';
 
 // 元の文字の範囲。UTF-16 の位置で、end は含まない
@@ -79,13 +80,19 @@ export interface SearchListener {
     destroyed(): void;
 }
 
-// 矩形はどれも、図の領域の左上からの画面の px で、開閉の動きと表示位置の移動が終わったあとの位置
+// 矩形は (area のほかは) どれも、図の領域の左上からの、図の要素の中の px で、開閉の動きと表示位置の移動が終わったあとの位置
 export interface SearchPort {
     readonly root: HTMLElement;
     // 図の領域の、今の画面の矩形
     area(): DOMRect;
+    // 画面の矩形とマウスの位置の、図の要素の中の px への直し方。測るのは呼んだときなので、使うたびに呼ぶ。
+    // 持たない図では、画面の px と同じ大きさとみなす
+    space?(): ClientSpace;
     // 図がキーを受けるか。フォーカスかポインタが図にあり、図が頁に出ているとき
     ownsKeys(): boolean;
+    // 図が待たせている配置 (続けて届く画像) を今すぐ済ませる。検索の操作の始めに、状態と図の矩形を読む前に呼ぶ。
+    // 途中でアプリのコードが走り、文書や開閉が替わることがある。図が片付けられたら false
+    settle?(): boolean;
     listen(listener: SearchListener | null): void;
     places(id: number): ShownPlaces;
     // ノードの要素。閉じた枝の中なら null
@@ -96,7 +103,7 @@ export interface SearchPort {
     settledRect(id: number): Rect | null;
     // member を含む枠と、その名前 (ロゴを含む)。index は、そのグループの枠のうち描いた順で何番目か
     frameOf(group: string, member: number): { outline: Rect; label: Rect; element: SVGElement; index: number } | null;
-    // ノードの箱の外に重ねる札が、開閉の丸を避けるための間隔 (画面の px)。丸がなければ 0
+    // ノードの箱の外に重ねる札が、開閉の丸を避けるための間隔 (図の要素の中の px)。丸がなければ 0
     foldGap(id: number): number;
     // 重ね置きを今の相手の位置へ置き直す
     placeOverlays(): void;

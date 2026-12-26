@@ -231,6 +231,10 @@ Override a variable on the container itself. The stylesheet sets them with the s
 .app .markdag.markdag-dark { --markdag-bg: #101418; }
 ```
 
+The size, padding and font size of the details mark (`.mdag-note-mark`) and of the search controls (`.mdag-search-input`, `.mdag-search-button`, `.mdag-search-inside`, `.mdag-search-options input`) are set with two classes, so that page rules for `button` and `input` do not change them. To change them, use a selector with more classes: `.app .markdag .mdag-note-mark { width: 20px; height: 20px; }`.
+
+In forced colors mode (Windows contrast themes), the stylesheet sets the color variables to system colors, over your own values, and marks states with outlines and borders instead of backgrounds and shadows. Group colors and line colors stay as the document gives them.
+
 ## `markdag` and `markdag/core`
 
 The two entries export the same names and parse the same way. The difference is what `render` does when a document uses math or code highlighting and the page has no `window.katex` or `window.hljs`: `render` from `markdag` loads the missing script from jsDelivr (see [Render a document](#render-a-document)), and `render` from `markdag/core` does not, so math stays as TeX source and code stays uncolored unless the page loaded KaTeX or highlight.js itself. Use `markdag/core` when the page must not load scripts from outside.
@@ -253,7 +257,7 @@ Pass `search: false` to turn it off. Do so when your application has its own sea
 
 - Each keystroke searches and goes to a match: the current one while it still matches, or else the first match that is fully on the screen, or else the first in document order. The bar shows the position and the count (`2 / 10`), and lists the matches. The count is of nodes and groups, not of occurrences.
 - Matching text is colored, and the other nodes and the lines fade. When nothing matches, nothing fades and the diagram does not move.
-- The diagram moves only when the match is off the screen or behind the search bar. The move takes 0.25 seconds; with `animate: false`, or when the reader's system asks for reduced motion, it is immediate. When the matching text would be smaller than 11 screen pixels, the diagram is also zoomed in until it is 16 pixels, or to scale 1 if that comes first.
+- The diagram moves only when the match is off the screen or behind the search bar. The move takes 0.25 seconds; with `animate: false`, or when the reader's system asks for reduced motion, it is immediate. When the matching text would be smaller than 11 CSS pixels (measured inside the container, before any scaling by its ancestors), the diagram is also zoomed in until it is 16 pixels, or to scale 1 if that comes first.
 - A match in the details popover opens the popover, and going on closes it. A `beforeDetailsShow` hook that returns `false` keeps it closed.
 - A folded branch with matches shows how many it holds. Going to one of them opens the branch, and going on to a match elsewhere folds it again. Closing the search keeps open only the branches around the current match. Branches the reader opens or folds during the search stay as the reader left them.
 
@@ -266,7 +270,7 @@ Pass `search: false` to turn it off. Do so when your application has its own sea
 | ⌘G / Ctrl+G, with Shift | Next match, previous match, while the search bar is open |
 | Esc | Close the search bar. The next Esc is the diagram's own |
 
-- The diagram takes ⌘F only when focus is inside its container, or when nothing has focus and the pointer was last over the container. Elsewhere on the page ⌘F is the browser's, and two diagrams on one page do not take each other's keys. Inside a shadow root ⌘F is not taken; use `open()` below.
+- The diagram takes ⌘F only when focus is inside its container, or when nothing has focus and the pointer was last over the container. Elsewhere on the page ⌘F is the browser's, and two diagrams on one page do not take each other's keys. This also holds inside a shadow root, open or closed; load `markdag/style.css` into the shadow root yourself.
 - While an IME is composing, nothing is searched. The Enter that commits the text does not go to the next match.
 - In the GUI editor, the keys typed in the search bar are not commands. ⌘G with focus in the diagram still makes a group. ⌘F commits an open name or details input first. Closing the search selects the current match, the node or the group whose frame label matched, unless the reader selected something else meanwhile. So Enter then renames it.
 
@@ -772,9 +776,9 @@ Methods of `MarkdagView` (also reachable as `diagram.view`):
 | --- | --- |
 | `getTransform()` | The current `{ x, y, k }`. A diagram point `(px, py)` is drawn at `(x + px * k, y + py * k)` from the top-left of the container |
 | `setTransform({ x, y, k })` | Replace the transform. Not clamped to the zoom limits. Non-finite values are ignored |
-| `panBy(dx, dy)` | Move the diagram by screen pixels |
+| `panBy(dx, dy)` | Move the diagram by CSS pixels of the container. Under an ancestor scaled with `transform` or `zoom`, these are the pixels before that scaling |
 | `zoomBy(factor, { x, y })` | Multiply the scale. The diagram point under `{ x, y }` (container coordinates) stays in place. Clamped to the zoom limits (0.05 to 8) |
-| `fit(inset?)` | Fit the whole diagram. `inset` (`{ left, top, right, bottom }`, screen pixels, a missing side is 0) leaves that much of the container's edges out; when nothing is left, the whole container is used |
+| `fit(inset?)` | Fit the whole diagram. `inset` (`{ left, top, right, bottom }`, CSS pixels of the container as in `panBy`, a missing side is 0) leaves that much of the container's edges out; when nothing is left, the whole container is used |
 | `focusNode(id, k)` | Open the ancestors of the node, then put it near the top-left at scale `k` |
 | `revealNode(id)` | Open the ancestors of the node. Does not move the transform |
 | `getFolded()` | Ids of the folded nodes, ascending |
@@ -789,7 +793,7 @@ Methods of `MarkdagView` (also reachable as `diagram.view`):
 | `setSelection(ids)` | Put `data-selected` on these nodes and remove it from the others. Ids not in the document are dropped; a node inside a folded branch gets it when its element is built. A new document clears it |
 | `setDropTarget(id)` | Put `data-drop-target` on one node (`null` removes it). Not set on a node inside a folded branch |
 | `nodeRects(ids?, { settled? })` | A `Map` from id to the `Rect` of each visible node box, in container coordinates (as for `zoomBy`). During an animation, where the box is drawn now; with `settled: true`, where it will end up. Without `ids`, every visible node |
-| `ensureVisible(id, margin?)` | Open the ancestors of the node (`onFoldChange` with `byUser` `false`), then pan the shortest distance that puts it inside the container with `margin` pixels to spare (default 24). Does not zoom, and does not move when the node is already inside |
+| `ensureVisible(id, margin?)` | Open the ancestors of the node (`onFoldChange` with `byUser` `false`), then pan the shortest distance that puts it inside the container with `margin` to spare (CSS pixels of the container as in `panBy`, default 24). Does not zoom, and does not move when the node is already inside |
 | `attachOverlay(element, anchor)` | Put `element` on the overlay layer and keep it at `anchor` while the diagram redraws, pans, zooms and resizes. Returns a function that detaches it. See [Overlays](#overlays) |
 | `addHooks(listeners)` | Add callbacks that run after the constructor's (`ViewListeners`: the members of `ViewHooks` except `decorateNode`). Returns a function that removes them; `destroy` removes them all. See [View callbacks](#view-callbacks) |
 | `getDocument()` | `{ parsed, model }` last given to `setDocument` (for `render`, the document after `transformSource`), or `null` |
@@ -816,7 +820,7 @@ These are passed to the `MarkdagView` constructor, or added later with `view.add
 | `onDetailsHide(node, pinned)` | The popover closed, including when a redraw closed it |
 | `onFoldChange(folded, byUser)` | The fold state changed. `byUser` is `true` for a click on a fold circle, `false` for `setFolded`, `revealNode`, `focusNode`, `expandAll` and `resetFold` (for the search, see [Searching in the diagram](#searching-in-the-diagram)). Not called when `setDocument` resets the fold state, and not called when `setFolded` is given the current state |
 | `onTransform(transform, byUser)` | Pan or zoom changed. `byUser` is `true` for drag, wheel and pinch, `false` for `setTransform`, `panBy`, `zoomBy`, `fit` and `focusNode` |
-| `onLayout(snapshot)` | A layout pass finished (see [The layout snapshot](#the-layout-snapshot)). Also called from `setDocument` and after images load, so it does not tell you that the reader folded a branch |
+| `onLayout(snapshot)` | A layout pass finished (see [The layout snapshot](#the-layout-snapshot)). Also called from `setDocument` and after images load, so it does not tell you that the reader folded a branch. While other images in the visible nodes are still loading, arrived images that change the size of their node wait to be laid out together: until 150 ms pass without another such image, and for 500 ms at most. The wait ends at once when the last image arrives, or when something needs the new layout (`fit`, `focusNode`, `ensureVisible`, folding, the search) |
 | `onNodePointerDown(node, event)` | `pointerdown` on a node box, with any button, before the node's own handlers. `event.preventDefault()` here stops text selection and the other default actions |
 | `onNodeDoubleClick(node, place, event)` | Double click on the node text (`place` `label`), on details shown inside the node (`details`) or in the popover (`popover`). Not on tags. The diagram does not zoom |
 | `onTagClick(node, key, place, event)` | Click on one tag, in the node (`node`) or in the popover (`popover`). Only with `interaction: 'edit'`, where each tag is its own element. A double click calls it twice |
@@ -892,8 +896,8 @@ const removeHooks = view.addHooks({
 `attachOverlay(element, anchor)` puts `element` in `.mdag-overlays`, a layer over the diagram area that is created on the first call. Presses go through the layer except on its children. `anchor` is `{ target, place, gap?, within? }`:
 
 - `target`: `{ node: id }` (the node box), `{ nodes: ids }` (the rectangle around the visible ones), or `{ group: id, frame? }` (the group's frame, or the rectangle around its visible members when the group has no frame; `frame` picks one of several frames in drawing order, and the first is used when it is missing or gone).
-- `place`: `top`, `bottom`, `left`, `right` (outside that side, centered, `gap` pixels away, default 8), `top-right` (the element's center on the top-right corner), `label` (over the node text or the frame label, scaled with the zoom: give the element's size in diagram units) or `cover` (over the whole rectangle, not scaled). An array tries each in turn and takes the first that fits in the container (the first when none fits). `{ nodes }` treats `label` as `cover`, and a group without a frame treats it as `top`.
-- `within`: a function that returns `{ left, right }` (container pixels), called at each placement. `top` and `bottom` are then shifted sideways into that span (an element wider than the span is aligned to its right end), and chosen by whether they fit vertically. Returning `null` leaves the element unshifted.
+- `place`: `top`, `bottom`, `left`, `right` (outside that side, centered, `gap` away: CSS pixels of the container as in `panBy`, default 8), `top-right` (the element's center on the top-right corner), `label` (over the node text or the frame label, scaled with the zoom: give the element's size in diagram units) or `cover` (over the whole rectangle, not scaled). An array tries each in turn and takes the first that fits in the container (the first when none fits). `{ nodes }` treats `label` as `cover`, and a group without a frame treats it as `top`.
+- `within`: a function that returns `{ left, right }` (container coordinates, as for `zoomBy`), called at each placement. `top` and `bottom` are then shifted sideways into that span (an element wider than the span is aligned to its right end), and chosen by whether they fit vertically. Returning `null` leaves the element unshifted.
 - While the target is not visible (inside a folded branch, or gone), `element.hidden` is `true`. The returned function detaches the element and restores the `style` values the view wrote. `destroy` detaches everything.
 
 #### Markers

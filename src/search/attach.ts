@@ -5,6 +5,8 @@
 // 当て終えたところで初めから当て直す。
 // 編集の層が文書を書き換えている間は、図からの知らせを覚えるだけにして、描き直しが済んでから 1 回で当てる。
 import { boundsOf, type Rect } from '../layout/layout';
+import { spaceFrom, type ClientSpace } from '../view/client-space';
+import { focusedIn, isFocusNowhere, keyTargetIn, targetIn } from '../view/focus';
 import { searchPortOf, type SearchMarks, type SearchPort } from '../view/search-port';
 import type { MarkdagView, ViewTransform } from '../view/view';
 import { SearchBar } from './bar';
@@ -266,8 +268,19 @@ class FigureSearch implements DiagramSearch {
         return searchHostOf(this.view);
     }
 
+    // 操作の始めに、図が待たせている配置を済ませる。途中で走ったアプリのコードが図を片付けたら false
+    private settle(): boolean {
+        return this.port.settle?.() !== false && !this.attached.signal.aborted;
+    }
+
+    // 開いている検索の操作の始め。途中で検索が閉じられたときも false (開き直されていても、操作した欄と行は閉じた検索のもの)
+    private settleOpen(): boolean {
+        const { whileOpen } = this;
+        return this.settle() && this.isOpen && this.whileOpen === whileOpen;
+    }
+
     open(): void {
-        if (this.attached.signal.aborted) return;
+        if (this.attached.signal.aborted || !this.settle()) return;
         if (this.host?.beforeOpen(!this.isOpen) === false) return;
         // 入力の確定で走ったアプリのコードが、図を片付けるか検索を開くことがある
         if (this.attached.signal.aborted) return;
@@ -311,8 +324,14 @@ class FigureSearch implements DiagramSearch {
         setSearchLink(this.view, null);
     }
 
-    private pick(key: HitKey): void {
-        this.move(() => pick(this.state, this.context, key));
+    // 配置を済ませる途中で文書が替わったら、押した一致の、替わったあとの鍵で移る。決められなければ移らない
+    private pick(pressedKey: HitKey): void {
+        const pressed: Press = { key: pressedKey, x: 0, y: 0 };
+        this.pressed = pressed;
+        const ready = this.settleOpen() && this.pressed === pressed;
+        this.pressed = null;
+        const { key } = pressed;
+        if (ready && key !== null) this.move(() => pick(this.state, this.context, key));
     }
 
     // 編集の層が入力を確定すると文書が替わることがあるので、移る先はそのあとの状態から決める
@@ -323,16 +342,17 @@ class FigureSearch implements DiagramSearch {
     // 一覧の行か、検索バーのボタンかチェックボックスか、札を押した。フォーカスが図に残っていると、続けて打ったキーが、画面の外へ出た選択に効くので、
     // 入力欄へ移す。札は移ると外れることがあるので、押す前のフォーカスで決める。図の中のほかの欄に打っている間は奪わない
     private press(act: () => void): void {
-        const { activeElement } = document;
-        const inFigure = this.port.root.contains(activeElement) && this.bar?.element.contains(activeElement) === false;
+        const { root } = this.port;
+        const active = focusedIn(root);
+        const inFigure = root.contains(active) && this.bar?.element.contains(active) === false;
         act();
-        if (inFigure && !isTextEntry(document.activeElement)) this.bar?.takeFocus();
+        if (inFigure && !isTextEntry(focusedIn(root) ?? document.activeElement)) this.bar?.takeFocus();
     }
 
     private readonly runKey = (key: SearchKey): void => {
         if (key === 'open') this.open();
         else if (key === 'close') this.close();
-        else this.move(() => step(this.state, this.context, key === 'next' ? 1 : -1));
+        else if (this.settleOpen()) this.move(() => step(this.state, this.context, key === 'next' ? 1 : -1));
     };
 
     private showBar(): SearchBar {
@@ -341,7 +361,10 @@ class FigureSearch implements DiagramSearch {
                 onText: (text) => this.type(text),
                 onKey: (key) => this.press(() => this.runKey(key)),
                 onPick: (key) => this.press(() => this.pick(key)),
-                onSettings: (settings) => this.press(() => this.change(changeSettings(this.state, this.context, settings))),
+                onSettings: (settings) =>
+                    this.press(() => {
+                        if (this.settleOpen()) this.change(changeSettings(this.state, this.context, settings));
+                    }),
             },
             this.apple,
         );
@@ -355,7 +378,8 @@ class FigureSearch implements DiagramSearch {
             (event) => {
                 const key = pageKey(event, this.apple);
                 if (key === null || key === 'open' || event.defaultPrevented || !this.port.ownsKeys()) return;
-                if (isTextEntry(event.target) || (event.target instanceof Node && bar.element.contains(event.target))) return;
+                const target = keyTargetIn(this.port.root, event);
+                if (isTextEntry(target) || (target instanceof Node && bar.element.contains(target))) return;
                 event.preventDefault();
                 this.runKey(key);
             },
@@ -366,6 +390,7 @@ class FigureSearch implements DiagramSearch {
     }
 
     private type(text: string): void {
+        if (!this.settleOpen()) return;
         const next = typeText(this.state, this.context, text);
         // 前後に空白を足しただけなら、見せるものは何も替わらない
         if (next.query === this.state.query) this.state = next;
@@ -380,9 +405,9 @@ class FigureSearch implements DiagramSearch {
         const options = { capture: true, signal: this.whileOpen.signal };
         document.addEventListener(
             'pointerdown',
-            ({ button, target, clientX: x, clientY: y }) => {
-                const key = button === 0 ? keyAt(target) : null;
-                this.pressed = key === null ? null : { key, x, y };
+            (event) => {
+                const key = event.button === 0 ? keyAt(targetIn(this.port.root, event)) : null;
+                this.pressed = key === null ? null : { key, x: event.clientX, y: event.clientY };
             },
             options,
         );
@@ -391,7 +416,7 @@ class FigureSearch implements DiagramSearch {
             (event) => {
                 const { pressed } = this;
                 this.pressed = null;
-                if (!pressed || pressed.key === keyAt(event.target)) return;
+                if (!pressed || pressed.key === keyAt(targetIn(this.port.root, event))) return;
                 if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > PRESS_SLOP) return;
                 const { key } = pressed;
                 event.stopPropagation();
@@ -496,7 +521,7 @@ class FigureSearch implements DiagramSearch {
         const corpus = this.corpusNow();
         const { at } = position(state);
         const follows = state.visit > this.visited || state.query !== this.shownQuery || state.settings !== this.shownSettings;
-        bar.render({ searching: state.query !== '', at, rows: this.rowsNow(corpus), current: state.current, follows, settings: state.settings }, port.area().height);
+        bar.render({ searching: state.query !== '', at, rows: this.rowsNow(corpus), current: state.current, follows, settings: state.settings }, this.space().height);
         this.shownSettings = state.settings;
         port.setMarks(marksOf(state, corpus, port));
         this.moveFigure(corpus);
@@ -633,9 +658,9 @@ class FigureSearch implements DiagramSearch {
 
     // 使う人がほかの欄を打っているときは奪わない
     private returnFocus(): void {
-        const active = document.activeElement;
-        if (active !== null && active !== document.body && !this.contains(active)) return;
         const { root } = this.port;
+        const active = focusedIn(root);
+        if (!isFocusNowhere() && (active === null || !this.contains(active))) return;
         if (!root.hasAttribute('tabindex')) this.lendFocus(root);
         root.focus({ preventScroll: true });
     }
@@ -649,7 +674,7 @@ class FigureSearch implements DiagramSearch {
         root.addEventListener(
             'blur',
             () => {
-                if (document.activeElement !== root) this.returnFocusLoan();
+                if (focusedIn(root) !== root) this.returnFocusLoan();
             },
             { signal: this.focusLoan.signal },
         );
@@ -665,8 +690,12 @@ class FigureSearch implements DiagramSearch {
 
     // ここから下は画面を測る。移る計算は、図が動き終えた形になっている間に呼ばれる
 
+    private space(): ClientSpace {
+        return this.port.space?.() ?? spaceFrom(this.port.area());
+    }
+
     private area(): Area {
-        const { width, height } = this.port.area();
+        const { width, height } = this.space();
         return { width, height, left: this.host?.leftInset() ?? 0, bar: this.barRect() };
     }
 
@@ -674,11 +703,9 @@ class FigureSearch implements DiagramSearch {
         return this.bar && this.rectOf(this.bar.element);
     }
 
-    // 図の領域の左上からの矩形
+    // 図の領域の左上からの、図の要素の中の px の矩形
     private rectOf(measured: Element | Range): Rect {
-        const origin = this.port.area();
-        const { left, top, width, height } = measured.getBoundingClientRect();
-        return { x: left - origin.left, y: top - origin.top, width, height };
+        return this.space().rect(measured.getBoundingClientRect());
     }
 
     private isOnScreen(hit: Hit): boolean {
@@ -814,6 +841,6 @@ class FigureSearch implements DiagramSearch {
         const text = range.getBoundingClientRect();
         const frame = popover.getBoundingClientRect();
         if (text.top >= frame.top && text.bottom <= frame.bottom) return;
-        popover.scrollTop += (text.top + text.height / 2 - frame.top - frame.height / 2) / this.popoverScale();
+        popover.scrollTop += this.space().lengthY(text.top + text.height / 2 - frame.top - frame.height / 2) / this.popoverScale();
     }
 }

@@ -106,9 +106,17 @@
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-details { border-left-color: color-mix(in srgb, var(--markdag-border) var(--mdag-dim), var(--markdag-bg)); }
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) :is(input, select, button, textarea, iframe, video, audio, canvas, img, .mdag-bands, .mdag-note-mark, .mdag-badge, .mdag-emoji, .mdag-icon[data-icon-color="original"], .mdag-icon[data-icon-kind="emoji"]) { opacity: 0.35; }
 .mdag-node[data-milestone] .mdag-content::before { content: '◆ '; color: var(--markdag-accent); }
+/* 印と検索の部品の大きさは、ページの CSS が button や input[type="checkbox"] などの大きさと字を決めていても変えない。
+   大きさに効くプロパティを、まずここでブラウザの既定値に戻し (ページの CSS だけを打ち消す)、部品ごとの値はそれぞれの規則で決める。
+   部品ごとの値の規則も、要素名に属性を足したセレクタに負けないよう、ここと同じ強さ (class 2 つ) にする。色と影は守らない */
+.markdag .mdag-note-mark, .markdag .mdag-search-input, .markdag .mdag-search-button, .markdag .mdag-search-inside, .markdag .mdag-search-options input {
+    box-sizing: border-box; flex: revert; width: revert; min-width: revert; max-width: revert; height: revert; min-height: revert; max-height: revert;
+    margin: revert; padding: revert; border-width: revert; font: revert; letter-spacing: revert; word-spacing: revert; text-transform: revert; text-indent: revert;
+}
 /* 詳細かタグを持つノードの印と、その吹き出し (タグは hover と click のときだけ吹き出しに入る)。
    詳細をノードの中に開いているときと、出さない (never) ときは印を出さない */
-.mdag-note-mark { display: none; align-self: center; flex: none; width: 16px; height: 16px; padding: 0; border: 1px solid currentColor; border-radius: 50%; background: transparent; color: var(--markdag-accent); font: bold 10px/14px serif; cursor: pointer; }
+.mdag-note-mark { display: none; align-self: center; border: 1px solid currentColor; border-radius: 50%; background: transparent; color: var(--markdag-accent); cursor: pointer; }
+.markdag .mdag-note-mark { flex: none; width: 16px; height: 16px; padding: 0; border-width: 1px; font: bold 10px/14px serif; }
 .mdag-note-mark::before { content: 'i'; }
 .mdag-node[data-has-details]:not([data-details="always"]):not([data-details="never"]) .mdag-note-mark { display: block; }
 .mdag-node[data-has-tags]:not([data-details="always"])[data-tags="hover"] .mdag-note-mark,
@@ -279,13 +287,11 @@
 .mdag-search-plate[data-current] { fill: var(--markdag-search-current-bg); }
 .mdag-search-hit[data-current] { fill: var(--markdag-search-current-text); }
 /* 閉じた枝の中の一致の件数の札 (重ね置き)。押すとその中の最初の一致へ移る */
-.mdag-search-inside {
-    appearance: none; margin: 0; padding: 2px 8px; border: 0; border-radius: 999px; background: var(--markdag-search-bg); color: var(--markdag-search-text);
-    font: bold 11px/1.5 system-ui, sans-serif; white-space: nowrap; cursor: pointer;
-}
+.mdag-search-inside { appearance: none; border: 0; border-radius: 999px; background: var(--markdag-search-bg); color: var(--markdag-search-text); white-space: nowrap; cursor: pointer; }
+.markdag .mdag-search-inside { margin: 0; padding: 2px 8px; border-width: 0; font: bold 11px/1.5 system-ui, sans-serif; }
 /* ノードの名前が読めない倍率では、件数だけの丸にする。桁数は検索が入れる。
    幅と高さを桁数から決めるのは、重ね置きの中のボタンの aspect-ratio と min-width を Safari が正しく計算しないため */
-.mdag-search-inside[data-count-only] {
+.markdag .mdag-search-inside[data-count-only] {
     display: grid; place-items: center; width: calc(var(--mdag-search-digits) * 1ch + 10px); height: calc(var(--mdag-search-digits) * 1ch + 10px); padding: 0; line-height: 1;
 }
 .mdag-search-inside:focus-visible { outline: 2px solid var(--markdag-accent); outline-offset: 1px; }
@@ -298,15 +304,14 @@
 /* 外したチェックボックスと一覧のスクロールバーを、ブラウザが暗い色で描く */
 .markdag-dark .mdag-search { color-scheme: dark; background: color-mix(in srgb, var(--markdag-panel) 96%, var(--markdag-text)); box-shadow: 0 6px 20px rgb(0 0 0 / 0.45); }
 .mdag-search-row { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 6px 4px; }
-.mdag-search-input {
-    appearance: none; flex: 1 1 auto; min-width: 0; margin: 0; padding: 4px 8px; border: 1px solid var(--markdag-border); border-radius: 5px; outline: none;
-    background: var(--markdag-bg); color: inherit; font: inherit;
-}
+.mdag-search-input { appearance: none; border: 1px solid var(--markdag-border); border-radius: 5px; outline: none; background: var(--markdag-bg); color: inherit; }
+.markdag .mdag-search-input { flex: 1 1 auto; min-width: 0; margin: 0; padding: 4px 8px; border-width: 1px; font: inherit; }
 .markdag-dark .mdag-search-input { background: color-mix(in srgb, var(--markdag-panel) 78%, #000); }
 .mdag-search-input:focus { border-color: var(--markdag-accent); }
 .mdag-search[data-empty] .mdag-search-input { border-color: var(--markdag-edge-excluded); }
 .mdag-search-count { flex: none; min-width: 56px; color: var(--markdag-muted); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: isolate; }
-.mdag-search-button { appearance: none; flex: none; display: grid; place-items: center; width: 28px; height: 28px; margin: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
+.mdag-search-button { appearance: none; display: grid; place-items: center; border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
+.markdag .mdag-search-button { flex: none; width: 28px; height: 28px; margin: 0; padding: 0; border-width: 0; }
 .mdag-search-button > svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .mdag-search-button:hover { background: color-mix(in srgb, var(--markdag-text) 8%, transparent); }
 .mdag-search-button[aria-disabled="true"] { background: transparent; opacity: 0.4; cursor: default; }
@@ -314,7 +319,8 @@
 .mdag-search-options { flex: none; display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 0 10px 6px; color: var(--markdag-muted); font-size: 12px; }
 .mdag-search-options label { display: flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; }
 .mdag-search-options label:hover { color: var(--markdag-text); }
-.mdag-search-options input { width: 13px; height: 13px; margin: 0; accent-color: var(--markdag-accent); cursor: pointer; }
+.mdag-search-options input { accent-color: var(--markdag-accent); cursor: pointer; }
+.markdag .mdag-search-options input { width: 13px; height: 13px; margin: 0; }
 /* 一致の一覧。中だけをスクロールする。行の中の要素は押下を受けない (押している途中に行の中身が書き換わっても、click が行に届くように) */
 .mdag-search-list { position: relative; flex: 0 1 auto; min-height: 0; padding: 4px; border-top: 1px solid var(--markdag-border); overflow-y: auto; overscroll-behavior: contain; }
 .mdag-search-list:empty { display: none; }
@@ -339,6 +345,57 @@
 .mdag-popover[data-search-tall] { overflow-y: auto; overscroll-behavior: contain; }
 /* 検索を閉じたあとにフォーカスを受ける図の要素。操作の相手は図の全体なので、枠を出さない */
 .markdag[data-search-focus]:focus { outline: none; }
+
+/* 強制カラーモード (Windows のハイコントラストなど)。文字、地、枠の色はブラウザが利用者の色に置き換え、影は消える。
+   色と影だけで示している状態に、システムの色、枠線、outline の印を足す。部品の大きさは変えない。
+   色の変数は、使う側が上書きした値より利用者の色を優先するため !important にする */
+@media (forced-colors: active) {
+    .markdag {
+        --markdag-bg: Canvas !important; --markdag-panel: Canvas !important; --markdag-border: CanvasText !important; --markdag-text: CanvasText !important; --markdag-muted: CanvasText !important;
+        --markdag-accent: Highlight !important; --markdag-edge-tree: CanvasText !important; --markdag-edge-excluded: CanvasText !important; --markdag-text-color: CanvasText !important;
+        --markdag-a-color: LinkText !important; --markdag-a-hover-color: LinkText !important;
+        --markdag-code-bg: Canvas !important; --markdag-code-color: CanvasText !important; --markdag-highlight-bg: Mark !important;
+        --markdag-search-bg: Mark !important; --markdag-search-text: MarkText !important; --markdag-search-current-bg: Highlight !important; --markdag-search-current-text: HighlightText !important;
+    }
+    /* 文字の縁取りは文字と同じ色に置き換えられて字がつぶれるので、縁の代わりに、文字の下に敷いた地で下を通る線を隠す。
+       ノードの下線は箱の下の辺を中心に引かれるので、地は辺の手前で止める (ズームの途中は、同じ疑似要素が代わりの絵になる) */
+    .mdag-box { -webkit-text-stroke-width: 0; }
+    .markdag:not([data-lod]) .mdag-box::before { content: ''; position: absolute; inset: 0 0 2px; z-index: -1; background: Canvas; pointer-events: none; }
+    .mdag-node .mdag-content code { background: transparent; }
+    .mdag-box :is(a, s, del, ins, u, abbr, strike), .mdag-node[data-task="canceled"] .mdag-task-label { filter: none; }
+    /* 色そのものが意味を持つ所は、置き換えさせない */
+    .mdag-bands i, .mdag-legend-chip { forced-color-adjust: none; }
+    /* 薄く表示するタスク */
+    .mdag-node[data-dimmed]:not(:hover):not([data-faded]) :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-content a, .mdag-content code, .mdag-content mark),
+    .mdag-node[data-dimmed][data-milestone]:not(:hover):not([data-faded]) .mdag-content::before { color: GrayText; }
+    .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-content :is(code, mark) { background: transparent; }
+    .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-details { border-left-color: GrayText; }
+    /* 強調から外れたノードと、検索に一致しないノード。描画の側がノードに付ける opacity では、文字の下に敷いた地も透けて下を通る線が文字に重なるので、
+       打ち消して、薄く表示するタスクと同じ示し方にする。色を替えられない部品だけを opacity で薄くする。ズームの途中の代わりの絵には文字がないので、ノードごと薄いままにする */
+    .markdag:not([data-lod]) .mdag-node[data-faded] { opacity: 1 !important; }
+    .markdag:not([data-lod]) .mdag-node[data-faded] :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-content a, .mdag-content code, .mdag-content mark),
+    .markdag:not([data-lod]) .mdag-node[data-faded][data-milestone] .mdag-content::before { color: GrayText; }
+    .markdag:not([data-lod]) .mdag-node[data-faded] .mdag-content :is(code, mark) { background: transparent; }
+    .markdag:not([data-lod]) .mdag-node[data-faded] .mdag-details { border-left-color: GrayText; }
+    .markdag:not([data-lod]) .mdag-node[data-faded] :is(input, select, button, textarea, iframe, video, audio, canvas, img, .mdag-bands, .mdag-emoji, .mdag-icon[data-icon-color="original"], .mdag-icon[data-icon-kind="emoji"]) { opacity: 0.35; }
+    /* 今の一致。選んだノードの outline と重ならないよう、箱の全体に重ねる疑似要素の outline で示す (はみ出す枠線にすると、箱の大きさに入って配置が変わる) */
+    .mdag-node[data-search-current] .mdag-box::after { content: ''; position: absolute; inset: 0; outline: 2px solid Highlight; pointer-events: none; }
+    /* 詳細の印。吹き出しを固定したら枠線を太くし、詳細に一致があれば外に outline を足す (フォーカスもあるときは二重線)。
+       Chromium は字の下に背景の色を敷くので、一致と固定の地の色を残すと「i」が読めなくなる。どの状態でも地と字の色を同じにする */
+    .markdag .mdag-node .mdag-note-mark { border-color: CanvasText !important; background: Canvas !important; color: CanvasText !important; }
+    .markdag .mdag-node:is([data-faded], [data-dimmed]:not(:hover):not([data-faded])) .mdag-note-mark { border-color: GrayText !important; color: GrayText !important; opacity: 1; }
+    .markdag .mdag-node:is([data-faded], [data-dimmed]:not(:hover):not([data-faded])) .mdag-badge { border-color: GrayText; color: GrayText; opacity: 1; }
+    .markdag .mdag-node[data-pinned] .mdag-note-mark { border-width: 3px; line-height: 10px; }
+    .mdag-node[data-search-details] .mdag-note-mark { outline: 2px solid Highlight; outline-offset: 1px; }
+    .mdag-node[data-search-details] .mdag-note-mark:focus-visible { outline: 5px double Highlight; }
+    .mdag-search-item[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+    .mdag-search-input:focus { outline: 2px solid Highlight; outline-offset: -1px; }
+    /* ズームの途中の代わりの絵。帯の画像の色は置き換えられないので、図のテーマではなく利用者の配色の明暗で選ぶ */
+    .markdag[data-lod] .mdag-box::before, .markdag.markdag-dark[data-lod] .mdag-box::before { background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAASCAYAAACaV7S8AAAAE0lEQVR42mNgwAuMjY0jiSGwAAAtIQeRoRRPUwAAAABJRU5ErkJggg=="); }
+}
+@media (forced-colors: active) and (prefers-color-scheme: dark) {
+    .markdag[data-lod] .mdag-box::before, .markdag.markdag-dark[data-lod] .mdag-box::before { background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAASCAYAAACaV7S8AAAAFElEQVR42mNgwAvevXsXSQyBBQAA80MZGZcueNAAAAAASUVORK5CYII="); }
+}
 
 /* ---- 編集の層 (markdag/editor) ---- */
 /* GUI 編集の層の見た目。この区画の外に編集の層の規則を書かない (切り出すときは区画ごと移す)。
@@ -707,3 +764,31 @@ button.mdag-editor-legend-chip { appearance: none; width: 14px; height: 14px; cu
 .mdag-editor-tag-remove:hover { background: var(--mdag-editor-hover); color: var(--mdag-editor-danger); }
 .mdag-editor-tag-button:focus, .mdag-editor-tag-pick:focus, .mdag-editor-tag-remove:focus { outline: none; }
 .mdag-editor-tag-button:focus-visible, .mdag-editor-tag-pick:focus-visible, .mdag-editor-tag-remove:focus-visible { outline: 2px solid var(--markdag-accent); outline-offset: 1px; }
+/* 強制カラーモードの編集の層。地の色と影だけで示している状態に、システムの色、枠線、outline の印を足す。
+   印を outline で示す部品にキーボードのフォーカスもあるときは、二重線にして両方を見せる */
+@media (forced-colors: active) {
+    .markdag { --mdag-editor-danger: CanvasText !important; }
+    .mdag-editor-swatch, .mdag-editor-legend-chip, .mdag-editor-color-native > input { forced-color-adjust: none; }
+    .mdag-editor-segment > button[aria-pressed="true"], .mdag-editor-tool[aria-pressed="true"], .mdag-editor-flyout-item[aria-checked="true"],
+    .mdag-editor-legend-row[data-selected], .mdag-editor-tag-row[data-editing] { outline: 2px solid Highlight; outline-offset: -2px; }
+    .mdag-editor-segment > button[aria-pressed="true"]:focus-visible, .mdag-editor-tool[aria-pressed="true"]:focus-visible, .mdag-editor-flyout-item[aria-checked="true"]:focus-visible {
+        outline: 6px double Highlight; outline-offset: -2px;
+    }
+    .mdag-editor-swatch[aria-pressed="true"]:focus-visible { outline: 6px double Highlight; }
+    /* 入力欄のフォーカスは、枠線の色のほかに outline でも示す。読めない色の値は破線の枠にする */
+    :is(.mdag-editor-hex, .mdag-editor-tag-field, .mdag-editor-tag-filter, .mdag-editor-details-editor > textarea):focus { outline: 2px solid Highlight; outline-offset: -1px; }
+    .mdag-editor-hex[aria-invalid="true"] { border: 2px dashed CanvasText; padding: 1px 5px; }
+    /* タグ選択の行の印。全部に付いていれば太い枠、一部なら破線の枠 */
+    .mdag-editor-tag-row[data-state="all"] > .mdag-editor-tag-pick[role="menuitemcheckbox"]::before { border: 6px solid CanvasText; }
+    .mdag-editor-tag-row[data-state="some"] > .mdag-editor-tag-pick[role="menuitemcheckbox"]::before { border: 2px dashed CanvasText; }
+    .mdag-editor-toolbox-sep, .mdag-editor-tag-sep { height: 0; border-top: 1px solid CanvasText; background: none; }
+    .mdag-editor-bar-sep { width: 0; border-left: 1px solid CanvasText; background: none; }
+    /* 通知は枠線で囲み、失敗は枠を太くする */
+    .mdag-editor-snackbar { padding: 5px 11px; border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+    .mdag-editor-snackbar[data-kind="error"] { padding: 3px 9px; border-width: 3px; background: Canvas; color: CanvasText; }
+    /* 強調の色で塗るボタンの字は、その色と組の文字の色にする */
+    .mdag-editor-details-button[data-action="save"], .mdag-editor-details-button[data-action="save"]:hover,
+    .mdag-editor-tag-button:is([data-action="add"], [data-action="update"]), .mdag-editor-tag-button:is([data-action="add"], [data-action="update"]):hover {
+        border-color: Highlight; background: Highlight; color: HighlightText;
+    }
+}

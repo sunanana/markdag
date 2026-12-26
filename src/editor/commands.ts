@@ -1130,7 +1130,8 @@ export class EditCommands {
     // 置いた入力の矩形が図の領域に収まる最初の枠に置いて外す関数を返し、どの枠でも収まらなければ置かずに null
     private attachToShownFrame(id: string, element: HTMLElement, grouped: readonly NodeTarget[], limit: number): (() => void) | null {
         const area = this.host.area();
-        const frames = this.frameRects(id, limit, area);
+        const space = this.host.view.clientSpace();
+        const frames = this.frameRects(id, limit, (box) => space.rect(box));
         const rects = this.host.view.nodeRects(grouped.map((node) => node.id));
         const frameOf = (node: NodeTarget): number => {
             const rect = rects.get(node.id);
@@ -1141,7 +1142,7 @@ export class EditCommands {
         };
         const shown = grouped.filter((node) => {
             const rect = rects.get(node.id);
-            return rect !== undefined && overlapsArea(rect, area.width, area.height);
+            return rect !== undefined && overlapsArea(rect, space.width, space.height);
         });
         const first = shown.length > 0 ? shown.map(frameOf).sort((a, b) => a - b) : [...grouped].reverse().map(frameOf);
         const order = [...new Set([...first.filter((index) => index >= 0), ...frames.keys()])];
@@ -1154,10 +1155,10 @@ export class EditCommands {
         return null;
     }
 
-    // グループの枠の矩形 (描いた順。図の領域の左上からの画面の座標)。図の側は枠の矩形を読む口を持たないので、見えない要素を枠に重ねて (cover) 測る。
+    // グループの枠の矩形 (描いた順。nodeRects と同じく、図の領域の左上からの、図の要素の中の px。rectOf は画面の矩形をそれに直す)。図の側は枠の矩形を読む口を持たないので、見えない要素を枠に重ねて (cover) 測る。
     // 図の側は無い番号の枠を最初の枠に落とすので、最初の枠と同じ矩形になった番号で数え終える (枠は見えているメンバーごとにしかできないので、多くても limit 個)。
     // 枠を描いていないグループは、見えているメンバーの全体の矩形 1 つになる
-    private frameRects(id: string, limit: number, area: DOMRect): Rect[] {
+    private frameRects(id: string, limit: number, rectOf: (box: DOMRect) => Rect): Rect[] {
         const probe = document.createElement('div');
         probe.style.visibility = 'hidden';
         const frames: Rect[] = [];
@@ -1166,7 +1167,7 @@ export class EditCommands {
             const box = probe.hidden ? null : probe.getBoundingClientRect();
             detach();
             if (box === null) break;
-            const rect = { x: box.left - area.left, y: box.top - area.top, width: box.width, height: box.height };
+            const rect = rectOf(box);
             const [head] = frames;
             if (head !== undefined && sameRect(head, rect)) break;
             frames.push(rect);
