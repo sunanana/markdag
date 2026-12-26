@@ -473,6 +473,13 @@ interface Sides {
     bottom: number;
 }
 type Point = [number, number];
+// 線 1 本の要素 (集約の 1 本は別に持つ)。縁取りは関係の線だけ、押す帯は線を押せる図だけ、×N は 1 度でも束ねた線だけが持つ
+interface EdgeElements {
+    path: SVGPathElement;
+    casing: SVGPathElement | null;
+    hit: SVGPathElement | null;
+    badge: SVGTextElement | null;
+}
 // 集約の 1 本と丸の要素。hit は線を押せる図だけ
 interface AggregateElements {
     casing: SVGPathElement;
@@ -1195,6 +1202,9 @@ export class MarkdagView {
     // 枠の外を回る集約の 1 本の、枠の辺から通り道までの距離 (集約のキーごと)
     private gutters = new Map<string, number>();
     private aggregateElements = new Map<string, AggregateElements>();
+    // 線のキーごとの要素。線の層にある線の要素といつも同じにそろえる (片方にだけある要素を作らない)。
+    // 描画の毎コマとホバーのたびに全部の線で引くので、線の層を探さずに済ませるために持つ
+    private edgeElements = new Map<string, EdgeElements>();
     // 最後に測った枠のラベルの幅 (ずらしたラベルを contentBounds に含めるのに使う)
     private frameLabelWidths = new Map<Frame, number>();
     // 同じ矩形の組から作った枠の outline (1 こまの中で何度も読むので、矩形の組ごとに 1 回だけ作る)
@@ -1288,10 +1298,10 @@ export class MarkdagView {
         this.legend = document.createElement('div');
         this.legend.className = 'mdag-legend';
         root.append(this.viewport, this.popover, this.legend);
-        for (const type of ['pointermove', 'pointerdown'] as const) {
-            root.addEventListener(type, (event) => (this.pointer = { x: event.clientX, y: event.clientY }), { capture: true });
-        }
         const { signal } = this.teardown;
+        for (const type of ['pointermove', 'pointerdown'] as const) {
+            root.addEventListener(type, (event) => (this.pointer = { x: event.clientX, y: event.clientY }), { capture: true, signal });
+        }
         // Esc は吹き出しを閉じ、線とグループの強調を解く (GUI 編集では吹き出しだけ)。ページのほかの所で打った Esc は受けない
         document.addEventListener(
             'keydown',
@@ -1463,8 +1473,9 @@ export class MarkdagView {
         cancelAnimationFrame(this.animation);
         for (const layer of [this.frameLayer, this.controlLayer]) layer.innerHTML = '';
         this.drawnFrames = [];
-        for (const element of this.edgeLayer.querySelectorAll(':scope > :not(marker)')) element.remove();
-        // 集約の要素は控えにあれば作り直さないので、DOM から外したら控えも空にする
+        for (const element of [...this.edgeLayer.children]) if (!element.matches('marker')) element.remove();
+        // 線と集約の要素は控えにあれば作り直さないので、DOM から外したら控えも空にする
+        this.edgeElements.clear();
         this.aggregateElements.clear();
         this.nodeLayer.innerHTML = '';
         this.elements.clear();
@@ -3200,34 +3211,37 @@ export class MarkdagView {
     }
 
     private syncEdgeElements(): void {
-        const wanted = new Set([...this.edges.map(this.edgeKey), ...this.aggregateKeys()]);
-        for (const element of this.edgeLayer.querySelectorAll<SVGElement>('[data-key]')) {
-            if (!wanted.has(element.dataset.key ?? '')) element.remove();
+        const wanted = new Set(this.edges.map(this.edgeKey));
+        for (const [key, { casing, path, hit, badge }] of this.edgeElements) {
+            if (wanted.has(key)) continue;
+            for (const element of [casing, path, hit, badge]) element?.remove();
+            this.edgeElements.delete(key);
         }
+        this.removeStaleAggregates();
         const pressable = this.edgesPressable();
         for (const placed of this.edges) {
             const key = this.edgeKey(placed);
             const { edge } = placed;
             const isTree = edge.kind === 'tree';
-            let path = this.edgeLayer.querySelector<SVGPathElement>(`path.mdag-edge[data-key="${key}"]`);
-            if (!path) {
-                path = svgElement('path', 'mdag-edge');
-                path.dataset.key = key;
+            let elements = this.edgeElements.get(key);
+            if (!elements) {
                 // 関係の線は、交差したときの上下が分かるように、背景の色で縁取ってから描く。
                 // 縁取りは自分より前に描いた線を覆うので、線と対にして、線のすぐ前に置く
-                const layers: SVGElement[] = [path];
-                if (!isTree) {
-                    const casing = svgElement('path', 'mdag-edge-casing');
-                    casing.dataset.key = key;
-                    layers.unshift(casing);
-                }
+                const casing = isTree ? null : svgElement('path', 'mdag-edge-casing');
+                elements = { path: svgElement('path', 'mdag-edge'), casing, hit: null, badge: null };
+                const layers = casing ? [casing, elements.path] : [elements.path];
+                for (const element of layers) element.dataset.key = key;
                 this.edgeLayer.append(...layers);
+                this.edgeElements.set(key, elements);
             }
+            const { path } = elements;
             // 線を押す帯は線のすぐ後ろに置く。押せるかは文書の指定と interaction で決まり、interaction を切り替えたら足すか外す
-            const hit = this.edgeLayer.querySelector<SVGPathElement>(`path.mdag-edge-hit[data-key="${key}"]`);
-            if (pressable && !hit) path.after(this.createEdgeHit(key, this.edgeTitleOf(placed)));
-            else if (!pressable && hit) {
-                hit.remove();
+            if (pressable && !elements.hit) {
+                elements.hit = this.createEdgeHit(key, this.edgeTitleOf(placed));
+                path.after(elements.hit);
+            } else if (!pressable && elements.hit) {
+                elements.hit.remove();
+                elements.hit = null;
                 if (this.hoveredEdge === key) this.hoveredEdge = null;
             }
             path.dataset.kind = edge.excludedFromLayout ? 'excluded' : edge.kind;
@@ -3244,30 +3258,33 @@ export class MarkdagView {
             else if (aggregate) path.removeAttribute('marker-end');
 
             const members = edge.memberRelationIndexes.length;
-            let badge = this.edgeLayer.querySelector<SVGTextElement>(`text[data-key="${key}"]`);
-            if (members > 1 && !badge) {
-                badge = svgElement('text', 'mdag-edge-badge');
-                badge.dataset.key = key;
-                this.edgeLayer.append(badge);
+            if (members > 1 && !elements.badge) {
+                elements.badge = svgElement('text', 'mdag-edge-badge');
+                elements.badge.dataset.key = key;
+                this.edgeLayer.append(elements.badge);
             }
-            if (badge) {
-                badge.style.fill = color;
-                badge.textContent = members > 1 ? `×${members}` : '';
+            if (elements.badge) {
+                elements.badge.style.fill = color;
+                elements.badge.textContent = members > 1 ? `×${members}` : '';
             }
         }
         this.syncAggregateElements(pressable);
         this.applyHighlight();
     }
 
-    // 集約ごとの、集約点から行き先への 1 本 (縁取り、線、押す帯) と集約点の丸。配置のたびに足りないものを足し、
-    // なくなった集約のものは控えを消す (要素は syncEdgeElements が data-key で外している)
-    private syncAggregateElements(pressable: boolean): void {
+    // なくなった集約の 1 本と丸を外す
+    private removeStaleAggregates(): void {
         const keys = new Set(this.aggregateKeys());
-        for (const key of this.aggregateElements.keys()) {
+        for (const [key, { casing, path, hit, point }] of this.aggregateElements) {
             if (keys.has(key)) continue;
+            for (const element of [casing, path, hit, point]) element?.remove();
             this.aggregateElements.delete(key);
             if (this.hoveredEdge === key) this.hoveredEdge = null;
         }
+    }
+
+    // 集約ごとの、集約点から行き先への 1 本 (縁取り、線、押す帯) と集約点の丸。配置のたびに足りないものを足す
+    private syncAggregateElements(pressable: boolean): void {
         for (const aggregate of this.aggregates) {
             const { key } = aggregate;
             const text = this.aggregateTitleOf(aggregate);
@@ -3532,23 +3549,21 @@ export class MarkdagView {
             // グループを選んだときは、線の太さは変えずに、ほかを薄くするだけにする
             const bold = this.thicken && (strong || hovered);
             const width = bold ? Math.max(HIGHLIGHT_WIDTH, base) : base;
-            const path = this.edgeLayer.querySelector<SVGPathElement>(`path.mdag-edge[data-key="${key}"]`);
-            const casing = this.edgeLayer.querySelector<SVGPathElement>(`path.mdag-edge-casing[data-key="${key}"]`);
-            const badge = this.edgeLayer.querySelector<SVGTextElement>(`text[data-key="${key}"]`);
-            if (path) {
-                // 残した線は、選んだ線も前後の線も同じ濃さにする。1 本につながって見えるものの途中で濃さが変わらないようにするため。
-                // 選んでいないときの木の線は、図の骨組みなので関係の線ほど薄くしない。
-                // 薄くした線にカーソルを重ねたときは、太さだけでは分からないので少し濃くする
-                const dimmed = hovered && this.thicken ? '0.45' : isTree ? '0.3' : '0.1';
-                path.style.opacity = searching ? searchShade(hovered) : !dim ? '' : strong ? '1' : dimmed;
-                path.style.strokeWidth = bold ? String(width) : isTree ? String(base) : '';
-            }
+            const elements = this.edgeElements.get(key);
+            if (!elements) continue;
+            const { path, casing, badge } = elements;
+            // 残した線は、選んだ線も前後の線も同じ濃さにする。1 本につながって見えるものの途中で濃さが変わらないようにするため。
+            // 選んでいないときの木の線は、図の骨組みなので関係の線ほど薄くしない。
+            // 薄くした線にカーソルを重ねたときは、太さだけでは分からないので少し濃くする
+            const dimmed = hovered && this.thicken ? '0.45' : isTree ? '0.3' : '0.1';
+            path.style.opacity = searching ? searchShade(hovered) : !dim ? '' : strong ? '1' : dimmed;
+            path.style.strokeWidth = bold ? String(width) : isTree ? String(base) : '';
             // 薄くした線の縁取りは、残した線を消してしまうので出さない
             if (casing) {
                 casing.style.opacity = (searching || (dim && !strong)) && !hovered ? '0' : '';
                 casing.style.strokeWidth = bold ? String(width + 3.5) : '';
             }
-            if (badge) badge.style.opacity = path?.style.opacity ?? '';
+            if (badge) badge.style.opacity = path.style.opacity;
         }
         // 集約の 1 本と丸は関係の線と同じ強調にする (丸は線と同じ濃さ)
         for (const [key, { path, casing, point }] of this.aggregateElements) {
@@ -4231,7 +4246,7 @@ export class MarkdagView {
             const key = this.edgeKey(placedEdge);
             const shape = shapes.get(key);
             if (beside.has(key)) continue;
-            const badge = this.edgeLayer.querySelector<SVGTextElement>(`text[data-key="${key}"]`);
+            const badge = this.edgeElements.get(key)?.badge;
             if (!shape || !badge || !badge.textContent) continue;
             const current = this.badgeBox(badge);
             if (!hasArea(current)) continue;
@@ -4305,7 +4320,7 @@ export class MarkdagView {
             const key = this.edgeKey(placed);
             const id = placed.edge.source;
             const [shape, rect] = [shapes.get(key), rects.get(id)];
-            const badge = this.edgeLayer.querySelector<SVGTextElement>(`text[data-key="${key}"]`);
+            const badge = this.edgeElements.get(key)?.badge;
             if (!shape || !rect || !badge || !badge.textContent) continue;
             const aggregate = this.badgeByFold(placed);
             if (aggregate) own.push({ key, id, rect, shape, badge, aggregate });
@@ -4398,11 +4413,10 @@ export class MarkdagView {
         for (const placed of this.edges) {
             const key = this.edgeKey(placed);
             const shape = shapes.get(key);
-            // 線と、その縁取りの 2 本 (木の線は縁取りを持たないので 1 本)
-            const paths = this.edgeLayer.querySelectorAll<SVGPathElement>(`path[data-key="${key}"]`);
-            if (paths.length === 0 || !shape) continue;
-            for (const path of paths) path.setAttribute('d', shape.d);
-            const badge = this.edgeLayer.querySelector<SVGTextElement>(`text[data-key="${key}"]`);
+            const elements = this.edgeElements.get(key);
+            if (!elements || !shape) continue;
+            const { path, casing, hit, badge } = elements;
+            for (const line of [casing, path, hit]) line?.setAttribute('d', shape.d);
             if (!badge) continue;
             if (directed && shape.tb && badge.textContent && !this.badgeByFold(placed)) {
                 this.placeBadgeBeside(badge, shape, rects);

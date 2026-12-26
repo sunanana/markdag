@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { compileWasm } from '../scripts/wasm';
 import { callJson, callJsonText, init, type JsonFunction, MarkdagError, memoryBytes, ping, replaceMarks, reset, reviveMarks, WasmTrapError } from '../src/wasm';
 import { callBytes, readPanicMessage, unpack, unsignedPtr, type WasmExports, writeBytes } from '../src/wasm/abi';
 
@@ -53,7 +54,7 @@ describe('wasm の出す関数 (release)', () => {
     let rawCases: DirectCase[] = [];
 
     beforeAll(async () => {
-        cargo(['build', '-q', '-p', 'markdag-wasm', '--target', 'wasm32-unknown-unknown', '--release']);
+        compileWasm({ quiet: true });
         const direct = cargo(['run', '-q', '-p', 'markdag-wasm', '--example', 'direct_results']);
         // 印 ($number / $object) は JS の値に戻して読み、callJson がもう一度印にして送る (往復も確かめる)
         cases = (JSON.parse(direct, reviveMarks) as { cases: DirectCase[] }).cases;

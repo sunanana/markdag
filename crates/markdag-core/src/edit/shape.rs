@@ -8,11 +8,12 @@
 // (6 段を超えるものと、項目にした見出しの配下の見出しは入れ子の項目にする)。番号付きの項目の番号の振り直しでは、1 行目の数字だけを
 // 書き直し、桁が増えて子と詳細の字下げが新しい内容の桁に届かなくなるときだけ、届くだけずらす。
 // 桁はタブを次の 4 の倍数の桁まで進めて数える (CommonMark のタブ止め)。
+// 行頭に文書の先頭の BOM があるものは項目の行頭として読まない (1 行目が項目か見出しの文書では、BOM を外した原文を受け取る)。
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::blocks::{BOM, ParsedSource};
+use super::blocks::ParsedSource;
 use super::lines::{is_blank, split_carriage};
 use crate::parse::BlockTag;
 use crate::types::{LineRange, NodeKind, OutlineNode};
@@ -275,20 +276,16 @@ pub(super) fn same_number_list(read: &ParsedSource<'_>, parent: &OutlineNode) ->
     count >= 2
 }
 
-/// 番号付きのリストの項目の 1 行目に書いた番号。番号付きの項目でないか、番号が読めなければ None。
-/// 文書の先頭の BOM は行頭の前の字として飛ばす (BOM で始まる文書の最初の項目も、BOM のない文書と同じ番号に読む)
+/// 番号付きのリストの項目の 1 行目に書いた番号。番号付きの項目でないか、番号が読めなければ None
 pub(super) fn written_number(read: &ParsedSource<'_>, node: &OutlineNode) -> Option<u64> {
     if read.tag_of(node)? != BlockTag::Li {
         return None;
     }
     let first = read.first_line(node)?;
-    ItemLead::read(first.lead.trim_start_matches(BOM))?
-        .number()?
-        .parse()
-        .ok()
+    ItemLead::read(first.lead)?.number()?.parse().ok()
 }
 
-/// 番号付きの項目のブロックを、1 行目の番号を number に書き直した行 (行末の \r は行のまま)。文書の先頭の BOM、字下げ、区切り (. か ))、
+/// 番号付きの項目のブロックを、1 行目の番号を number に書き直した行 (行末の \r は行のまま)。字下げ、区切り (. か ))、
 /// 印のあとの空白と、1 行目のそのあとの字 (タスクの記号、本文、末尾の印) はそのまま残す。番号の桁が増えて、2 行目からの子と詳細の
 /// 字下げが新しい本文の位置に届かない (この項目の子のままでなくなる) ときだけ、届くだけ同じ幅でずらす (孫や詳細の続きも同じだけ。
 /// フェンスのコードの中の行は字のまま)。元の本文の位置より浅い行 (段落や引用の怠惰な続きの行) は、字下げによらず続きに読まれるので
@@ -302,9 +299,7 @@ pub(super) fn renumbered_lines(
     let range = read.block_lines(node)?;
     let lines = read.lines.get(range.start as usize..range.end as usize)?;
     let first = read.first_line(node)?;
-    let unmarked = first.lead.trim_start_matches(BOM);
-    let bom = &first.lead[..first.lead.len() - unmarked.len()];
-    let lead = ItemLead::read(unmarked)?;
+    let lead = ItemLead::read(first.lead)?;
     let digits = lead.number()?;
     let marker = format!("{number}{}", &lead.marker[digits.len()..]);
     let renumbered = ItemLead {
@@ -314,14 +309,14 @@ pub(super) fn renumbered_lines(
     };
     let (head, rest) = lines.split_first()?;
     let (content, own) = split_carriage(head);
-    let tail = content.get(bom.len() + lead.indent.len() + lead.marker.len()..)?;
+    let tail = content.get(lead.indent.len() + lead.marker.len()..)?;
     // 行の位置を変えない書き直しなので、行末の \r は行が持つものだけ (文書の改行を足さない)
     let writer = LineWriter {
         carriage: "",
         tabs: indentation.tabs || lead.indent.contains('\t'),
     };
     let mut out = Vec::with_capacity(lines.len());
-    out.push(writer.ended(&format!("{bom}{}{marker}{tail}", lead.indent), own));
+    out.push(writer.ended(&format!("{}{marker}{tail}", lead.indent), own));
     let old_column = lead.indent_column() + lead.content_width();
     let to = renumbered.indent_column() + renumbered.content_width();
     // この項目の中の行 (元の本文の位置より深い行) のうち、いちばん浅い字下げ。新しい本文の位置に届かなければ、そこから届くまでずらす

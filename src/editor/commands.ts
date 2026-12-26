@@ -361,7 +361,8 @@ function tagNameOf(key: string, value: string | null): string {
 // context.groupLabel はグループの操作で文に出す名前 (まとめる、作る、名前の変更は書き換えたあとの名前、ほかは書き換える前の名前)
 export function editedNotice(op: EditOp, edited: EditedOutcome, extra: readonly string[] = [], context: NoticeContext = {}): string {
     const groupLabel = context.groupLabel ?? '';
-    // 文書の先頭の BOM を外した知らせ (frontmatter を作るときと、1 行目のノードのタスクの記号を付け外しするとき) は出さない。
+    // 文書の先頭の BOM を外した知らせ (frontmatter を作るときと、1 行目のノードのタスクの記号を付け外しするときと、
+    // 行を足す・消す・移す操作でタスクの行が新しく 1 行目になったとき) は出さない。
     // 使う人が意識するものではないので、BOM のない文書と同じ文にする
     const notes = edited.notes.filter((note) => note.code !== 'bom-removed');
     let head: string;

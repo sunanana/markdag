@@ -9,12 +9,12 @@
 // 起動の script (ページの最後の script) だけは比べない。Rust は wasm を焼き込んだランタイムで init を待ってから mountStandalone を呼び、
 // 旧実装は init のない JS のランタイムで mountStandalone を直に呼ぶので、そこは意図して違う (A-201)。
 // 起動の中身は別の試験で見る。JS と CLI が同じ HTML を出すこと (A-017) は、両方が page.rs を通るので組み立てで保たれる
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
+import { compileWasm } from '../scripts/wasm';
 import { callJson, callJsonText, init, MarkdagError, reset } from '../src/wasm';
 import type { StandaloneOptions, StandaloneRuntime } from '../src/standalone/page';
 import {
@@ -101,8 +101,7 @@ const TYPES = { './types.yaml': parseYaml(readFileSync(`${CORPUS_DIR}types.yaml`
 
 describe('mdag_standalone_page と renderStandalonePage', () => {
     beforeAll(async () => {
-        const built = spawnSync('cargo', ['build', '-q', '-p', 'markdag-wasm', '--target', 'wasm32-unknown-unknown', '--release'], { cwd: root, encoding: 'utf8' });
-        if (built.status !== 0) throw new Error(`cargo build が失敗した:\n${built.stderr}`);
+        compileWasm({ quiet: true });
         reset();
         await init(readFileSync(RELEASE_WASM));
     }, CARGO_TIMEOUT);

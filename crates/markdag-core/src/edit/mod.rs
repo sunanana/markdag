@@ -5,12 +5,14 @@
 // 本文の書き換えと、frontmatter の書き換え (位置の木で行を探して足す、消す、書き直す) と、両方にまたがるグループの書き換え
 // (本文の %印と markdag.groups の定義)、詳細とタグの書き換え (markdag キーのない文書には markdag: を足す)、タスクの記号の付け外しを受け持つ。
 // 本文を書き換えたときは、frontmatter の参照を追って書き直す (名前の変更と削除の追随、読み方が変わって指せなくなった参照の守り)。
-// 原文の書き方の都合では断らず、書き直して通す: 単独の \r は文書の改行にそろえてから操作を当て、frontmatter の書き方
+// 原文の書き方の都合では断らず、書き直して通す: 単独の \r は文書の改行にそろえてから操作を当て、行を足す・消す・移す操作は
+// 文書の先頭の BOM を外した原文に当てて 1 行目に BOM を戻し、frontmatter の書き方
 // (フロー形式、| や > の値) で操作が断ったときは、その所を書き直した原文で操作をやり直す。書き直しは操作の書き換えと 1 つの差し替えの列にまとめ、
 // 操作が書き換えないとき (変えない、断る) は書き直しも返さない。
 // 操作の失敗は戻り値の status で返し、誤り (境界の封筒の error) にはしない。DOM も JS も知らない。
 mod blocks;
 mod body;
+mod bom;
 mod details;
 mod frontmatter;
 mod groups;
@@ -83,6 +85,18 @@ fn with_splices_before(
 }
 
 fn apply(source: &str, op: &EditOp) -> EditSourceResult {
+    match op {
+        EditOp::AddChild { .. }
+        | EditOp::AddSibling { .. }
+        | EditOp::AddSiblingBefore { .. }
+        | EditOp::DeleteNodes { .. }
+        | EditOp::MoveNode { .. } => bom::keeping_bom(source, op, apply_to),
+        _ => apply_to(source, op),
+    }
+}
+
+// 操作を、受け取った原文の行にそのまま当てる
+fn apply_to(source: &str, op: &EditOp) -> EditSourceResult {
     match op {
         EditOp::AddChild { parent, label } => body::add_child(source, parent, label),
         EditOp::AddSibling { node, label } => body::add_sibling(source, node, label),

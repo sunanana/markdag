@@ -437,6 +437,7 @@ impl<'a, 's> Tokens<'a, 's> {
             self.push(open);
             let mut writer = self.writer();
             writer.columns = columns;
+            writer.pipe_shifts = writer.pipe_shifts_of(cell);
             let html = writer.table_cell(cell);
             self.inline_tok(html, Vec::new());
             self.close(cell_tag, false);
@@ -629,11 +630,30 @@ fn is_blank(line: &str, in_quote: bool) -> bool {
     }
 }
 
+// 表のセルの原文のうち、comrak が落とす `\` (`\|` の `\`) の位置 (セルの頭からのバイト、昇順)。
+// comrak と同じく前から読み、`\` は次の 1 字と対にする。だから `\\|` の `\` は落とされず、`\\\|` は 3 つ目だけが落とされる
+fn dropped_backslashes(cell: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut backslash = None;
+    for (at, c) in cell.char_indices() {
+        match backslash.take() {
+            Some(before) if c == '|' => found.push(before),
+            Some(_) => {}
+            None if c == '\\' => backslash = Some(at),
+            None => {}
+        }
+    }
+    found
+}
+
 /// インラインの HTML を書く (markdown-it の renderInline と既定の規則)。原文の文字 (sourcepos の区間) を読むために本文の行を持つ
 struct Writer<'l, 's> {
     lines: &'l [&'s str],
     /// 表の本体の行の桁の直し (comrak が付けた開始の桁, 本当の開始の桁)。表の外は (0, 0)
     columns: (usize, usize),
+    /// 書いているセルで comrak が落とした `\` ごとの境目 (昇順)。k 番目 (0 始まり) は「その `\` の原文の桁 − k」で、
+    /// 字下げの差を直した comrak の桁がこの値以上なら、その `\` より右にある。印を読まない文書と、表の外では空
+    pipe_shifts: Vec<usize>,
     /// 本文の `:alias:` を印にするなら、印にしたものを集める先
     icon_marks: Option<&'l RefCell<Vec<IconMark>>>,
     /// 原文の行番号に直すために足す行数 (frontmatter の行数)
@@ -649,6 +669,7 @@ impl<'l, 's> Writer<'l, 's> {
         Writer {
             lines,
             columns: (0, 0),
+            pipe_shifts: Vec::new(),
             icon_marks,
             frontmatter_lines,
         }
@@ -670,20 +691,21 @@ impl<'l, 's> Writer<'l, 's> {
             return;
         };
         let sourcepos = node.data().sourcepos;
-        // 文字のノードは 1 行に収まる (段落の中の改行は別のノード)。収まらなければ原文と突き合わせない
-        let source = (sourcepos.start.line == sourcepos.end.line)
-            .then(|| self.source_between(sourcepos.start, sourcepos.end));
         let line = self
             .lines
             .get(sourcepos.start.line.saturating_sub(1))
             .copied()
             .unwrap_or("");
-        let start = self.column(sourcepos.start.column).saturating_sub(1);
+        let start = self.mark_column(sourcepos.start.column).saturating_sub(1);
+        let end = self.mark_column(sourcepos.end.column).min(line.len());
+        // 文字のノードは 1 行に収まる (段落の中の改行は別のノード)。収まらなければ原文と突き合わせない
+        let source = (sourcepos.start.line == sourcepos.end.line)
+            .then(|| line.get(start..end.max(start)).unwrap_or(""));
         // comrak は、エスケープで始まる文字のノードの区間を `\` のあとから始める。直前の `\` の数が奇数ならエスケープ
         let escaped_start = line
             .get(..start)
             .is_some_and(|before| before.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1);
-        for piece in split_icon_marks(text, source.as_deref(), escaped_start, lead, trail) {
+        for piece in split_icon_marks(text, source, escaped_start, lead, trail) {
             match piece {
                 Piece::Text(plain) => out.push_str(&escape_html(&plain)),
                 Piece::Mark { alias, offset } => {
@@ -707,6 +729,27 @@ impl<'l, 's> Writer<'l, 's> {
     fn column(&self, column: usize) -> usize {
         let (comrak_start, source_start) = self.columns;
         (column + source_start).saturating_sub(comrak_start)
+    }
+
+    // comrak の桁を、印を読むための原文の桁に直す。字下げの差に加えて、セルの中で落とされた `\` の数だけ右へ戻す。
+    // TODO(spec): 端の空白を削る所と拒まれたリンクは column のままなので、`\|` のあるセルでは原文の区間が左へずれる
+    fn mark_column(&self, column: usize) -> usize {
+        let column = self.column(column);
+        column + self.pipe_shifts.partition_point(|&shift| shift <= column)
+    }
+
+    fn pipe_shifts_of<'a>(&self, cell: &'a AstNode<'a>) -> Vec<usize> {
+        if self.icon_marks.is_none() {
+            return Vec::new();
+        }
+        // セルの範囲は `\` を落とす前の行の桁で付いている
+        let sourcepos = cell.data().sourcepos;
+        let start = self.column(sourcepos.start.column);
+        dropped_backslashes(&self.source_between(sourcepos.start, sourcepos.end))
+            .into_iter()
+            .enumerate()
+            .map(|(dropped, at)| start + at - dropped)
+            .collect()
     }
 
     /// sourcepos の位置 (1 始まりの行と、バイトで数えた 1 始まりの桁) から行の終わりまで
