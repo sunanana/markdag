@@ -1,13 +1,16 @@
 // ライブラリの配布物を dist/ に作る。
 // ES モジュール版は依存を外に出し (使う側のバンドラが解決する)、IIFE 版は依存をすべて含めて script タグ 1 本で動くようにする。
 // 依存を外に出すかどうかは出力の形ごとに変えられないので、ビルドを 2 回に分ける。
-// スタイルシートと frontmatter のスキーマは、単体でも参照できるよう、そのままの形でも置く。
+// スタイルシートと frontmatter のスキーマは、単体でも参照できるよう、別のファイルでも置く。
+// CSS は、どの配布物でも、コメントと空白を削った同じ文字にする (規則と値は元のスタイルシートと同じ)。
 // 単体の HTML を書き出す入口は、外部と通信しない入口の IIFE 版とスタイルシートを焼き込んだ ES モジュールにするので、IIFE 版のあとに作る。
 // wasm は cargo で作って dist/ に写す。JS の成果物より先に作り、IIFE 版には base64 で焼き込む (ES モジュール版は隣の markdag.wasm を読む)。
 // ES モジュール版には、焼き込んだ wasm を init の既定にする開発用の入口 (*.dev.js) も添える。
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { build, type InlineConfig, type Plugin } from 'vite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build, parseSync, Visitor, type InlineConfig, type Plugin } from 'vite';
+import { compactStyle, compactStylePlugin } from './style';
 import { buildWasm, DIST_WASM } from './wasm';
 
 const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
@@ -19,6 +22,8 @@ const shared: InlineConfig = {
     logLevel: 'warn',
     // 依存の中に残る Node.js 向けの分岐を、ブラウザで動く形に固定する
     define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [compactStylePlugin],
+    build: { outDir: here('../dist/'), emptyOutDir: false, cssMinify: false },
 };
 
 rmSync(here('../dist/'), { recursive: true, force: true });
@@ -47,8 +52,7 @@ function expectEmbedded(file: string): void {
 await build({
     ...shared,
     build: {
-        outDir: here('../dist/'),
-        emptyOutDir: false,
+        ...shared.build,
         minify: false,
         lib: {
             entry: { markdag: here('../src/index.ts'), core: here('../src/core.ts'), editor: here('../src/editor.ts') },
@@ -64,10 +68,9 @@ await build({
 
 await build({
     ...shared,
-    plugins: [embedWasm],
+    plugins: [compactStylePlugin, embedWasm],
     build: {
-        outDir: here('../dist/'),
-        emptyOutDir: false,
+        ...shared.build,
         minify: true,
         lib: { entry: here('../src/index.ts'), formats: ['iife'], name: 'markdag', fileName: () => 'markdag.iife.js' },
     },
@@ -77,10 +80,9 @@ expectEmbedded('markdag.iife.js');
 // 外部と通信しない入口の IIFE 版。CDN から script を読まないので、解析結果を埋めた単体の HTML はこれで動く
 await build({
     ...shared,
-    plugins: [embedWasm],
+    plugins: [compactStylePlugin, embedWasm],
     build: {
-        outDir: here('../dist/'),
-        emptyOutDir: false,
+        ...shared.build,
         minify: true,
         lib: { entry: here('../src/core.ts'), formats: ['iife'], name: 'markdag', fileName: () => 'markdag.core.iife.js' },
     },
@@ -96,8 +98,7 @@ if (/<!--[\s\S]*<script/i.test(coreRuntime)) throw new Error('dist/markdag.core.
 await build({
     ...shared,
     build: {
-        outDir: here('../dist/'),
-        emptyOutDir: false,
+        ...shared.build,
         minify: false,
         lib: { entry: here('../src/standalone.ts'), formats: ['es'], fileName: () => 'standalone.js' },
     },
@@ -182,6 +183,58 @@ for (const file of coreOutputs) {
     if (found) throw new Error(`dist/${file} に CDN から JS を読む経路 (${found[0]}) が入っている`);
 }
 
-copyFileSync(here('../src/style.css'), here('../dist/style.css'));
+writeFileSync(here('../dist/style.css'), `${compactStyle()}\n`);
 copyFileSync(here('../src/model/frontmatter.schema.json'), here('../dist/frontmatter.schema.json'));
+
+// どの配布物から読んでも同じ CSS になっているかを確かめる。基準は dist/style.css (末尾の改行を除く)。
+// JS に埋めた CSS は、出力の形によって引用符の種類と逃がし方が変わるので、構文を読んで、文字列の値に戻してから照らす
+const IIFE_OUTPUTS = ['markdag.iife.js', 'markdag.core.iife.js'];
+const STANDALONE_OUTPUT = 'standalone.js';
+const DIAGRAM_STYLE = /\.mdag-viewport\s*\{/;
+function embeddedStyles(file: string): string[] {
+    const { program, errors } = parseSync(file, readFileSync(here(`../dist/${file}`), 'utf8'));
+    if (errors.length > 0) throw new Error(`dist/${file} を読めない: ${errors[0]?.message}`);
+    const styles: string[] = [];
+    const collect = (text: unknown): void => {
+        if (typeof text === 'string' && DIAGRAM_STYLE.test(text)) styles.push(text);
+    };
+    new Visitor({
+        Literal: (node) => collect(node.value),
+        TemplateElement: (node) => collect(node.value.cooked),
+    }).visit(program);
+    return styles;
+}
+// 単体 HTML の入口には、書き出す <style> 用の CSS のほかに、ランタイムの中の CSS も入っている。
+// 入口のファイルを探すだけではどちらを見たか分からないので、HTML を書き出して、最初の <style> (図の CSS) を読む
+function exportedStyle(): string | undefined {
+    const entry = pathToFileURL(here(`../dist/${STANDALONE_OUTPUT}`)).href;
+    const script = `const { buildStandaloneHtml, init } = await import(${JSON.stringify(entry)}); await init(); process.stdout.write(buildStandaloneHtml({ source: '# A' }));`;
+    const html = execFileSync(process.execPath, ['--input-type=module', '--eval', script], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    return /<style>\n([\s\S]*?)\n<\/style>/.exec(html)?.[1];
+}
+function expectSameStyle(): void {
+    const expected = readFileSync(here('../dist/style.css'), 'utf8').replace(/\n$/, '');
+    if (!DIAGRAM_STYLE.test(expected)) throw new Error('dist/style.css に図の規則がない');
+    const problems: string[] = [];
+    const compare = (place: string, styles: Array<string | undefined>): void => {
+        const [style] = styles;
+        if (styles.length !== 1 || style === undefined) {
+            problems.push(`${place}: 図の CSS がちょうど 1 つではない (${styles.filter((found) => found !== undefined).length} 個)`);
+            return;
+        }
+        if (style === expected) return;
+        let at = 0;
+        while (style[at] === expected[at]) at += 1;
+        const around = (text: string): string => JSON.stringify(text.slice(Math.max(0, at - 20), at + 40));
+        problems.push(`${place}: ${at} 文字目から違う (長さ ${style.length}、dist/style.css は ${expected.length})\n    埋め込み: ${around(style)}\n    dist/style.css: ${around(expected)}`);
+    };
+    const modules = [...readdirSync(here('../dist/')), ...readdirSync(here('../dist/chunks/')).map((name) => `chunks/${name}`)].filter(
+        (name) => name.endsWith('.js') && name !== STANDALONE_OUTPUT && !IIFE_OUTPUTS.includes(name),
+    );
+    compare('ES モジュール版', modules.flatMap(embeddedStyles));
+    for (const file of IIFE_OUTPUTS) compare(file, embeddedStyles(file));
+    compare('書き出した単体 HTML', [exportedStyle()]);
+    if (problems.length > 0) throw new Error(`配布物の CSS がそろっていない\n${problems.join('\n')}`);
+}
+expectSameStyle();
 console.log('dist/ を書き出した');

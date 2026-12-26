@@ -60,8 +60,11 @@ fn output_file_has_the_baked_runtime_style_and_embedded_data() {
     let html = fs::read_to_string(&out).expect("書き出したファイルがある");
     assert!(html.starts_with("<!doctype html>\n"));
     assert!(html.contains(&runtime_head()), "core の IIFE を焼き込む");
+    let style =
+        fs::read_to_string(repo_root().join("dist/style.css")).expect("dist/style.css がある");
+    assert!(style.contains(".mdag-viewport"), "図の規則がある");
     assert!(
-        html.contains("<style>\n/* 図の見た目。"),
+        html.contains(&format!("<style>\n{style}")),
         "style.css を焼き込む"
     );
     assert!(!html.contains("<script src="), "外のスクリプトを読まない");

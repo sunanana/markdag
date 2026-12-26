@@ -83,6 +83,50 @@ Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack
 
 To load `markdag.wasm` from somewhere else, pass its URL to `init`. The file is exported as `markdag/markdag.wasm`: in Vite, `import wasmUrl from 'markdag/markdag.wasm?url'`; in webpack, `new URL('markdag/markdag.wasm', import.meta.url)`.
 
+## Serving the files
+
+The files of this package that a page requests depend on the entry. The table is for `init()` without an argument. Given a URL, `init` requests that file instead, also in the development entries and the IIFE files, which then do not use their embedded copy.
+
+| Entry | Files requested | Embedded |
+| --- | --- | --- |
+| `markdag`, `markdag/core` | `markdag.js` or `core.js`, the shared code in `chunks/`, `markdag.wasm` | The stylesheet |
+| `markdag/editor`, with `init` from `markdag/core` or `markdag` | `editor.js`, `core.js`, and the files of the entry that `init` comes from | The stylesheet |
+| `markdag/standalone` | `standalone.js`, `markdag.wasm` | The core runtime and the stylesheet, for the exported page |
+| Development entries with `init` (`markdag.dev.js`, `core.dev.js`, `standalone.dev.js`) | The file itself, `chunks/wasm-embedded.js`, and the files of the entry above without `markdag.wasm` | `markdag.wasm`, in `chunks/wasm-embedded.js`, and what the entry above embeds |
+| Development entry of `markdag/editor` (`editor.dev.js`) | The file itself, `editor.js`, `core.js`, the shared code in `chunks/`, and the files of the development entry that `init` comes from, which is the one that requests `chunks/wasm-embedded.js` | The stylesheet |
+| `markdag.iife.js`, `markdag.core.iife.js` | Only the file itself | `markdag.wasm` and the stylesheet |
+| Exported standalone HTML | Only the file itself | The core runtime with `markdag.wasm`, the stylesheet and the document |
+
+In a production build (Vite's `vite build`, webpack with `mode: 'production'`), the bundler merges the JavaScript of the ES module entries into its own files and keeps `markdag.wasm` as a separate one. The stylesheet in all of these, and in `dist/style.css`, has no comments and no whitespace between rules and declarations. Its rules and values are the same as in `src/style.css` of the repository.
+
+**Compression.** Serve `markdag.wasm` compressed: it is about 3.7 MB, 1.2 MB with gzip and 0.87 MB with brotli. With the matching `Content-Encoding` header the browser decompresses it, and the call to `init` stays the same. Choose the encoding from the `Accept-Encoding` header of the request: Safari does not list `br` over plain HTTP.
+
+**Content type.** Serve `markdag.wasm` as `Content-Type: application/wasm`, with nothing after it. With another type, no type, or a parameter (`application/wasm; charset=utf-8`), the promise of `init` rejects with a `TypeError` about the MIME type, and `init` does not try another way to load the file. If you cannot change the server, pass the bytes, which are not checked for a type:
+
+```ts
+import { init } from 'markdag';
+
+const response = await fetch('/assets/markdag.wasm');
+await init(await response.arrayBuffer());
+```
+
+**Preloading.** `init` requests `markdag.wasm` only after the JavaScript has loaded. A preload in the `<head>` starts the download with the page:
+
+```html
+<link rel="preload" href="/assets/markdag.wasm" as="fetch" type="application/wasm" crossorigin>
+```
+
+- Give `href` the same URL that `init` requests, query included, and add `crossorigin` on the same origin too. Otherwise the file may be downloaded twice.
+- Safari does not hand the preloaded file to `init` directly, so it may download the file twice even when the link is written this way.
+- When Vite adds a hash to the file name, write the path in `node_modules` in `index.html`. `vite build` replaces it with the name that `init` requests:
+
+    ```html
+    <link rel="preload" href="/node_modules/markdag/dist/markdag.wasm" as="fetch" type="application/wasm" crossorigin>
+    ```
+
+    With Vite's dev server, the page downloads the preloaded file as well, although the development entries do not use it.
+- When `init` is called without an argument, the development entries and the IIFE files request no `markdag.wasm`, and neither does an exported page, so there is nothing to preload.
+
 ## Render a document
 
 With a bundler:
@@ -1071,7 +1115,7 @@ What the page does:
 - `styleUrls` of the parsed document are ignored: the page links no external stylesheet. Put what the document needs (KaTeX, Prism) into `css`.
 - When the page opens, it awaits `markdag.init()` (the embedded module) and then draws. If that fails, the reason is shown in the container and logged with `console.error`.
 - Diagnostics go to the developer console (`console.warn`), and the diagram handle is `window.markdagStandalone`.
-- Size: the core runtime is about 5.0 MB (1.8 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 72 KB, plus the embedded data. `docs/examples/notation.md` exports to 5.1 MB (1.8 MB gzipped).
+- Size: the core runtime is about 5.0 MB (1.8 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 43 KB, plus the embedded data. `docs/examples/notation.md` exports to 5.1 MB (1.8 MB gzipped).
 
 The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`. It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
 
