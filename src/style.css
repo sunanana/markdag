@@ -210,7 +210,6 @@
 .mdag-frame-icon[data-icon-kind="emoji"] { font: 11px sans-serif; }
 /* グループのクリックを受ける。枠の層は最も下なので、重なったところではノードと線が優先される */
 .mdag-frame[data-group], .mdag-frame-label[data-group], .mdag-frame-icon[data-group] { pointer-events: auto; cursor: pointer; }
-.mdag-gap { fill: #c9bf9f; fill-opacity: 0.25; stroke: #c9bf9f; stroke-dasharray: 3 3; }
 
 /* 凡例。グループが多い文書では項目が増えるので、高さを区切って中でスクロールさせる */
 .mdag-legend { position: absolute; right: 10px; top: 10px; z-index: 4; max-width: 260px; max-height: calc(100% - 40px); overflow: auto; padding: 6px 10px; border: 1px solid var(--markdag-border); border-radius: 6px; background: color-mix(in srgb, var(--markdag-panel) 92%, transparent); font: 12px/1.5 system-ui, sans-serif; color: var(--markdag-text); }

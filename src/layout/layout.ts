@@ -13,8 +13,6 @@ export interface LayoutOptions {
     spacingHorizontal: number;
     spacingVertical: number;
     lineWidth: (depth: number) => number;
-    // 実験用: 折りたたみで生じた depends の代理エッジを、横位置の計算に入れない (線が右から左へ向くことがある)
-    ignoreProxiedDepends?: boolean;
     // 図全体の並べ方の向き (モデルの direction)。書いていない図では渡さない (境界の JSON に欄が出ず、左から右の配置のまま)
     direction?: Direction;
 }
@@ -46,6 +44,7 @@ export interface PlacedEdge {
     source: [number, number];
     target: [number, number];
     // 配置上の親子を結ぶ線かどうか
+    /** @internal */
     isLayoutLink: boolean;
     // 経路を自前で決める方式が返す中継点 (始点と終点を含む)。ない場合は、始点と終点を 1 本の曲線で結ぶ。
     // 集約した線では始点から集約点を経て行き先の入る点まで。兄弟の親から親を含まない枠 (兄弟だけを囲み、外と違う向き) の
@@ -141,13 +140,13 @@ interface RawDocumentLayout extends Omit<DocumentLayout, 'graph' | 'rects' | 'ga
 
 // 射影から配置までを 1 回の呼び出しで行う (view の配置)。間隔は配置の既定値 (LAYOUT_DEFAULTS) で、枠の余白は Rust の中で前回の配置から求める。
 // 配置に失敗したとき (横位置の制約に閉路があるなど) は、Rust の LayoutError の文面の MarkdagError を投げる
-export function layoutDocument(input: LayoutInput, model: Pick<GraphModel, 'groups' | 'groupsOf'>, options: { ignoreProxiedDepends?: boolean; direction?: Direction } = {}): DocumentLayout {
+export function layoutDocument(input: LayoutInput, model: Pick<GraphModel, 'groups' | 'groupsOf'>, options: { direction?: Direction } = {}): DocumentLayout {
     const { paddingX, spacingHorizontal, spacingVertical } = LAYOUT_DEFAULTS;
     const raw = callJson<RawDocumentLayout>('layout_document', {
         input,
         groups: model.groups,
         groupsOf: [...model.groupsOf],
-        options: { paddingX, spacingHorizontal, spacingVertical, lineWidth: LINE_WIDTH, ignoreProxiedDepends: options.ignoreProxiedDepends, ...(options.direction === undefined ? {} : { direction: options.direction }) },
+        options: { paddingX, spacingHorizontal, spacingVertical, lineWidth: LINE_WIDTH, ...(options.direction === undefined ? {} : { direction: options.direction }) },
         maxPasses: null,
     });
     return {

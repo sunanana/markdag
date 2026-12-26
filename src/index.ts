@@ -27,7 +27,9 @@ export { mountStandalone } from './standalone/mount';
 export type { StandaloneData, StandaloneDiagram, StandaloneState, StandaloneTasks, StandaloneViewOptions } from './standalone/mount';
 export type { IconResolver } from './view/icon-resolver';
 export { MarkdagView } from './view/view';
-export type { BranchColor, CanvasTarget, DragToPan, FitInset, LayoutOverride, LayoutSnapshot, NodeRectsOptions, OverlayAnchor, OverlayPlacement, OverlaySpan, OverlayTarget, ViewDocument, ViewHooks, ViewInteraction, ViewListeners, ViewOptions, ViewTransform } from './view/view';
+export type { BranchColor, CanvasTarget, DragToPan, FitInset, LayoutSnapshot, NodeRectsOptions, OverlayAnchor, OverlayPlacement, OverlaySpan, OverlayTarget, ViewDocument, ViewHooks, ViewInteraction, ViewListeners, ViewOptions, ViewTransform } from './view/view';
+/** @internal */
+export type { LayoutOverride } from './view/view';
 export { isReady, MarkdagError, WasmNotReadyError, WasmTrapError } from './wasm/boundary';
 export type { WasmSource } from './wasm/boundary';
 

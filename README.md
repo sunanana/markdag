@@ -14,7 +14,7 @@ npm install markdag
 import { init, render } from 'markdag';
 
 await init(); // loads markdag.wasm, once
-const diagram = render(document.getElementById('diagram'), markdownText);
+const diagram = render(document.getElementById('diagram')!, markdownText);
 console.log(diagram.diagnostics);
 ```
 

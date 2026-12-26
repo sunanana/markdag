@@ -51,7 +51,7 @@ Each entry exports `init(source?)`. It loads `markdag.wasm` and resolves when th
 import { init, render } from 'markdag';
 
 await init();
-const diagram = render(document.getElementById('diagram'), markdownText);
+const diagram = render(document.getElementById('diagram')!, markdownText);
 ```
 
 - `source` is optional. Without it, the ES module entries load `markdag.wasm` from next to the entry file (`new URL('./markdag.wasm', import.meta.url)`), and the development entries and the IIFE files use an embedded copy. Pass a URL (string or `URL`), a `Response`, the bytes (`BufferSource`) or a compiled `WebAssembly.Module` to load it from somewhere else.
@@ -76,10 +76,10 @@ console.log(formatDiagnostics(model.diagnostics));
 
 With a bundler, `await init()` needs no configuration. `package.json` picks the entry by the `development` export condition:
 
-- Development (Vite's dev server, webpack with `mode: 'development'`, or Node with `--conditions=development`): the entries `dist/*.dev.js`, where `init()` decodes the embedded copy of `markdag.wasm`. Nothing depends on where the dev server puts the entry (Vite's dependency pre-bundling moves it), so no `optimizeDeps` setting is needed and no `.wasm` file is requested. The embedded copy adds about 3.7 MB to the development bundle.
+- Development (Vite's dev server, webpack with `mode: 'development'`, or Node with `--conditions=development`): the entries `dist/*.dev.js`, where `init()` decodes the embedded copy of `markdag.wasm`. Nothing depends on where the dev server puts the entry (Vite's dependency pre-bundling moves it), so no `optimizeDeps` setting is needed and no `.wasm` file is requested. The embedded copy adds about 4.9 MB to the development bundle.
 - Production and everything else without the `development` condition (Vite's `vite build`, webpack with `mode: 'production'`, plain Node): the entries write the location as `new URL('./markdag.wasm', import.meta.url)`, which bundlers recognize as an asset. The build copies `markdag.wasm` into the output as a separate file (Vite: `assets/markdag-<hash>.wasm`, webpack: `<hash>.wasm`), rewrites the URL, and does not include the embedded copy.
 
-Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 3.8 MB in production too.
+Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 5.2 MB in production too.
 
 To load `markdag.wasm` from somewhere else, pass its URL to `init`. The file is exported as `markdag/markdag.wasm`: in Vite, `import wasmUrl from 'markdag/markdag.wasm?url'`; in webpack, `new URL('markdag/markdag.wasm', import.meta.url)`.
 
@@ -99,7 +99,7 @@ The files of this package that a page requests depend on the entry. The table is
 
 In a production build (Vite's `vite build`, webpack with `mode: 'production'`), the bundler merges the JavaScript of the ES module entries into its own files and keeps `markdag.wasm` as a separate one. The stylesheet in all of these, and in `dist/style.css`, has no comments and no whitespace between rules and declarations. Its rules and values are the same as in `src/style.css` of the repository.
 
-**Compression.** Serve `markdag.wasm` compressed: it is about 3.7 MB, 1.2 MB with gzip and 0.87 MB with brotli. With the matching `Content-Encoding` header the browser decompresses it, and the call to `init` stays the same. Choose the encoding from the `Accept-Encoding` header of the request: Safari does not list `br` over plain HTTP.
+**Compression.** Serve `markdag.wasm` compressed: it is about 3.7 MB, 1.27 MB with gzip and 0.87 MB with brotli. With the matching `Content-Encoding` header the browser decompresses it, and the call to `init` stays the same. Choose the encoding from the `Accept-Encoding` header of the request: Safari does not list `br` over plain HTTP.
 
 **Content type.** Serve `markdag.wasm` as `Content-Type: application/wasm`, with nothing after it. With another type, no type, or a parameter (`application/wasm; charset=utf-8`), the promise of `init` rejects with a `TypeError` about the MIME type, and `init` does not try another way to load the file. If you cannot change the server, pass the bytes, which are not checked for a type:
 
@@ -135,7 +135,7 @@ With a bundler:
 import { init, render } from 'markdag';
 
 await init();
-const diagram = render(document.getElementById('diagram'), markdownText);
+const diagram = render(document.getElementById('diagram')!, markdownText);
 console.log(diagram.diagnostics);
 ```
 
@@ -182,6 +182,8 @@ Options:
 | `details` | `'auto' \| 'always' \| 'hover' \| 'click'` | `'auto'` | How node details are shown. `auto` follows `markdag.details.display` in the document |
 | `legend` | `boolean` | `true` | Show the legend. Which items appear and the corner where it is placed follow `markdag.legend.display` and `markdag.legend.position` in the document |
 | `animate` | `boolean` | `true` | Animate fold and relayout |
+| `interaction` | `'view' \| 'edit'` | `'view'` | How presses and clicks on the diagram are taken. `edit` is for an application that puts its own editing layer on the diagram. See [Building an editing layer on the view](#building-an-editing-layer-on-the-view) |
+| `dragToPan` | `'primary' \| 'middle' \| 'both'` | `'primary'` | The mouse button that pans by dragging empty space. See [Building an editing layer on the view](#building-an-editing-layer-on-the-view) |
 | `injectStyle` | `boolean` | `true` | Add the stylesheet to `<head>` |
 | `search` | `boolean` | `true` | Let the reader search the diagram with ⌘F / Ctrl+F. `false` leaves the key to the browser, or to a search of your own. See [Searching in the diagram](#searching-in-the-diagram) |
 | `types` | `Record<string, unknown>` | none | The files referenced by `markdag.types.$ref`, keyed by the path exactly as written in the document, each parsed from YAML (`null` when it could not be read). markdag does not read files; see [Tag types from other files](#tag-types-from-other-files) |
@@ -774,6 +776,7 @@ Methods of `MarkdagView` (also reachable as `diagram.view`):
 
 | Method | Meaning |
 | --- | --- |
+| `setDocument(parsed, model, fit?)` | Draw a document, given the results of `parseDocument` and `buildModel`. `fit` is `true` by default; what it does to zoom, pan and the fold state is described in [Parse, model and view separately](#parse-model-and-view-separately). It is for a view you create yourself: a diagram drawn by `render` takes a new document with `diagram.update(markdown)`, and an application that uses `createHookBridge` calls `bridge.setDocument` |
 | `getTransform()` | The current `{ x, y, k }`. A diagram point `(px, py)` is drawn at `(x + px * k, y + py * k)` from the top-left of the container |
 | `setTransform({ x, y, k })` | Replace the transform. Not clamped to the zoom limits. Non-finite values are ignored |
 | `panBy(dx, dy)` | Move the diagram by CSS pixels of the container. Under an ancestor scaled with `transform` or `zoom`, these are the pixels before that scaling |
@@ -796,6 +799,7 @@ Methods of `MarkdagView` (also reachable as `diagram.view`):
 | `ensureVisible(id, margin?)` | Open the ancestors of the node (`onFoldChange` with `byUser` `false`), then pan the shortest distance that puts it inside the container with `margin` to spare (CSS pixels of the container as in `panBy`, default 24). Does not zoom, and does not move when the node is already inside |
 | `attachOverlay(element, anchor)` | Put `element` on the overlay layer and keep it at `anchor` while the diagram redraws, pans, zooms and resizes. Returns a function that detaches it. See [Overlays](#overlays) |
 | `addHooks(listeners)` | Add callbacks that run after the constructor's (`ViewListeners`: the members of `ViewHooks` except `decorateNode`). Returns a function that removes them; `destroy` removes them all. See [View callbacks](#view-callbacks) |
+| `refreshDecorations()` | Call `decorateNode` (the [view callback](#view-callbacks) and the [hooks](#hooks)) again for the nodes that have been drawn. The diagram is laid out again only if a node changed its size. Use it when what `decorateNode` returns changed without a new document |
 | `getDocument()` | `{ parsed, model }` last given to `setDocument` (for `render`, the document after `transformSource`), or `null` |
 | `branchColors()` | `{ id, label, color }` for each branch start in `markdag.branches`: the line color the legend shows, whether or not the legend is shown. `label` is the node's `refText`, or `#id` |
 | `groupLogo(id)` | A new element with the logo of the group's `icon`, as in the legend: the SVG or the emoji, the text as written when the logo cannot be resolved, or an empty placeholder while its SVG is pending. `null` for a group without `icon` and for an unknown id. When the SVG arrives, `onIconSvg` is called; call `groupLogo` again to get it |
@@ -818,6 +822,7 @@ These are passed to the `MarkdagView` constructor, or added later with `view.add
 | `beforeSelectGroup(id, byUser)` / `onSelectGroup` | The same for a group frame (`id` is `null` when clearing). A line and a group are never highlighted together: selecting one clears the other, and the cleared one is reported with `null` too |
 | `beforeDetailsShow(node, pinned, byUser)` / `onDetailsShow` | The details popover is about to open. `false` keeps it closed |
 | `onDetailsHide(node, pinned)` | The popover closed, including when a redraw closed it |
+| `decorateNode(node)` | A node's element is being built, or `refreshDecorations()` was called. Return `{ className, title, badge }` (`HookDecoration`) to add to the node, as in the hook of the same name (see [Reserved names](#reserved-names)), or `null`. It is taken only from the constructor, not by `view.addHooks`; in a diagram drawn by `render`, use the hook |
 | `onFoldChange(folded, byUser)` | The fold state changed. `byUser` is `true` for a click on a fold circle, `false` for `setFolded`, `revealNode`, `focusNode`, `expandAll` and `resetFold` (for the search, see [Searching in the diagram](#searching-in-the-diagram)). Not called when `setDocument` resets the fold state, and not called when `setFolded` is given the current state |
 | `onTransform(transform, byUser)` | Pan or zoom changed. `byUser` is `true` for drag, wheel and pinch, `false` for `setTransform`, `panBy`, `zoomBy`, `fit` and `focusNode` |
 | `onLayout(snapshot)` | A layout pass finished (see [The layout snapshot](#the-layout-snapshot)). Also called from `setDocument` and after images load, so it does not tell you that the reader folded a branch. While other images in the visible nodes are still loading, arrived images that change the size of their node wait to be laid out together: until 150 ms pass without another such image, and for 500 ms at most. The wait ends at once when the last image arrives, or when something needs the new layout (`fit`, `focusNode`, `ensureVisible`, folding, the search) |
@@ -861,6 +866,7 @@ The options, callbacks, methods and markers added for `markdag/editor` (`interac
 | --- | --- | --- | --- |
 | `interaction` | `'view' \| 'edit'` | `'view'` | `edit` leaves the meaning of clicks to the layer above. Lines and frames can be clicked whatever `edgeHighlight` and `groupHighlight` say. Clicks on lines, frames and empty space, and Esc, do not change the line and group highlight (only `selectEdge`, `selectGroup` and `selectGroups` do), and Esc only closes the popover. A task changes state only from a click on the state icon at its start, not on its text. A primary-button press on a node box does not pan. Tags become one element each (`.mdag-tag[data-tag-key]`) |
 | `dragToPan` | `'primary' \| 'middle' \| 'both'` | `'primary'` | The mouse button that pans by dragging empty space. The wheel, ctrl + wheel and touch drags work with every value. With `middle` and `both`, the browser's middle-click autoscroll is prevented. Changing only `dragToPan` does not lay out again |
+| `theme`, `details`, `legend`, `animate` | | | As in the [`render` options](#rendercontainer-markdown-options). `setOptions` changes them in a diagram that is already drawn |
 
 A minimal layer on a diagram drawn by `render`: select a node by pressing it and show a label above it.
 
@@ -1119,7 +1125,7 @@ What the page does:
 - `styleUrls` of the parsed document are ignored: the page links no external stylesheet. Put what the document needs (KaTeX, Prism) into `css`.
 - When the page opens, it awaits `markdag.init()` (the embedded module) and then draws. If that fails, the reason is shown in the container and logged with `console.error`.
 - Diagnostics go to the developer console (`console.warn`), and the diagram handle is `window.markdagStandalone`.
-- Size: the core runtime is about 5.0 MB (1.8 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 43 KB, plus the embedded data. `docs/examples/notation.md` exports to 5.1 MB (1.8 MB gzipped).
+- Size: the core runtime is about 5.2 MB (1.8 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 49 KB, plus the embedded data. `docs/examples/notation.md` exports to 5.2 MB (1.8 MB gzipped).
 
 The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`. It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
 

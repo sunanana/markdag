@@ -22,6 +22,7 @@ import { setSearchPort, type GroupMark, type SearchListener, type SearchMarks, t
 
 // 標準の配置 (レイアウト木 + flextree) の代わりに使う配置。別の方式と見比べるための差し込み口で、
 // 兄弟の並びは結果の縦の位置から決め、動きの補間はしない
+/** @internal */
 export type LayoutOverride = (graph: VisibleGraph) => { rects: Map<number, Rect>; edges: PlacedEdge[] };
 
 // ノードごとの実効の詳細の見せ方。文書の指定に、薄く表示するノードで「出さない」(never) が加わる
@@ -88,8 +89,7 @@ export interface NodeRectsOptions {
 }
 
 export interface ViewOptions {
-    ignoreProxiedDepends: boolean;
-    showGaps: boolean;
+    /** @internal */
     showIds: boolean;
     animate: boolean;
     // 詳細の見せ方。auto は文書の指定 (なければ hover) に従う。それ以外は、見る人の選択を文書の指定より優先する
@@ -98,6 +98,7 @@ export interface ViewOptions {
     legend: boolean;
     // 背景の明暗。線の縁取りや吹き出しの色が、これに合わせて変わる
     theme: 'light' | 'dark';
+    /** @internal */
     layoutOverride: LayoutOverride | null;
     // 見る人の操作の解釈。切り替えると、線を押す帯と枠の押せる印を作り直す
     interaction: ViewInteraction;
@@ -1110,9 +1111,8 @@ const sameTransform = (a: ViewTransform, b: ViewTransform): boolean => a.x === b
 let instances = 0;
 
 export class MarkdagView {
+    /** @internal */
     options: ViewOptions = {
-        ignoreProxiedDepends: false,
-        showGaps: false,
         showIds: false,
         animate: true,
         details: 'auto',
@@ -2213,6 +2213,7 @@ export class MarkdagView {
 
     // ノードの開閉の丸の中心の、nodeRects の箱の左上からの距離 (図の要素の中の px)。開閉の丸を持たないノードと、見えていないノードは null。
     // 箱の上に重ねる点とつまみが丸を避けるのに使う
+    /** @internal */
     foldOffset(id: number): { x: number; y: number } | null {
         if (!this.hasFold(id) || !this.visibleIds().has(id)) return null;
         const rect = this.displayed.get(id) ?? this.targets.get(id);
@@ -2224,6 +2225,7 @@ export class MarkdagView {
     }
 
     // ノードのいる範囲の向き (直近の配置の結果)。向きつきの経路に入らない図と、配置にないノード (閉じた枝の中、文書にない id) は 'LR'
+    /** @internal */
     nodeDirection(id: number): Direction {
         return this.nodeDirections.get(id) ?? 'LR';
     }
@@ -2231,6 +2233,7 @@ export class MarkdagView {
     // 直近の配置の、親を含まない枠 (兄弟だけを囲み、外と違う向きで並ぶ範囲) の根たちと枠の中の向き。
     // 兄弟の親から根へ入る木の線が配置の中継点 (入口) を持つ。同じ枠の根への入口は、枠の向きの方向には同じ位置で、
     // 直角の方向に ENTRY_FAN_GAP 以下の間隔で並ぶので、同じ親でそう並ぶ入口の線の終点を 1 つの枠の根とみなす (枠のないグループも含む)
+    /** @internal */
     siblingFrames(): Array<{ roots: number[]; direction: Direction }> {
         const lines = new Map<string, Array<{ target: number; along: number; direction: Direction }>>();
         for (const placed of this.edges) {
@@ -2261,6 +2264,7 @@ export class MarkdagView {
     }
 
     // 直近の配置の、join の集約のキー (集約の 1 本の選択が描き直したあとも図にあるかを確かめる)
+    /** @internal */
     aggregateKeys(): string[] {
         return this.aggregates.map((aggregate) => aggregate.key);
     }
@@ -3342,7 +3346,7 @@ export class MarkdagView {
         if (override === null) {
             // 射影、枠のまとまり、枠の配置は Rust が 1 回の呼び出しで行う。まとまりにできる枠は箱として 1 回で置く。
             // まとまりにできない枠があるときだけ、前回の張り出しのぶんだけ間隔を空けて上限の回数まで配置し直し、入り込みの一番少ない回を採る
-            const result = layoutDocument(input, model, { ignoreProxiedDepends: this.options.ignoreProxiedDepends, ...(model.direction === undefined ? {} : { direction: model.direction }) });
+            const result = layoutDocument(input, model, model.direction === undefined ? {} : { direction: model.direction });
             graph = result.graph;
             this.frames = result.frames;
             this.targets = result.rects;
@@ -4712,23 +4716,10 @@ export class MarkdagView {
         });
     }
 
-    // 枠の層 (区切りの帯と、グループの枠とラベル) を描き直す。配置のたびと、枠のロゴの SVG が入ったときに呼ぶ
+    // 枠の層 (グループの枠とラベル) を描き直す。配置のたびと、枠のロゴの SVG が入ったときに呼ぶ
     private drawFrames(rects: Map<number, Rect>): void {
         this.frameLayer.innerHTML = '';
         this.drawnFrames = [];
-        if (this.options.showGaps) {
-            for (const [id, rect] of rects) {
-                const gap = this.gaps.get(id) ?? 0;
-                if (gap <= 0) continue;
-                const overlay = svgElement('rect', 'mdag-gap');
-                const above = this.nodeDirections.get(id) === 'TB';
-                overlay.setAttribute('x', String(above ? rect.x : rect.x - gap));
-                overlay.setAttribute('y', String(above ? rect.y - gap : rect.y));
-                overlay.setAttribute('width', String(above ? rect.width : gap));
-                overlay.setAttribute('height', String(above ? gap : rect.height));
-                this.frameLayer.append(overlay);
-            }
-        }
         // 枠は最も下の層に置くので、重なったところではノードと線のクリックが優先される
         const clickable = this.framesPressable();
         const iconContext = this.iconContext();

@@ -58,6 +58,7 @@
         "build:cli": "npm run build && cargo build -p markdag-cli --release",
         "prepack": "npm run build",
         "check": "vite-node scripts/check.ts",
+        "eval": "vite-node scripts/eval/run.ts",
         "test": "vitest --run",
         "test:rust": "cargo test --workspace",
         "judge": "vite-node scripts/judge/run.ts",
