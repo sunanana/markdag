@@ -151,8 +151,8 @@ With a script tag (the IIFE file embeds `markdag.wasm`, so `init()` takes no arg
 </script>
 ```
 
-- Give the container a height. The diagram fills the container and pans and zooms inside it. A container with no height is given `480px`.
-- `render` adds the class `markdag` to the container and replaces its content.
+- Give the container a height. The diagram fills the container and pans and zooms inside it. A container with no height is given `480px`, until the diagram is destroyed.
+- `render` adds the class `markdag` to the container and replaces its content. If the container already holds a diagram, that diagram is destroyed first: see [One diagram per container](#one-diagram-per-container).
 - The stylesheet is added to `<head>` once, automatically. Pass `injectStyle: false` and load `markdag/style.css` yourself if the page forbids inline styles.
 - When the document uses math or code highlighting, the KaTeX and highlight.js stylesheets are loaded from a CDN. If the page has no `window.katex` or `window.hljs`, `render` from `markdag` also loads the missing script from jsDelivr once per page and redraws the diagram when it arrives (if it cannot be loaded, math stays as TeX source and code stays uncolored). `render` from `markdag/core` never loads scripts: it uses KaTeX and highlight.js only when the page already has them. The loaded scripts are pinned to exact versions (`katex@0.16.18/dist/katex.min.js` and `@highlightjs/cdn-assets@11.11.1/highlight.min.js`) and carry Subresource Integrity (`integrity` with a sha384 hash and `crossorigin="anonymous"`), so if the CDN serves different bytes the browser refuses to run the script and the diagram stays as it is when the script cannot be loaded. Changing either version requires replacing its hash, computed from the new file (`curl -s <URL> | openssl dgst -sha384 -binary | openssl base64 -A`). The stylesheets are not covered by SRI.
 - The HTML in the Markdown is inserted into the page as it is, without sanitizing (`<script>` tags do not run, but event handler attributes do). Render only Markdown you trust.
@@ -169,7 +169,7 @@ Returns a `MarkdagDiagram`:
 | `toggleTasks(ids)` | Advance the task mark of several nodes in one rewrite, as a click on each mark would (`markdag/editor` uses it for Space). `ids` are node ids of the drawn document (`view.getDocument().parsed`); ids that are not in it or are not tasks are skipped, and duplicates count once. Each task is checked as a click checks it: the state is in `markdag.tasks.cycle`, a `transformSource` hook did not move the line, then `markdag.rules` and `beforeTaskToggle` (with `byUser` `true`). The tasks are checked upstream first: a task comes after the tasks among `ids` that are upstream of it, the same upstream that `taskToggle.requireUpstreamDone` checks (the lines from `markdag.relations`, starting at the task and at each of its ancestors, as far as they go, also through tasks that are not in `ids`). Tasks with no such link between them keep document order; where both orders cannot hold, the next task is the first in document order with no unchecked upstream task among `ids`, and when a cycle of relations leaves none, the rest follow in document order. The order of `ids` does not matter, and the lines of the source stay in their order. From the second task on, the hooks see the document with the earlier tasks already advanced, so a task selected together with its upstream task can advance. When all pass, the source is rewritten and drawn once, `onChange` is called once, then `onTaskToggle` for each task, and it returns `true`. Checking stops at the first task refused: the tasks after it are not checked (their `beforeTaskToggle` is not called), only that refusal is reported, as a click would report it (`hook-rejected` through `onDiagnostic`), nothing changes, and it returns `false`. Advanced or not, the `onToggleTask` callbacks added with `view.addHooks` are then called once for each task, in the order checked, as for a click (see [View callbacks](#view-callbacks)). It also returns `false` when no id is a task. `beforeUpdate` does not run, as for a click |
 | `fit()` | Fit the whole diagram in the container |
 | `expandAll()` / `resetFold()` | Open every node / go back to the initial fold state |
-| `destroy()` | Remove the diagram and its listeners |
+| `destroy()` | Remove the diagram and its listeners, and put the container back as it was, empty. See [One diagram per container](#one-diagram-per-container) |
 | `view` | The underlying `MarkdagView` (see [Driving the view](#driving-the-view)) |
 
 An application that builds an object of the `MarkdagDiagram` type itself (without `render`) has to add `toggleTasks`. `createHookBridge` does not offer it.
@@ -197,6 +197,16 @@ Options:
 | `hooks` | `HookModule \| HookModule[]` | none | Hooks the application passes itself. They run after the ones the document declared |
 | `onDiagnostic` | `(diagnostic: Diagnostic) => void` | none | A diagnostic raised while a hook ran (`hook-rejected`, `hook-failed`). Diagnostics of the document itself are in `diagnostics` |
 | `onHookError` | `(error: unknown, info: { event, ref }) => void` | none | A hook threw. The hook is skipped and the rest keep running |
+
+### One diagram per container
+
+A container holds one live diagram, whichever way it was drawn: `render`, `mountEditor`, `mountStandalone` or `new MarkdagView`.
+
+- Drawing into a container that already holds a diagram destroys the earlier one first, as its `destroy()` would: its `onDestroy` [hooks](#hooks) run and its listeners are removed. You do not have to call `destroy()` before drawing again. An earlier diagram of `mountEditor` is cleaned up the same way, with its editing layer.
+- Once a diagram is destroyed, by `destroy()` or by another diagram drawn in its container, it calls none of your callbacks and hooks again. Its `update` returns the last diagnostics and does not change `source`, its `toggleTasks` returns `false`, and its other methods do not touch the container or an element passed to `attachOverlay`. Calling its `destroy()` does nothing, so a diagram drawn there later stays.
+- `destroy()` empties the container and puts back the classes, the `data-*` attributes and the height that markdag set on it. A value your application changed after markdag set it is left as it is. The values come back, not their spelling: the `class` and `style` attributes may have other spacing or another order than you wrote, and an empty one is removed. A container without a height of its own collapses again. When another diagram takes the container over, the `480px` stays, so the page does not jump. What the container held before the first diagram does not come back.
+- When `render`, `mountEditor` or `mountStandalone` throws while it draws (for example `MarkdagError` from the layout, or an error thrown by your `onLayout`), it destroys the unfinished diagram in the same way and then throws the error. If the hooks were already loaded, their `onDestroy` runs.
+- Your callbacks and hooks may destroy the diagram, or draw another one in its container, while an operation is in progress. The rest of that operation is then skipped, with its remaining callbacks and hooks (such as `onDocument`, `onChange` and `onFoldChange`). When it happens in a `before*` callback or hook, the operation is cancelled, as with `false`: `update` keeps the source and returns the last diagnostics.
 
 ### CSS variables
 
@@ -444,7 +454,7 @@ A diagram is in one of two modes: `view` (reading: the diagram behaves as with `
 - Where the direction changes, at the top node of a group whose direction differs from the one around it, the parent and the siblings follow the direction outside and the child the one inside. The child takes a key both ask for, and the next sibling moves to the key left over. On the heading of an `LR` group in a `TB` diagram: ↑ parent, ← previous sibling, → child, ↓ next sibling. On the heading of a `TB` group in an `LR` diagram: ← parent, ↑ previous sibling, ↓ child, → next sibling.
 - In a group that holds siblings without their parent and has another direction, the keys on those siblings follow the direction of the group and go around inside it; the key for the child, on one without children, goes on to the sibling after the group. From the siblings outside, the group counts as one, entered at its first node.
 - ⌘F / Ctrl+F opens the search bar in both modes. See [Searching in the diagram](#searching-in-the-diagram) for its keys, and for what happens to the selection and to an open input.
-- When the container has no `tabindex`, the editor sets `tabindex="-1"` so that the container can take focus, and removes it on `destroy`. A press on the diagram moves focus to the container.
+- When the container has no `tabindex`, the editor sets `tabindex="-1"` so that the container can take focus, and removes it on `destroy` unless your application changed it. A press on the diagram moves focus to the container.
 
 Enter with a modifier works with one node selected and in a node's name input. What each modifier does depends on the platform, which the editor reads from `navigator.platform` once, when it is mounted (macOS and iOS, or the rest):
 
@@ -487,9 +497,9 @@ The toolbox's `direction` button turns the whole diagram, and the `group-directi
 
 ### Destroying the editor
 
-`destroy()` closes an open name or details input without saving it, removes the editing layer's elements, its listeners on `document`, `window` and the container, the callbacks it added to the view, the elements it put on the overlay layer, `data-editor-mode`, `data-editor-tool` and the `tabindex` it added, stops calling the application's callbacks, and then destroys the diagram. Calling it again does nothing.
+`destroy()` closes an open name or details input without saving it, removes the editing layer's elements, its listeners on `document`, `window` and the container, the callbacks it added to the view, the elements it put on the overlay layer, `data-editor-mode`, `data-editor-tool` and the `tabindex` it added (unless your application changed it), stops calling the application's callbacks, and then destroys the diagram, which puts the container back (see [One diagram per container](#one-diagram-per-container)). Calling it again does nothing. Drawing another diagram or editor in the same container does the same to the earlier editor.
 
-- After `destroy`, `getSource()` and `diagnostics` return the last source text and diagnostics. `setSource`, `setMode`, `undo`, `redo`, `setTheme` and `fit` do nothing (`setMode`, `undo` and `redo` return `false`).
+- After that, `getSource()` and `diagnostics` return the last source text and diagnostics. `setSource`, `setMode`, `undo`, `redo`, `setTheme` and `fit` do nothing (`setMode`, `undo` and `redo` return `false`).
 - When an application callback (such as `onSelectionChange`) destroys the editor in the middle of an operation, the rest of the operation stops and `onChange` is not called; `getSource()` returns the rewritten text.
 
 ### Markup of the editing layer
@@ -601,7 +611,8 @@ draw(true);
 
 - `bridge.viewHooks` is a complete `ViewHooks`: pass it to the constructor as it is. The `viewHooks` option holds the application's own callbacks; the bridge calls them first and then the hooks, and a `before*` callback of the application that returns `false` cancels before any hook runs.
 - `bridge.setDocument(parsed, model, fit)` replaces `view.setDocument`. It swaps in the hooks the document declares (and the `markdag.rules`), rebuilds the document the hooks see, calls `view.setDocument` and then `onDocument`. Calling `view.setDocument` directly still draws, but the hooks and rules keep working on the previous document and `onDocument` is not reported, so always go through the bridge.
-- `bridge.beforeUpdate(next)` runs the `beforeUpdate` hooks; call it before replacing the source from outside (an editor). `bridge.destroy()` reports `onDestroy` and destroys the view.
+- `bridge.beforeUpdate(next)` runs the `beforeUpdate` hooks; call it before replacing the source from outside (an editor). `bridge.destroy()` reports `onDestroy` and destroys the view. `onDestroy` is reported once, also when the view is destroyed first, by `view.destroy()` or by another diagram drawn in its container.
+- A bridge serves one view and ends with it. After that, `bridge.setDocument` does nothing, `bridge.beforeUpdate` returns `false` and `bridge.transform` returns the text it was given. To draw again, create a new bridge together with the new `MarkdagView`.
 - `hookRefs` is optional. Without it, `markdag.rules` still work and a declared `markdag.hooks.$ref` is reported as `hooks-unresolved` with severity `info`: the application simply does not load hooks. With `hookRefs`, a path that is missing or `null` is a `warning`.
 - `bridge.transform(model, source)` is only needed for `transformSource`; skip it when the application does not support that hook.
 
@@ -803,7 +814,7 @@ Methods of `MarkdagView` (also reachable as `diagram.view`):
 | `getDocument()` | `{ parsed, model }` last given to `setDocument` (for `render`, the document after `transformSource`), or `null` |
 | `branchColors()` | `{ id, label, color }` for each branch start in `markdag.branches`: the line color the legend shows, whether or not the legend is shown. `label` is the node's `refText`, or `#id` |
 | `groupLogo(id)` | A new element with the logo of the group's `icon`, as in the legend: the SVG or the emoji, the text as written when the logo cannot be resolved, or an empty placeholder while its SVG is pending. `null` for a group without `icon` and for an unknown id. When the SVG arrives, `onIconSvg` is called; call `groupLogo` again to get it |
-| `destroy()` | Remove the diagram and its listeners |
+| `destroy()` | Remove the diagram and its listeners, and put the container back as it was, empty. See [One diagram per container](#one-diagram-per-container) |
 
 ### Zooming at small scales
 
@@ -835,8 +846,11 @@ These are passed to the `MarkdagView` constructor, or added later with `view.add
 | `onCanvasClick(event)` | Click on empty space |
 | `onIconSvg(ref)` | `setIconSvg` changed the SVG of a logo, after the diagram redrew the places that use it |
 
-- The callbacks from `onNodePointerDown` down are called only when passed, with either `interaction` (except `onTagClick`, as above). A press that moved 4 pixels or more before release is not a click (`onTagClick`, `onEdgeClick`, `onFrameClick`, `onCanvasClick`).
+- The callbacks from `onNodePointerDown` down are called only when passed, with either `interaction` (except `onTagClick`, as above). A press that moved more than 4 pixels before release is not a click (`onTagClick`, `onEdgeClick`, `onFrameClick`, `onCanvasClick`).
 - Lines and frames take clicks only where they can be clicked: with `interaction: 'view'`, a document with `edgeHighlight: false` has no hit bands on its lines and one with `groupHighlight: false` has no clickable frames, so `onEdgeClick` and `onFrameClick` are not called and a press inside such a frame is `blank`.
+- The diagram clears the highlight of a line itself when the line is no longer drawn, because a branch was folded or opened, or because a new document has no such line or another tree shape. It then calls `onSelectEdge` once with `null` and `byUser` `false`, before the `onLayout` and `onFoldChange` of the same operation. `beforeSelectEdge` is not called, since the line cannot be kept. An error thrown by a callback during this report is logged with `console.error`, and the operation goes on. The highlight of a group is cleared and reported in the same way through `onSelectGroup`, but only for a new document: folding does not clear it, and it shows again when the branch is opened.
+- When a callback changes the fold state in the middle of another change (for example `setFolded` inside `onLayout`), `onFoldChange` reports only the later change.
+- `onFrameClick`, `onFrameDoubleClick` and the highlight of a group go by the frame that was pressed, also when the diagram moved or was redrawn before the release (during a fold animation, for example). A branch inside the frame may fold or open meanwhile. When the frame is gone by the release, or the document was replaced, nothing is called.
 - `addHooks` adds callbacks after the constructor's, in the order added. For a `before*` callback, the first `false` cancels and the ones after it are not called.
 - `createHookBridge` passes these callbacks from its `viewHooks` option to the view as they are; they are not hook events. `render` has no options for them: add them with `diagram.view.addHooks(...)`.
 
@@ -1031,20 +1045,20 @@ markdag itself never transpiles anything, so a `.ts` module runs only where the 
 | Hook | When | Extra fields on the context |
 | --- | --- | --- |
 | `beforeUpdate` | Before `diagram.update(markdown)` replaces the source | `next`, `previous` |
-| `beforeTaskToggle` | Before a click on a task rewrites the source, and for each task `toggleTasks` checks (Space in `markdag/editor`), until one is refused | `node`, `nextState` (the state after the click: `todo`, `doing`, `done` or `canceled`), `next` (`true` when that is `done`), `line` |
+| `beforeTaskToggle` | Before a click on a task rewrites the source, and for each task `toggleTasks` checks (Space in `markdag/editor`), until one is refused. When the document is replaced during the check (by `api.update`, for example), the toggle is cancelled | `node`, `nextState` (the state after the click: `todo`, `doing`, `done` or `canceled`), `next` (`true` when that is `done`), `line` |
 | `beforeFold` | Before a click on a fold circle opens or closes a branch. Fold changes made by a method (`setFolded`, `expandAll`, `revealNode`, `focusNode`) do not go through it | `node`, `folded` (the state after the click) |
 | `beforeSelectEdge` | Before a line is highlighted, or the highlight is cleared | `edge` (`null` when clearing) |
 | `beforeSelectGroup` | Before a group is highlighted, or the highlight is cleared | `group` (`null` when clearing) |
 | `beforeDetailsShow` | Before the details popover opens | `node`, `pinned` |
 | `onDocument` | After a document was parsed, built and set on the view. Also after every redraw | |
-| `onNodeClick` | A click on the node text that was not on a link or on a nested control | `node`, `asTaskToggle` |
+| `onNodeClick` | A click on the node text that was not on a link or on a nested control. When the document is replaced here (by `api.update`, for example), the click does not toggle a task | `node`, `asTaskToggle` |
 | `onTaskToggle` | After the source was rewritten and the diagram redrawn | `node`, `nextState`, `next`, `line` |
 | `onFoldChange` | After the fold state changed | `folded` (the ids that are now folded) |
-| `onSelectEdge` / `onSelectGroup` | After the highlight changed | `edge` / `group` |
+| `onSelectEdge` / `onSelectGroup` | After the highlight changed, also when the diagram cleared it because the line or the group is gone | `edge` / `group` (`null` when cleared) |
 | `onDetailsShow` / `onDetailsHide` | After the details popover opened or closed | `node`, `pinned` |
 | `onTransform` | After pan or zoom changed | `transform` |
 | `onLayout` | After a layout pass finished | `layout` (`totalNodes`, `visibleNodes`, `layoutMs`, `excludedEdges`) |
-| `onDestroy` | Before `diagram.destroy()` removes the diagram | |
+| `onDestroy` | Once, before the diagram is removed: by `diagram.destroy()` or `diagram.view.destroy()`, by another diagram drawn in the same container, or by an error while the diagram was first drawn (see [One diagram per container](#one-diagram-per-container)) | |
 | `transformSource` | Before the source is parsed. Return a string to parse and draw that instead | `source` (the text so far) |
 | `decorateNode` | While a node's element is built. Return `{ className, title, badge }` to add to it | `node` |
 
@@ -1127,7 +1141,7 @@ What the page does:
 - Diagnostics go to the developer console (`console.warn`), and the diagram handle is `window.markdagStandalone`.
 - Size: the core runtime is about 5.2 MB (1.8 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 49 KB, plus the embedded data. `docs/examples/notation.md` exports to 5.2 MB (1.8 MB gzipped).
 
-The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`. It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
+The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`; `destroy()` works as for [`render`](#one-diagram-per-container). It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
 
 The types are exported: `StandaloneOptions`, `StandaloneData`, `StandaloneState`, `StandaloneViewOptions`, `StandaloneRuntime` from `markdag/standalone`, and `StandaloneData`, `StandaloneDiagram` from the two entries.
 

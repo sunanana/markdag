@@ -8,6 +8,7 @@ import { createHookDocument, HookRunner, upstreamIdsOf, type HookApi, type HookD
 import { emptyModel, type Diagnostic, type GraphModel } from './model/model';
 import type { OutlineNode, ParsedDocument } from './parse/document';
 import { nextTaskMark, taskMarkOf, taskStateOf, type TaskMark, type TaskState } from './parse/task';
+import { runAll } from './run-all';
 import { IconResolution, type IconResolver } from './view/icon-resolver';
 import { documentIconRefs } from './view/icons';
 import { callAddedToggleTask, type MarkdagView, type ViewHooks } from './view/view';
@@ -45,7 +46,8 @@ export interface HookBridge {
     beforeUpdate(next: string): boolean;
     // 文書を描くたびに、view.setDocument の代わりに呼ぶ。フックの入れ替え、文書の写しの作り直し、ロゴの問い合わせ、onDocument の通知を行う
     setDocument(parsed: ParsedDocument, model: GraphModel, fit?: boolean): void;
-    // onDestroy を知らせて view を片付ける
+    // view を片付ける。途中で onDestroy を 1 回知らせる。view を直接片付けたときと、同じ要素に別の図を描いたときも、同じく終わる。
+    // 橋渡しは図 1 つ分で、終わったあとの transform は渡された文を返し、beforeUpdate は false、setDocument は何もしない
     destroy(): void;
 }
 
@@ -166,6 +168,10 @@ export function createHookBridge(options: HookBridgeOptions): HookBridge {
 export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
     const { source, viewHooks: own = {} } = options;
     let view: MarkdagView | null = null;
+    // 終わりの処理 (finish) に入ったか。橋渡しは図 1 つ分で、終わったら描かず、onDestroy のほかのフックを呼ばない
+    let finished = false;
+    // 図が片付き始めてから finish が呼ばれるまでの間 (図のまわりの部品の片付け) も、終わったものとして扱う
+    const isOver = (): boolean => finished || view?.destroyed === true;
     let current: GraphModel | null = null;
     // transformSource が差し替えたあとの、実際に解析して描いた文。フックがなければ原文と同じ
     let rendered = source();
@@ -187,16 +193,30 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
         getTransform: () => view?.getTransform() ?? { x: 0, y: 0, k: 1 },
         setTransform: (transform) => view?.setTransform(transform),
         update: (next) => {
+            if (isOver()) return;
             if (options.update) options.update(next);
             else options.onDiagnostic?.({ severity: 'warning', code: 'hook-failed', message: 'このアプリは api.update を受け付けていないので、本文は差し替えません', at: null, hint: 'createHookBridge の update に、本文を差し替えて描き直す関数を渡します' });
         },
     };
-    const runner = new HookRunner({ doc: () => doc, api, onDiagnostic: options.onDiagnostic, onError: options.onHookError });
+    const runner = new HookRunner({ doc: () => doc, api, onDiagnostic: options.onDiagnostic, onError: options.onHookError, isOver });
     const setHooks = (model: GraphModel): void => runner.setHooks([...model.hooks.hooks, ...ownHooks], model.hooks.options);
     // 結果は view の置き場へ入れる。view を付ける前に済んだものは attach で入れ直す
     const icons = options.resolveIcon
         ? new IconResolution({ resolve: options.resolveIcon, deliver: (ref, svg) => view?.setIconSvg(ref, svg), onDiagnostic: options.onDiagnostic })
         : null;
+    // 図が片付くときの処理。フックが図を読めるよう、view はフックに知らせたあとに外す
+    const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        icons?.dispose();
+        runAll([
+            () => own.onDestroy?.(),
+            () => runner.emit('onDestroy', {}),
+            () => {
+                view = null;
+            },
+        ]);
+    };
 
     // 図の内部の線とグループを、フックに渡す形に直す。端点が今の文書にないものは渡さない
     const hookEdge = (placed: PlacedEdge | null): HookEdge | null => {
@@ -214,9 +234,11 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
     const nodeOf = (node: OutlineNode) => doc.node(node.id);
 
     // 印のクリックの確かめ: クリックで進む順に今の状態があるか、transformSource が行をずらしていないか、beforeTaskToggle。
-    // 通れば onTaskToggle に渡す中身、通らなければ理由を onDiagnostic に知らせて (beforeTaskToggle は HookRunner が知らせる) null
+    // 通れば onTaskToggle に渡す中身、通らなければ理由を onDiagnostic に知らせて (beforeTaskToggle は HookRunner が知らせる) null。
+    // beforeTaskToggle の中で文書が替わったときも null (確かめた行は前の文書のもので、今の原文では別のタスクかもしれない)
     const taskToggleOf = (node: OutlineNode, cycle: readonly TaskMark[]): TaskToggle | null => {
         if (!node.task) return null;
+        const input = docInput;
         const { line, state } = node.task;
         const nextMark = nextTaskMark(taskMarkOf(state), cycle);
         // 順にない状態 (中止など) は原文を編集して変えるもので、クリックでは変えない
@@ -244,7 +266,7 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
         }
         const target = nodeOf(node);
         if (target && !runner.before('beforeTaskToggle', { node: target, next: nextState === 'done', nextState, line }, true)) return null;
-        return { nextState, line };
+        return docInput === input ? { nextState, line } : null;
     };
     // 書き換えて描き直したあとに、onTaskToggle を知らせる (描き直した文書のそのノード)
     const announceToggle = (node: OutlineNode, toggle: TaskToggle): void => {
@@ -297,6 +319,7 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
         decorateNode: (node) => {
             const target = nodeOf(node);
             const decoration = target === null ? null : runner.decorate(target);
+            if (isOver()) return null;
             // アプリの飾りは、フックの飾りより優先する
             return own.decorateNode?.(node) ?? decoration;
         },
@@ -323,6 +346,10 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
         onCanvasPointerDown: (event, target) => own.onCanvasPointerDown?.(event, target),
         onCanvasClick: (event) => own.onCanvasClick?.(event),
         onIconSvg: (ref) => own.onIconSvg?.(ref),
+        // 付け替える前の view が片付いても、今の view の橋渡しは続ける
+        onDestroy: () => {
+            if (view === null || isOver()) finish();
+        },
     };
 
     return {
@@ -331,6 +358,7 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
         // 断られたらそこでやめ、残りのタスクは確かめない (アプリのフックを余分に呼ばず、知らせは最初に断られた理由だけにする)
         toggleTasks: (nodes, cycle, rewrite) => {
             const drawn = doc;
+            const input = docInput;
             const ordered = upstreamFirst(drawn, nodes.filter((node) => node.task !== null));
             const toggles: Array<{ node: OutlineNode; toggle: TaskToggle }> = [];
             try {
@@ -343,7 +371,8 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
                     doc = createHookDocument({ ...docInput, nodes: shown });
                 }
             } finally {
-                doc = drawn;
+                // 確かめの途中で文書が替わっていれば、フックに見せるのは替わったあとの文書
+                if (docInput === input) doc = drawn;
             }
             const toggled = ordered.length > 0 && toggles.length === ordered.length;
             if (toggled) {
@@ -358,18 +387,20 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
             for (const [ref, svg] of icons?.settled() ?? []) target.setIconSvg(ref, svg);
         },
         transform: (model, text) => {
+            if (isOver()) return text;
             setHooks(model);
             transformed = runner.transform(text);
             return transformed;
         },
         beforeUpdate: (next) => runner.before('beforeUpdate', { next, previous: source() }),
         setDocument: (parsed, model, fit = true) => {
+            if (isOver()) return;
             setHooks(model);
             // transform を通さずに描いたときは、原文をそのまま描いたことになる
             rendered = transformed ?? source();
             transformed = null;
             current = model;
-            docInput = {
+            const input: HookDocumentInput = {
                 nodes: parsed.nodes,
                 model,
                 frontmatter: parsed.frontmatter,
@@ -377,17 +408,20 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
                 folded: () => view?.getFolded() ?? [],
                 diagnostics: () => options.diagnostics?.() ?? model.diagnostics,
             };
+            docInput = input;
             doc = createHookDocument(docInput);
             // 同期で返ったロゴは、ここで置き場に入るので最初の描画から入る
             icons?.request(documentIconRefs(parsed.nodes, model));
+            // 問い合わせの中で別の文書に替わった。描くのも知らせるのも替えた側が済ませているので、頼まれた全体表示だけを行う
+            if (docInput !== input) {
+                if (fit) view?.fit();
+                return;
+            }
             view?.setDocument(parsed, model, fit);
-            runner.emit('onDocument', {});
+            // 描いている途中に別の文書に替わっていれば、替えた側の setDocument が知らせている
+            if (docInput === input) runner.emit('onDocument', {});
         },
-        destroy: () => {
-            icons?.dispose();
-            runner.emit('onDestroy', {});
-            view?.destroy();
-            view = null;
-        },
+        // 図を片付けると、その途中で finish が呼ばれる。view を付ける前に呼ばれたときは、ここで終わらせる
+        destroy: () => runAll([() => view?.destroy(), finish]),
     };
 }

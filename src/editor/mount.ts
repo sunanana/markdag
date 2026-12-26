@@ -245,7 +245,7 @@ function isTextEntry(target: EventTarget | null): boolean {
 
 export function mountEditor(container: HTMLElement, markdown: string, options: EditorOptions = {}): MarkdagEditor {
     const modeOption: EditorModeOption = options.mode ?? 'document';
-    const onModeChange = options.onModeChange;
+    const onModeChange = whileMounted(options.onModeChange);
     let destroyed = false;
     // 文書の markdag.editor (値を埋めたもの) と、それと mount の mode から決めた決まり
     let settings: EditorSettings = FALLBACK_EDITOR_SETTINGS;
@@ -332,7 +332,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         selection: () => selection,
         onRedrawn: redrawn,
         onNotice: (message, kind) => snackbar.show(message, kind),
-        onChange: options.onChange,
+        onChange: whileMounted(options.onChange),
         onHistoryChange: showHistory,
         beforeRedraw,
     });
@@ -350,6 +350,12 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     );
     source.attach(diagram);
     const { view } = diagram;
+    // 描いている途中の受け口が、同じ要素に別の図を描いたら、この図はもう片付いている。編集の層を載せず、要素に何も足さない
+    if (view.destroyed) {
+        destroyed = true;
+        source.release();
+        return editorHandle();
+    }
     fittedAt = view.getTransform();
     const commands = new EditCommands({
         view,
@@ -470,6 +476,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         onDetailsHide: () => {
             popoverPinned = false;
         },
+        // 図の側が先に片付くとき (同じ要素に別の図か GUI 編集が描かれたとき)
+        onDestroy: closeLayer,
     });
 
     // 図の要素にフォーカスを置けるようにする (もとから tabindex があればそのまま使い、片付けでも触らない)
@@ -480,10 +488,21 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     settings = documentSettings();
     rule = resolveModeRule(modeOption, settings);
     mode = rule.initial;
-    placeSegment(rule.segment);
-    showMode();
-    // render が図の領域の全体に収めた表示を、GUI 編集で開いたときは道具箱とセグメントを避けた全体表示に置き直す
-    if (mode === 'edit') fitView();
+    // 初めのモードの反映でもう 1 度配置が走り、アプリの受け口が呼ばれる。ここで例外が出ると、呼んだ側に捨てる手段が渡らないので片付ける
+    try {
+        placeSegment(rule.segment);
+        showMode();
+        // render が図の領域の全体に収めた表示を、GUI 編集で開いたときは道具箱とセグメントを避けた全体表示に置き直す
+        if (mode === 'edit') fitView();
+    } catch (error) {
+        // 編集の層は、図が片付くときの受け口で先に片付く
+        try {
+            diagram.destroy();
+        } catch (failure) {
+            console.error('markdag: 作りかけた図の片付けに失敗しました', failure);
+        }
+        throw error;
+    }
 
     // 最後に描いた文書の markdag.editor (transformSource のあとの文で解析したもの)
     function documentSettings(): EditorSettings {
@@ -748,8 +767,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         if (next === 'view') {
             if (save) commands.commitInput('switch');
             else commands.closeInput();
-            // 決めた名前か詳細の書き換えで文書の指定が変わり、もう切り替わっていることがある
-            if (next === mode) return;
+            // 決めた名前か詳細の書き換えで文書の指定が変わり、もう切り替わっていることがある。その知らせの中で片付いていることもある
+            if (destroyed || next === mode) return;
         }
         mode = next;
         showMode();
@@ -953,7 +972,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         if (changed) endJoin();
         if (changed && !sameNodes) commands.closeTags();
         showSelection();
-        if (changed) options.onSelectionChange?.(structuredClone(selection));
+        if (changed && !destroyed) options.onSelectionChange?.(structuredClone(selection));
     }
 
     // 選んだノードの印、選んだ線とグループの強調、凡例のパネルの選んだ行、操作の帯と 2 つ以上の外枠、点、案内
@@ -1763,60 +1782,72 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         );
     }
 
-    return {
-        get view() {
-            return view;
-        },
-        get diagnostics() {
-            return source.diagnostics;
-        },
-        getSource: () => source.source,
-        setSource: (next) => (destroyed ? source.diagnostics : source.replace(next)),
-        getMode: () => mode,
-        getSelection: () => structuredClone(selection),
-        setMode: (next) => {
-            if (destroyed || rule.setting !== 'switch' || (next !== 'view' && next !== 'edit')) return false;
-            switchTo(next, false, true);
-            return true;
-        },
-        undo: () => !destroyed && travel('undo'),
-        redo: () => !destroyed && travel('redo'),
-        setTheme: (theme) => {
-            if (!destroyed) view.setOptions({ theme });
-        },
-        fit: () => {
-            if (!destroyed) fitView();
-        },
-        destroy: () => {
-            if (destroyed) return;
-            // 開いている名前の入力と詳細の入力を保存せずに閉じる
-            commands.destroy();
-            picker.close();
-            toolbox.closeFlyout();
-            // ここから先はアプリの受け口の包みも、原文の変更の知らせも止まる
-            destroyed = true;
-            // 通知の待ちと、document、window、図の要素に付けた受け口 (矩形選択の途中を含む) を外す
-            snackbar.destroy();
-            teardown.abort();
-            // 図に足した受け口と、重ねた帯と外枠と点と、選択の印を外す
-            removeHooks();
-            detachBar?.();
-            detachBounds?.();
-            handles.hide();
-            taskCheck.hide();
-            barTarget = '';
-            view.setSelection([]);
-            // 編集の層の要素と、図の要素に付けた目印と tabindex を外す
-            segment = null;
-            segmentCorner = null;
-            legendCorner = null;
-            layer.remove();
-            container.removeAttribute('data-editor-mode');
-            container.removeAttribute('data-editor-tool');
-            if (addedTabIndex) container.removeAttribute('tabindex');
-            // 最後の原文と診断を控えてから図を片付ける
-            source.release();
-            diagram.destroy();
-        },
-    };
+    // 編集の層の片付け。document、window、図の要素、図に足したものを全部外し、アプリの受け口を止める。
+    // destroy と、図の側が先に片付くとき (同じ要素に別の図が描かれたとき) に呼ばれる。2 回目は何もしない
+    function closeLayer(): void {
+        if (destroyed) return;
+        // 開いている名前の入力と詳細の入力を保存せずに閉じる
+        commands.destroy();
+        picker.close();
+        toolbox.closeFlyout();
+        // ここから先はアプリの受け口の包みも、原文の変更の知らせも止まる
+        destroyed = true;
+        // 通知の待ちと、document、window、図の要素に付けた受け口 (矩形選択の途中を含む) を外す
+        snackbar.destroy();
+        teardown.abort();
+        // 図に足した受け口と、重ねた帯と外枠と点と、選択の印を外す
+        removeHooks();
+        detachBar?.();
+        detachBounds?.();
+        handles.hide();
+        taskCheck.hide();
+        barTarget = '';
+        view.setSelection([]);
+        // 編集の層の要素と、図の要素に付けた目印と tabindex を外す
+        segment = null;
+        segmentCorner = null;
+        legendCorner = null;
+        layer.remove();
+        container.removeAttribute('data-editor-mode');
+        container.removeAttribute('data-editor-tool');
+        // 使う側があとから変えた tabindex は、使う側のものとして残す
+        if (addedTabIndex && container.getAttribute('tabindex') === '-1') container.removeAttribute('tabindex');
+        // 図が片付く前に、最後の原文と診断を控える
+        source.release();
+    }
+
+    return editorHandle();
+
+    // アプリに渡す口。描いている途中で片付いたときも、同じ形で返す
+    function editorHandle(): MarkdagEditor {
+        return {
+            get view() {
+                return view;
+            },
+            get diagnostics() {
+                return source.diagnostics;
+            },
+            getSource: () => source.source,
+            setSource: (next) => (destroyed ? source.diagnostics : source.replace(next)),
+            getMode: () => mode,
+            getSelection: () => structuredClone(selection),
+            setMode: (next) => {
+                if (destroyed || rule.setting !== 'switch' || (next !== 'view' && next !== 'edit')) return false;
+                switchTo(next, false, true);
+                return true;
+            },
+            undo: () => !destroyed && travel('undo'),
+            redo: () => !destroyed && travel('redo'),
+            setTheme: (theme) => {
+                if (!destroyed) view.setOptions({ theme });
+            },
+            fit: () => {
+                if (!destroyed) fitView();
+            },
+            destroy: () => {
+                closeLayer();
+                diagram.destroy();
+            },
+        };
+    }
 }

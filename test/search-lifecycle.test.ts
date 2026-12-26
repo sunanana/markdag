@@ -560,6 +560,23 @@ describe('閉じる', () => {
         expect(lent()).toEqual([null, false]);
     });
 
+    it('図にフォーカスを置いている間にアプリが替えた tabindex は、フォーカスが移っても、検索を外しても残る', () => {
+        const change = (end: (figure: FakeFigure, detach: () => void) => void) => {
+            const figure = new FakeFigure(DOC);
+            const { search } = searchOn(figure);
+            search.open();
+            search.close();
+            figure.root.tabIndex = 0;
+            end(figure, () => search.destroy());
+            return [figure.root.getAttribute('tabindex'), figure.root.hasAttribute('data-search-focus')];
+        };
+        expect(change((figure) => {
+            new FakeElement('INPUT').focus();
+            fire(figure.root, 'blur');
+        })).toEqual(['0', false]);
+        expect(change((_, detach) => detach())).toEqual(['0', false]);
+    });
+
     it('もとからフォーカスを受けられる図の tabindex には触らない', () => {
         const figure = new FakeFigure(DOC);
         figure.root.tabIndex = 0;

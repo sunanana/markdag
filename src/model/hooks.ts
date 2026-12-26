@@ -484,6 +484,8 @@ export interface HookHost {
     // 実行中に出た診断 (取りやめ、失敗)。描いた時点の診断とは別の経路で渡す
     onDiagnostic?: (diagnostic: Diagnostic) => void;
     onError?: (error: unknown, info: { event: HookEvent; ref: string }) => void;
+    // 図が片付いたか。片付いたあとは onDestroy のほかを呼ばない
+    isOver?: () => boolean;
 }
 
 // フックの呼び出し。宣言の順に呼び、before 系は最初に false が返った時点で打ち切る。
@@ -504,8 +506,9 @@ export class HookRunner {
         this.failedDecorators.clear();
     }
 
+    // 図が片付いていたか、聞いている途中で片付いたら、取りやめる (残りのフックに聞けていないので、進めてよいとは答えない)
     before<E extends BeforeHookEvent>(event: E, fields: HookFields<E>, byUser = false): boolean {
-        return this.run(event, fields, byUser);
+        return !this.isOver && this.run(event, fields, byUser) && !this.isOver;
     }
 
     emit<E extends OnHookEvent>(event: E, fields: HookFields<E>, byUser = false): void {
@@ -592,6 +595,10 @@ export class HookRunner {
         return true;
     }
 
+    private get isOver(): boolean {
+        return this.host.isOver?.() === true;
+    }
+
     private targetsOf(event: HookEvent): ResolvedHook[] {
         return this.hooks.filter((hook) => typeof hook.module[event] === 'function');
     }
@@ -619,15 +626,19 @@ export class HookRunner {
 
     // 例外を投げたフックは、そのフックだけを飛ばす (called は、値を受け取れたか)
     private invoke<E extends HookEvent>(event: E, hook: ResolvedHook, context: HookContexts[E]): { called: boolean; value: unknown } {
+        const skipped = { called: false, value: undefined };
         const called = hook.module[event] as ((context: HookContexts[E]) => unknown) | undefined;
-        if (typeof called !== 'function') return { called: false, value: undefined };
+        // 片付いた図では onDestroy のほかを呼ばない。フックの中で片付いたら、そのフックの戻り値も例外も使わず、知らせない
+        const isOver = (): boolean => event !== 'onDestroy' && this.isOver;
+        if (typeof called !== 'function' || isOver()) return skipped;
         try {
-            return { called: true, value: called(context) };
+            const value = called(context);
+            return isOver() ? skipped : { called: true, value };
         } catch (error) {
-            this.host.onError?.(error, { event, ref: hook.ref });
+            if (!isOver()) this.host.onError?.(error, { event, ref: hook.ref });
             const perNode = event === 'decorateNode' ? 'この描画では、このフックの飾りは以後付けません' : null;
-            this.report('warning', 'hook-failed', `${hook.ref} の ${event} が例外を投げたので、このフックは飛ばしました: ${messageOf(error)}`, perNode);
-            return { called: false, value: undefined };
+            if (!isOver()) this.report('warning', 'hook-failed', `${hook.ref} の ${event} が例外を投げたので、このフックは飛ばしました: ${messageOf(error)}`, perNode);
+            return skipped;
         }
     }
 

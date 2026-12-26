@@ -11,9 +11,11 @@ import { boundsOf, layoutDocument, LAYOUT_DEFAULTS, type DocumentLayout, type Ed
 import { project, type VisibleGraph } from '../layout/project';
 import type { OutlineNode, ParsedDocument } from '../parse/document';
 import { DEFAULT_TASK_CYCLE, taskMarkOf, type TaskMark } from '../parse/task';
-import { focusedIn, isFocusNowhere } from './focus';
+import { elementAt, focusedIn, isFocusNowhere } from './focus';
+import { Host, setHost } from './host';
 import { frameOutline, framePadding, LABEL_HEIGHT, projectAndFrames, type Frame } from './frames';
 import type { HookDecoration } from '../model/hooks';
+import { runAll } from '../run-all';
 import { groupTextOf, type Direction, type DisplayMode, type GraphModel, type TagDisplayMode } from '../model/model';
 import { clientSpaceOf, isSameScale, parentScaleOf, spaceFrom, type ClientSpace, type ParentScale } from './client-space';
 import { wrapEmoji } from './emoji';
@@ -174,10 +176,15 @@ export interface ViewHooks {
     onCanvasClick?: (event: MouseEvent) => void;
     // setIconSvg でロゴの SVG の置き場の中身が変わった。図の描き直しのあとに呼ぶ (groupLogo を呼び直すと新しいロゴが入る)
     onIconSvg?: (ref: string) => void;
+    // 図が片付く途中、図の要素がまだあるうちに 1 回呼ぶ (destroy、同じ要素への描き直し、描く途中の例外のどれでも)。
+    // 図のまわりの部品が、自分の片付けをするために使う。このあとは、どの受け口も呼ばない
+    /** @internal */
+    onDestroy?: () => void;
 }
 
 // addHooks で足した受け口との重ね方。どちらも、コンストラクタの受け口、足した順の受け口の順に呼ぶ。
-// before は、どれかが false を返したらそこで止めて取りやめる (残りは呼ばない)。on は全部呼ぶ
+// before は、どれかが false を返したらそこで止めて取りやめる (残りは呼ばない)。on は全部呼ぶ。
+// onDestroy だけは順が違うので (足した受け口が先)、ここに入れず destroy が直接呼ぶ
 const LISTENER_KINDS = {
     onToggleTask: 'on',
     onNodeClick: 'on',
@@ -201,9 +208,26 @@ const LISTENER_KINDS = {
     onCanvasPointerDown: 'on',
     onCanvasClick: 'on',
     onIconSvg: 'on',
-} as const satisfies Record<keyof ViewListeners, 'before' | 'on'>;
+} as const satisfies Record<Exclude<keyof ViewListeners, 'onDestroy'>, 'before' | 'on'>;
 type ListenerName = keyof typeof LISTENER_KINDS;
+// 線とグループの選択の入れ物。選ぶたび、外すたびに新しいものに替え、中身は書き換えない (開閉の Set も同じ)。
+// 操作は、知らせる直前に、自分の置いた入れ物がそのまま残っているかを見る。替わっていれば、途中の受け口の中で済んだ別の操作が
+// 自分で知らせているので、知らせない (中身の比べでは、変えて元に戻したことが分からない)
+interface EdgeChoice {
+    readonly key: string | null;
+}
+// ids の先頭が代表 (selectGroup の選択)、残りは selectGroups で一緒に強調しているグループ (選んだ順)。空なら選んでいない
+interface GroupChoice {
+    readonly ids: readonly string[];
+}
+// 図の側の都合で外した選択の入れ物 (外していなければ null)。まだ外へ知らせていない
+interface DroppedChoice {
+    edge: EdgeChoice | null;
+    group: GroupChoice | null;
+}
 type Listener = (...args: unknown[]) => unknown;
+// 片付いた図の受け口 (何も呼ばない)
+const NO_HOOKS: ViewHooks = {};
 
 // 図ごとの、addHooks で足した受け口 (足した順) を読む口。図のメソッドにすると公開の型に出るので、モジュールの中の入れ物で持つ
 const addedListeners = new WeakMap<MarkdagView, () => readonly ViewListeners[]>();
@@ -211,7 +235,7 @@ const addedListeners = new WeakMap<MarkdagView, () => readonly ViewListeners[]>(
 // 足した受け口の onToggleTask だけを、足した順に呼ぶ (入口からは出さない)。図の外でいくつかのタスクをまとめて進めたとき (render の
 // toggleTasks) に、印のクリックと同じく足した受け口へ知らせる。コンストラクタの受け口 (原文を書き換える側) は呼ばない (呼ぶと 2 段進む)
 export function callAddedToggleTask(view: MarkdagView, node: OutlineNode, cycle: readonly TaskMark[]): void {
-    for (const listeners of addedListeners.get(view)?.() ?? []) listeners.onToggleTask?.(node, cycle);
+    for (const listeners of addedListeners.get(view)?.() ?? []) if (!view.destroyed) listeners.onToggleTask?.(node, cycle);
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -282,6 +306,20 @@ const stop = (event: Event): void => event.stopPropagation();
 const CLICK_SLOP = 4;
 const movedFrom = (press: { x: number; y: number } | null, event: MouseEvent): boolean =>
     press !== null && Math.hypot(event.clientX - press.x, event.clientY - press.y) > CLICK_SLOP;
+// 図の領域の中で、自分のクリックを持つもの (枠のほか)
+const OWN_CLICKS = '.mdag-edge-hit, .mdag-aggregate-point, .mdag-box, .mdag-fold';
+
+// 図の領域の最後の押下。続く click と dblclick が読むので、離したあとも次の押下まで持つ
+interface Press {
+    x: number;
+    y: number;
+    pointerId: number;
+    // 押した枠 (枠でなければ null)。要素は描き直しで作り直されるので、グループとメンバーで見分ける。
+    // 文書が替わったら、メンバーを空にする。同じグループとメンバーの枠があっても、押した枠とみなさない
+    frame: { id: string; members: readonly number[] } | null;
+    // 離すまでページに残す、押した枠の要素。押した要素がページからなくなると、ブラウザは click を送らない
+    held: Element | null;
+}
 
 // 重ねた要素と相手の間を省いたときの値 (図の要素の中の px)
 const OVERLAY_GAP = 8;
@@ -1096,6 +1134,14 @@ function siblingEntryDirection({ points, direction, aggregate }: PlacedEdge): Di
 }
 const arrowGapOf = (placed: PlacedEdge): number => (placed.edge.kind === 'tree' ? 0 : ARROW_GAP);
 
+// 層の中の並びをそろえるのに、前から順に 1 つずつ呼ぶ。element を previous のすぐあと (null なら層の先頭) に置き、もうそこにあれば
+// 動かさない (動かすと、動画と埋め込みのページは読み直しになり、押している途中のクリックはなくなる)。
+// 後ろから入れてはいけない。同じ name のラジオボタンと details、autofocus は、ページに入った順で結果が変わる
+function placeAfter(layer: Element, previous: Element | null, element: Element): void {
+    const next = previous === null ? layer.firstElementChild : previous.nextElementSibling;
+    if (next !== element) layer.insertBefore(element, next);
+}
+
 // ×N の数の文字を、今の箱 (from) から to へ動かす
 function moveBadge(badge: SVGTextElement, from: Rect, to: Rect): void {
     badge.setAttribute('x', String(Number(badge.getAttribute('x')) + to.x - from.x));
@@ -1123,6 +1169,8 @@ export class MarkdagView {
         dragToPan: 'primary',
     };
 
+    // 図を置いた要素の持ち主。class と属性は、ここを通して書く
+    private readonly host: Host;
     private readonly viewport: HTMLDivElement;
     private readonly legend: HTMLDivElement;
     // 要素の外 (document) に付けた操作の受け口を、破棄のときにまとめて外す
@@ -1157,16 +1205,15 @@ export class MarkdagView {
     // 同じページにほかの図があっても、url(#id) がその図の marker (別の配色) を指さないよう、id に図ごとの接頭辞を付ける
     private markers = new Map<string, string>();
     private readonly markerPrefix = `mdag-${++instances}-arrow-`;
-    // 選んでいる関係の線と、その前後の段階 (2 = 選んだ線、1 = 前後につながる線、0 = それ以外)
-    private selectedEdge: string | null = null;
+    // 選んでいる線 (なければ key が null)
+    private edgeChoice: EdgeChoice = { key: null };
+    // 選んだ線の前後の段階 (2 = 選んだ線、1 = 前後につながる線、0 = それ以外)
     private edgeLevels = new Map<string, number>();
     private nodeLevels = new Map<number, number>();
     // カーソルを重ねている線。押せることが分かるよう、選んだときと同じ太さで描く
     private hoveredEdge: string | null = null;
     // 選んでいるグループ。枠の中のノードと、そこに出入りする線だけを残す。線は太くしない
-    private selectedGroup: string | null = null;
-    // selectGroups で、選んでいるグループ (代表) と一緒に強調している残りのグループ (選んだ順)。代表がないときは空
-    private alsoSelectedGroups: string[] = [];
+    private groupChoice: GroupChoice = { ids: [] };
     private thicken = false;
     private elements = new Map<number, HTMLDivElement>();
     // ロゴの SVG の置き場 (ref → SVG)。入っていない ref のロゴは文字のまま描く。入れるのは setIconSvg
@@ -1216,8 +1263,6 @@ export class MarkdagView {
     // 線のキーごとの要素。線の層にある線の要素といつも同じにそろえる (片方にだけある要素を作らない)。
     // 描画の毎コマとホバーのたびに全部の線で引くので、線の層を探さずに済ませるために持つ
     private edgeElements = new Map<string, EdgeElements>();
-    // 最後に測った枠のラベルの幅 (ずらしたラベルを contentBounds に含めるのに使う)
-    private frameLabelWidths = new Map<Frame, number>();
     // 同じ矩形の組から作った枠の outline (1 こまの中で何度も読むので、矩形の組ごとに 1 回だけ作る)
     private outlineMemo: { rects: Map<number, Rect>; formula: Map<Frame, Rect | null>; drawn: Map<Frame, Rect | null> } | null = null;
     private graph: VisibleGraph | null = null;
@@ -1255,6 +1300,7 @@ export class MarkdagView {
     private dropTarget: number | null = null;
     // 描いた枠の要素 (描いた順)。attachOverlay の { group } の相手を読むのに使う。label は枠のラベルの文字とロゴ
     private drawnFrames: Array<{ id: string; frame: Frame; outline: SVGElement; label: SVGElement[] }> = [];
+    private press: Press | null = null;
     // 最後に描いたこまの線の形 (向きつきの経路の図だけ。枠のラベルと ×N を線から離すのに使う)
     private drawnLines: LineShape[] = [];
     // ×N の文字の大きさを測る文字 (badgeBox が初めて測るときに作る) と、このコマで測った大きさ
@@ -1293,8 +1339,8 @@ export class MarkdagView {
     ) {
         addedListeners.set(this, () => this.added.map((entry) => entry.listeners));
         setSearchPort(this, this.createSearchPort());
-        root.innerHTML = '';
-        root.classList.add('markdag');
+        // 図の要素と、作るときに例外を投げうるもの (監視、パンとズーム) を先に用意する。ここで例外が出ても、図を置く要素と
+        // document には何も付いておらず、前の図もそのまま生きている
         this.viewport = document.createElement('div');
         this.viewport.className = 'mdag-viewport';
         this.panLayer = document.createElement('div');
@@ -1325,53 +1371,14 @@ export class MarkdagView {
         this.listenTagClicks(this.popover, () => this.popoverNode, 'popover');
         this.legend = document.createElement('div');
         this.legend.className = 'mdag-legend';
-        root.append(this.viewport, this.popover, this.legend);
         const { signal } = this.teardown;
-        // 図の中で最後に押した要素
-        let pressed: EventTarget | null = null;
-        for (const type of ['pointermove', 'pointerdown'] as const) {
-            root.addEventListener(
-                type,
-                (event) => {
-                    this.pointer = { x: event.clientX, y: event.clientY };
-                    this.pointerOnRoot = true;
-                    if (type === 'pointerdown') pressed = event.target;
-                },
-                { capture: true, signal },
-            );
-        }
-        // Esc は吹き出しを閉じ、線とグループの強調を解く (GUI 編集では吹き出しだけ)。ページのほかの所で打った Esc は受けない
-        document.addEventListener(
-            'keydown',
-            (event) => {
-                if (event.key !== 'Escape' || !this.ownsKeys()) return;
-                // 検索が開いている間の Esc は、検索を閉じるだけにする
-                if (this.searchListener?.isOpen) return;
-                this.hidePopover();
-                if (this.options.interaction === 'edit') return;
-                this.applySelectGroup(null, true);
-                this.applySelectEdge(null, true);
-            },
-            { signal },
-        );
-        for (const type of ['pointermove', 'pointerdown'] as const) {
-            document.addEventListener(
-                type,
-                (event) => {
-                    // Shadow DOM の中の図では、ここに届く相手は外側の要素に替わっている。続けて図の要素の受け口が、図の中の操作として書き直す
-                    this.pointerOnRoot = event.target instanceof Node && this.root.contains(event.target);
-                    if (type === 'pointerdown') pressed = null;
-                },
-                { capture: true, signal },
-            );
-        }
-        // 図の領域の押下。押した相手を外へ知らせ、何もないところのクリックの 4px の判定に使う位置を控える。
+        // 図の領域の押下。押した所と枠を控え、押した相手を外へ知らせる。
         // ノードの中の伝搬止めより先に受ける (ノードの上の押下も位置だけは控える)
-        let canvasPress: { x: number; y: number } | null = null;
         this.viewport.addEventListener(
             'pointerdown',
             (event) => {
-                canvasPress = { x: event.clientX, y: event.clientY };
+                this.releaseFrame();
+                this.press = this.pressOf(event);
                 const target = this.canvasTargetOf(event.target);
                 if (target) this.hooks.onCanvasPointerDown?.(event, target);
             },
@@ -1385,44 +1392,37 @@ export class MarkdagView {
             },
             { capture: true },
         );
-        // 何もないところのクリック。閲覧では、線かグループを選んでいれば選択を解く
-        this.viewport.addEventListener('click', (event) => {
-            const moved = movedFrom(canvasPress, event);
-            canvasPress = null;
-            const target = event.target instanceof Element ? event.target : null;
-            if (target?.closest('.mdag-edge-hit, .mdag-aggregate-point, .mdag-box, .mdag-fold, [data-group]')) return;
-            if (this.options.interaction !== 'edit') {
-                this.applySelectGroup(null, true);
-                this.applySelectEdge(null, true);
-            }
-            if (!moved) this.hooks.onCanvasClick?.(event);
-        });
-        // グループの枠とラベルのクリック。枠は毎回描き直すので、層でまとめて受ける。
-        // 図をドラッグして動かしたときに、離した場所のグループを選んでしまわないようにする
-        let framePress: { x: number; y: number } | null = null;
-        this.frameLayer.addEventListener('pointerdown', (event) => (framePress = { x: event.clientX, y: event.clientY }));
-        this.frameLayer.addEventListener('click', (event) => {
-            const target = event.target instanceof Element ? event.target.closest<SVGElement>('[data-group]') : null;
-            const moved = movedFrom(framePress, event);
-            framePress = null;
-            const id = target?.dataset.group;
-            if (!target || id === undefined || moved) return;
-            if (this.options.interaction !== 'edit') this.applySelectGroup(this.selectedGroup === id ? null : id, true);
-            this.hooks.onFrameClick?.(id, event, this.frameIndexOf(target));
-        });
-        this.frameLayer.addEventListener('dblclick', (event) => {
-            const target = event.target instanceof Element ? event.target.closest<SVGElement>('[data-group]') : null;
-            const id = target?.dataset.group;
-            if (target && id !== undefined) this.hooks.onFrameDoubleClick?.(id, event, this.frameIndexOf(target));
-        });
-        document.addEventListener(
-            'pointerdown',
+        // 枠と枠のラベルのクリックと、何もないところのクリック (閲覧では、線かグループを選んでいれば選択を解く)。
+        // 枠は描くたびに作り直すので、図の領域でまとめて受ける。押した枠のクリックをほかの要素に届けないように、中の要素より先に受ける
+        this.viewport.addEventListener(
+            'click',
             (event) => {
-                const inner = pressed ?? event.target;
-                const target = inner instanceof Element ? inner : null;
-                if (this.popoverPinned && !target?.closest('.mdag-popover, .mdag-note-mark, .mdag-search, .mdag-search-inside')) this.hidePopover();
+                if (this.takeFrameClick(event, (id, frame) => this.clickFrame(id, event, frame))) return;
+                const moved = movedFrom(this.pressBefore(event), event);
+                const target = event.target instanceof Element ? event.target : null;
+                if (target?.closest(OWN_CLICKS)) return;
+                const frame = this.frameAt(target);
+                if (frame) {
+                    // 図をドラッグして動かしたときに、離した場所のグループを選んでしまわないようにする
+                    if (!moved) this.clickFrame(frame.id, event, this.frameIndexOf(frame.outline));
+                    return;
+                }
+                if (this.options.interaction !== 'edit') {
+                    this.applySelectGroup(null, true);
+                    this.applySelectEdge(null, true);
+                }
+                if (!moved) this.hooks.onCanvasClick?.(event);
             },
-            { signal },
+            { capture: true },
+        );
+        this.viewport.addEventListener(
+            'dblclick',
+            (event) => {
+                if (this.takeFrameClick(event, (id, frame) => this.hooks.onFrameDoubleClick?.(id, event, frame))) return;
+                const frame = this.frameAt(event.target);
+                if (frame) this.hooks.onFrameDoubleClick?.(frame.id, event, this.frameIndexOf(frame.outline));
+            },
+            { capture: true },
         );
 
         this.behavior = zoom<HTMLDivElement, unknown>()
@@ -1465,11 +1465,91 @@ export class MarkdagView {
                 { capture: true, signal },
             );
         }
+
+        this.host = new Host(root, () => this.destroy());
+        setHost(this, this.host);
+        // 図の中で最後に押した要素
+        let pressed: EventTarget | null = null;
+        for (const type of ['pointermove', 'pointerdown'] as const) {
+            root.addEventListener(
+                type,
+                (event) => {
+                    this.pointer = { x: event.clientX, y: event.clientY };
+                    this.pointerOnRoot = true;
+                    if (type === 'pointerdown') pressed = event.target;
+                },
+                { capture: true, signal },
+            );
+        }
+        // 図の外で離すことも、パンのあとで click が来ないこともあるので、押した枠の要素を外すのは、離した知らせの次のタスクで行う
+        // (click と dblclick は、そのタスクより先に届く)
+        for (const type of ['pointerup', 'pointercancel'] as const) {
+            document.addEventListener(
+                type,
+                (event) => {
+                    const { press } = this;
+                    if (!press?.held || press.pointerId !== event.pointerId) return;
+                    window.setTimeout(() => {
+                        if (this.press === press) this.releaseFrame();
+                    });
+                },
+                { capture: true, signal },
+            );
+        }
+        // Esc は吹き出しを閉じ、線とグループの強調を解く (GUI 編集では吹き出しだけ)。ページのほかの所で打った Esc は受けない
+        document.addEventListener(
+            'keydown',
+            (event) => {
+                if (event.key !== 'Escape' || !this.ownsKeys()) return;
+                // 検索が開いている間の Esc は、検索を閉じるだけにする
+                if (this.searchListener?.isOpen) return;
+                this.hidePopover();
+                if (this.options.interaction === 'edit') return;
+                this.applySelectGroup(null, true);
+                this.applySelectEdge(null, true);
+            },
+            { signal },
+        );
+        for (const type of ['pointermove', 'pointerdown'] as const) {
+            document.addEventListener(
+                type,
+                (event) => {
+                    // Shadow DOM の中の図では、ここに届く相手は外側の要素に替わっている。続けて図の要素の受け口が、図の中の操作として書き直す
+                    this.pointerOnRoot = event.target instanceof Node && this.root.contains(event.target);
+                    if (type === 'pointerdown') pressed = null;
+                },
+                { capture: true, signal },
+            );
+        }
+        document.addEventListener(
+            'pointerdown',
+            (event) => {
+                const inner = pressed ?? event.target;
+                const target = inner instanceof Element ? inner : null;
+                if (this.popoverPinned && !target?.closest('.mdag-popover, .mdag-note-mark, .mdag-search, .mdag-search-inside')) this.hidePopover();
+            },
+            { signal },
+        );
+
+        // 同じ要素に描いてある図は、ここで片付く。片付けの中と、前の中身を空にする間には、アプリのコードが動くことがある。
+        // その中で同じ要素に別の図が描かれたら、この図は片付いているので、要素に触らない
+        this.host.claim();
+        if (this.host.held) root.innerHTML = '';
+        if (!this.host.held) return;
+        root.append(this.viewport, this.popover, this.legend);
+        // class を付けるのは最後。その変化を見張るアプリのコードが、ここで同じ要素に別の図を描いても、この図の要素が残らないように
+        this.host.setClass('markdag', true);
     }
 
-    // 受け口の呼び先。足した受け口がなければコンストラクタの受け口そのもの (足さない図の呼び方は今までと同じ)
+    // 図が片付いたか (destroy を呼んだか、同じ要素に別の図が描かれた)。片付いた図は、描かず、onDestroy のほかは何も知らせない
+    /** @internal */
+    get destroyed(): boolean {
+        return this.teardown.signal.aborted;
+    }
+
+    // 受け口の呼び先
     private get hooks(): ViewHooks {
-        return this.added.length === 0 ? this.own : this.composed;
+        return this.destroyed ? NO_HOOKS : this.composed;
     }
 
     // コンストラクタの受け口のあとに呼ぶ受け口を足す。戻り値の関数で外す (何度呼んでもよい)。destroy で全部外れる。
@@ -1499,29 +1579,34 @@ export class MarkdagView {
             return typeof listener === 'function' ? [{ holder, listener: listener as Listener }] : [];
         });
         if (owners.length === 0) return undefined;
-        if (LISTENER_KINDS[name] === 'before') return (...args) => owners.every(({ holder, listener }) => listener.apply(holder, args) !== false);
+        // 途中の受け口が図を片付けたら、残りは呼ばない。取りやめを聞く途中なら、残りに聞けていないので取りやめる
+        if (LISTENER_KINDS[name] === 'before') return (...args) => owners.every(({ holder, listener }) => listener.apply(holder, args) !== false && !this.destroyed);
         return (...args) => {
-            for (const { holder, listener } of owners) listener.apply(holder, args);
+            for (const { holder, listener } of owners) if (!this.destroyed) listener.apply(holder, args);
         };
     }
 
     // fit が false のとき (編集による再描画) は、今のズームとパンを保つ。
     // 木の形と、文書が指定する初期の開閉の両方が前と同じなら、利用者が変えた開閉の状態も保つ
     setDocument(parsed: ParsedDocument, model: GraphModel, fit = true): void {
+        if (this.destroyed) return;
         // 検索の印は前の文書の番号と範囲なので、新しい要素には付けない (付け直すのは、終わりの知らせを受けた検索)
         this.searchMarks = null;
         this.replacing = true;
         const shown = this.popoverNode ? { id: this.popoverNode.id, pinned: this.popoverPinned } : null;
+        const before = this.parsed;
         this.hidePopover();
+        // 閉じた知らせの受け口が、図を片付けたか、もっと新しい文書に替えた
+        if (this.destroyed || this.parsed !== before) return;
         this.hoveredEdge = null;
         const sameShape =
             parsed.nodes.length === this.nodes.length && parsed.nodes.every((node, index) => node.parent === this.nodes[index]?.parent);
         // 強調は、木の形が同じなら保つ。強調したまま中のタスクを切り替えても消えないようにするため
-        // (タスクの切り替えは原文の書き換えになり、ここを通る)。残っているかどうかは applyHighlight が確かめる
+        // (タスクの切り替えは原文の書き換えになり、ここを通る)。残っているかどうかは配置のあとに確かめる
+        const dropped: DroppedChoice = { edge: null, group: null };
         if (!sameShape) {
-            this.selectedEdge = null;
-            this.selectedGroup = null;
-            this.alsoSelectedGroups = [];
+            if (this.selectedEdge !== null) dropped.edge = this.edgeChoice = { key: null };
+            if (this.selectedGroup !== null) dropped.group = this.groupChoice = { ids: [] };
         }
         const previousInitial = this.initialFolded;
         const previousFolded = this.folded;
@@ -1546,6 +1631,8 @@ export class MarkdagView {
         this.displayed.clear();
         this.drawGround(this.displayed);
 
+        // 押した枠は前の文書のものなので、新しい文書のどの枠にも当たらないようにする
+        if (this.press?.frame && this.parsed !== parsed) this.press.frame.members = [];
         this.nodes = parsed.nodes;
         this.parsed = parsed;
         this.model = model;
@@ -1557,11 +1644,16 @@ export class MarkdagView {
         const sameInitial =
             previousInitial.size === this.initialFolded.size && [...previousInitial].every((id) => this.initialFolded.has(id));
         const keepsFold = sameShape && sameInitial && !fit;
-        this.folded = new Set(keepsFold ? previousFolded : this.initialFolded);
+        // 保つときは同じ Set のままにする。差し替えの前に始まった開閉の操作が、自分の開閉が残っていると分かるように
+        this.folded = keepsFold ? previousFolded : new Set(this.initialFolded);
         this.applyDetailsMode();
         this.syncLegend();
-        this.update(false);
+        this.update(false, dropped);
+        if (this.destroyed) return;
+        // 全体表示は、描く途中の受け口が別の文書に替えていても行う (替えた側の描き直しは、まだ合わせていない表示位置を保つことがある)
         if (fit) this.fit();
+        // 残りは、替えた側の setDocument が自分の文書で済ませている
+        if (this.destroyed || this.parsed !== parsed) return;
 
         // 開いていた吹き出しは、同じノードが描き直しのあとにも見えていれば、出したままにする。タスクの項目をクリックすると
         // 原文の書き換えで描き直しになり、そのたびに消えて出直すと、ちらついて見える。隠すのも出し直すのも同じ処理の中なので、
@@ -1604,7 +1696,7 @@ export class MarkdagView {
     }
 
     private isPointerOver(id: number): boolean {
-        const hit = this.pointer ? document.elementFromPoint(this.pointer.x, this.pointer.y) : null;
+        const hit = this.pointer ? elementAt(this.root, this.pointer.x, this.pointer.y) : null;
         return hit !== null && (this.boxes.get(id)?.contains(hit) ?? false);
     }
 
@@ -1646,7 +1738,9 @@ export class MarkdagView {
         return this.root.contains(this.viewport) && width > 0 && height > 0;
     }
 
-    // 図の領域の押下の相手。ノードの箱と開閉の円は null (図の領域の押下として扱わない)。枠は押せるもの (data-group を持つもの) だけ
+    // 図の領域の押下の相手。ノードの箱と開閉の円は null (図の領域の押下として扱わない)。枠は押せるもの (data-group を持つもの) だけ。
+    // 押下を先に受けたもの (GUI 編集の入力を決めるなど) が図を描き直すと、押した枠の要素はもう図の中にない。
+    // そのときだけ、要素に残っている data-group で見分ける
     private canvasTargetOf(element: EventTarget | null): CanvasTarget | null {
         const target = element instanceof Element ? element : null;
         if (target?.closest('.mdag-box, .mdag-fold')) return null;
@@ -1655,8 +1749,58 @@ export class MarkdagView {
         const edge = hit ? this.find(key) : undefined;
         if (edge && key !== null && this.aggregateByKey(key)) return { kind: 'edge', edge, aggregate: key };
         if (edge) return { kind: 'edge', edge };
-        const id = target?.closest<SVGElement>('[data-group]')?.dataset.group;
+        const id = target === null || this.viewport.contains(target) ? this.frameAt(target)?.id : target.closest<SVGElement>('[data-group]')?.dataset.group;
         return id === undefined ? { kind: 'blank' } : { kind: 'frame', id };
+    }
+
+    // target が、描いてある押せる枠 (枠の線と、名前とロゴの中) のどれのものか。どれでもなければ undefined。
+    // 印の属性では見分けない (図を置いた要素やその祖先に、アプリが同じ名前の属性を付けていることがある)
+    private frameAt(target: EventTarget | null): (typeof this.drawnFrames)[number] | undefined {
+        if (!(target instanceof Node) || !this.framesPressable()) return undefined;
+        return this.drawnFrames.find(({ outline, label }) => [outline, ...label].some((part) => part.contains(target)));
+    }
+
+    private pressOf({ clientX: x, clientY: y, pointerId, target }: PointerEvent): Press {
+        const drawn = this.frameAt(target);
+        if (!drawn) return { x, y, pointerId, frame: null, held: null };
+        const held = [drawn.outline, ...drawn.label].find((part) => part.contains(target as Node)) ?? null;
+        return { x, y, pointerId, frame: { id: drawn.id, members: drawn.frame.members }, held };
+    }
+
+    // 押した枠の要素を残すのをやめる。描き直しで隠して残していたら外す
+    private releaseFrame(): void {
+        const held = this.press?.held;
+        if (!this.press || !held) return;
+        this.press.held = null;
+        if (!held.hasAttribute('data-group')) held.remove();
+    }
+
+    // click と dblclick のもとになった押下。スクリプトからのクリックには、もとになった押下がない
+    private pressBefore(event: MouseEvent): Press | null {
+        return event.detail === 0 ? null : this.press;
+    }
+
+    // 枠を押して動かさずに離したクリックなら、押した枠を heard に渡して true を返す。押している間の描き直しで、離した所には
+    // 別のものが来ていることがあるので、クリックの相手は見ずに、そこにある要素にも届けない。
+    // 押した枠がなくなっていたら、何も起こさない (別の枠には替えない)。押している間の開閉でメンバーは増え減りするので、
+    // 同じグループで、押したときのメンバーを 1 つでも含む枠を、押した枠とみなす
+    private takeFrameClick(event: MouseEvent, heard: (id: string, frame: number) => void): boolean {
+        const press = this.pressBefore(event);
+        if (!press?.frame || movedFrom(press, event)) return false;
+        const { id, members } = press.frame;
+        if (event.target instanceof Element && event.target.closest(OWN_CLICKS)) {
+            event.stopPropagation();
+            event.preventDefault();
+        }
+        const frames = this.framesPressable() ? this.drawnFrames.filter((drawn) => drawn.id === id) : [];
+        const index = frames.findIndex(({ frame }) => frame.members.some((member) => members.includes(member)));
+        if (index !== -1) heard(id, index);
+        return true;
+    }
+
+    private clickFrame(id: string, event: MouseEvent, frame: number): void {
+        if (this.options.interaction !== 'edit') this.applySelectGroup(this.selectedGroup === id ? null : id, true);
+        this.hooks.onFrameClick?.(id, event, frame);
     }
 
     // 線を押す帯を置くか。文書が markdag.edgeHighlight: false を指定していれば置かない。GUI 編集では文書の指定によらず置く
@@ -1671,11 +1815,9 @@ export class MarkdagView {
 
     // 操作の切り替えの目印。既定の値 (view と primary) では付けない (閲覧の図の DOM を変えない)
     private applyInteractionMarks(): void {
-        if (this.options.interaction === 'edit') this.root.dataset.interaction = 'edit';
-        else delete this.root.dataset.interaction;
-        const { dragToPan } = this.options;
-        if (dragToPan === 'middle' || dragToPan === 'both') this.root.dataset.dragToPan = dragToPan;
-        else delete this.root.dataset.dragToPan;
+        const { interaction, dragToPan } = this.options;
+        this.host.setAttribute('data-interaction', interaction === 'edit' ? 'edit' : null);
+        this.host.setAttribute('data-drag-to-pan', dragToPan === 'middle' || dragToPan === 'both' ? dragToPan : null);
     }
 
     setOptions(options: Partial<ViewOptions>): void {
@@ -1686,7 +1828,7 @@ export class MarkdagView {
         const keys = Object.keys(options);
         if (keys.length > 0 && keys.every((key) => key === 'dragToPan')) return;
         this.nodeLayer.classList.toggle('show-ids', this.options.showIds);
-        this.root.classList.toggle('markdag-dark', this.options.theme === 'dark');
+        this.host.setClass('markdag-dark', this.options.theme === 'dark');
         this.applyDetailsMode();
         this.syncLegend();
         // タグの分け方は interaction で変わるので、切り替えたら描いてあるタグを作り直す (線の帯と枠は配置のやり直しで作り直す)
@@ -1699,14 +1841,40 @@ export class MarkdagView {
         this.searchListener?.restyled();
     }
 
-    // 図を片付ける。要素の外に付けた受け口、addHooks で足した受け口、サイズの監視、重ねた要素を外し、要素の中身を空にする
+    // 図を片付ける。2 回目からは何もしない。同じ要素に別の図が描かれたときも、ここを通る。
+    // 受け口の onDestroy は、図の要素がまだあるうちに呼ぶ。アプリのコードが動くのはコンストラクタの受け口の中だけなので、足した受け口
+    // (図のまわりの部品) と検索が図を置いた要素に付けたものを、先に外しておく (アプリがその中で同じ要素に新しい図を描いても、
+    // あとから古い図の片付けがその目印を消さないように)。
+    // 途中で例外が出ても最後まで片付け、最初の例外を投げる
     destroy(): void {
-        // 予約した描き直しは破棄のあとにも走ることがあるので、検索には先に知らせて、そのあとの知らせが届かないようにする
-        this.searchListener?.destroyed();
-        this.searchListener = null;
-        setSearchPort(this, null);
-        this.searchMarks = null;
+        if (this.destroyed) return;
         this.teardown.abort();
+        runAll([
+            ...this.added.map(
+                ({ listeners }) =>
+                    () =>
+                        listeners.onDestroy?.(),
+            ),
+            () => {
+                const search = this.searchListener;
+                this.searchListener = null;
+                setSearchPort(this, null);
+                this.searchMarks = null;
+                search?.destroyed();
+            },
+            () => this.own.onDestroy?.(),
+            () => this.stopAll(),
+            // 要素の持ち主が替わっていれば、中身も目印も新しい図のもの
+            () => {
+                if (!this.host.held) return;
+                this.root.innerHTML = '';
+                this.host.release();
+            },
+        ]);
+    }
+
+    // 監視、重ねた要素、予約したコマとタイマーを外す
+    private stopAll(): void {
         this.added = [];
         this.observer.disconnect();
         this.overlayObserver.disconnect();
@@ -1719,18 +1887,10 @@ export class MarkdagView {
         cancelAnimationFrame(this.groundFrame);
         window.clearTimeout(this.popoverTimer);
         window.clearTimeout(this.lodTimer);
-        this.root.innerHTML = '';
-        // 線を選んでいる目印は図を置いた要素に付けているので、要素を別の用途に使い回しても code の地の透かしが残らないよう外す
-        this.root.removeAttribute('data-edge-selected');
-        // 操作の切り替えの目印も同じ理由で外す
-        this.root.removeAttribute('data-interaction');
-        this.root.removeAttribute('data-drag-to-pan');
-        // ズームの途中で片付けたときの LoD の目印も同じ
-        this.root.removeAttribute('data-lod');
     }
 
     expandAll(): void {
-        this.folded.clear();
+        this.folded = new Set();
         this.commitFold(false, this.options.animate, true);
     }
 
@@ -1763,32 +1923,37 @@ export class MarkdagView {
     }
 
     private unfoldAncestors(id: number): boolean {
-        let revealed = false;
-        for (let parent = this.nodes[id - 1]?.parent ?? null; parent !== null; parent = this.nodes[parent - 1]?.parent ?? null) {
-            revealed = this.folded.delete(parent) || revealed;
-        }
-        return revealed;
+        const next = new Set(this.folded);
+        for (let parent = this.nodes[id - 1]?.parent ?? null; parent !== null; parent = this.nodes[parent - 1]?.parent ?? null) next.delete(parent);
+        if (next.size === this.folded.size) return false;
+        this.folded = next;
+        return true;
     }
 
-    // 開閉の状態を書き換えたあとに呼ぶ。配置をやり直して、変更を外へ知らせる。whole は、開閉の全体を指定したか (検索だけが使う)。
-    // 検索には外より先に知らせる (外の受け口が文書か開閉を変えても、見る人が閉じた枝を検索が知っているように)
+    // 開閉の状態を新しい Set に替えたあとに呼ぶ。配置をやり直して、変更を外へ知らせる。whole は、開閉の全体を指定したか (検索だけが使う)。
+    // 検索には外より先に知らせる (外の受け口が文書か開閉を変えても、見る人が閉じた枝を検索が知っているように)。
+    // 途中の受け口の中で別の開閉が済んでも、検索には伝える (全体を指定したことは、この操作だけが知っている)
     private commitFold(byUser: boolean, animate: boolean, whole = false): void {
+        const { folded, parsed } = this;
         this.update(animate);
+        // 文書が替わって、この操作の開閉はなくなった
+        if (this.folded !== folded && this.parsed !== parsed) return;
         this.searchListener?.folded(whole);
-        this.hooks.onFoldChange?.(this.getFolded(), byUser);
+        if (this.folded === folded) this.hooks.onFoldChange?.(this.getFolded(), byUser);
     }
 
     // 閉じた枝の中のノードへ移る操作が、移る前に祖先を開く。途中の受け口が図を片付けるか文書を替えたら、番号は別のノードを
     // 指すかもしれないので、残りの知らせをやめて false を返す (呼んだ側は移らない)
     private openAncestors(id: number, animate: boolean): boolean {
         const { parsed } = this;
-        const isKept = (): boolean => !this.teardown.signal.aborted && this.parsed === parsed;
+        const isKept = (): boolean => !this.destroyed && this.parsed === parsed;
         if (!this.unfoldAncestors(id)) return true;
+        const { folded } = this;
         this.update(animate);
         if (!isKept()) return false;
         this.searchListener?.folded(false);
         if (!isKept()) return false;
-        this.hooks.onFoldChange?.(this.getFolded(), false);
+        if (this.folded === folded) this.hooks.onFoldChange?.(this.getFolded(), false);
         return isKept();
     }
 
@@ -1892,7 +2057,7 @@ export class MarkdagView {
         kept: () => boolean = () => true,
     ): boolean {
         const { parsed, displayed, targets, slide } = this;
-        const isKept = (): boolean => !this.teardown.signal.aborted && this.parsed === parsed && kept();
+        const isKept = (): boolean => !this.destroyed && this.parsed === parsed && kept();
         const seen = this.getTransform();
         this.stopSlide();
         const done = this.unnoticed(() => {
@@ -1912,7 +2077,7 @@ export class MarkdagView {
                 return isKept();
             });
         });
-        if (this.teardown.signal.aborted) return false;
+        if (this.destroyed) return false;
         const to = this.getTransform();
         // 途中だった移動は、図をその場で描き直すだけの変更 (外からの差し替えなど) が割り込んでも、続きを動かして見せる
         const slides = done && (animate.view || (slide !== null && this.options.animate));
@@ -1970,7 +2135,7 @@ export class MarkdagView {
         const animates = animate && this.options.animate;
         const motion = { nodes: animates && (refolds || moving) && this.options.layoutOverride === null, view: animates && !refolds };
         if (!this.redrawInPlace(hold, redraw, motion, steps, () => sameSet(next, this.folded))) return false;
-        if (refolds && !quiet) this.hooks.onFoldChange?.(this.getFolded(), false);
+        if (refolds && !quiet && this.folded === next) this.hooks.onFoldChange?.(this.getFolded(), false);
         return true;
     }
 
@@ -1990,7 +2155,7 @@ export class MarkdagView {
         if (!shown) window.clearTimeout(this.lodTimer);
         if (shown === this.lodShown) return;
         this.lodShown = shown;
-        this.root.toggleAttribute('data-lod', shown);
+        this.host.setAttribute('data-lod', shown ? '' : null);
         this.askRepaint();
     }
 
@@ -2111,10 +2276,8 @@ export class MarkdagView {
         return this.frames.flatMap((frame) => {
             const outline = this.outlineOf(frame, this.targets);
             if (!outline) return [];
-            const x = this.frameLabelX(frame, outline, lines, this.iconContext());
-            const base = outline.x + FRAME_LABEL_INSET;
-            const width = this.frameLabelWidths.get(frame);
-            return x === base || width === undefined ? [] : [{ x, y: outline.y - LABEL_HEIGHT, width, height: LABEL_HEIGHT }];
+            const { x, width } = this.frameLabelSpan(frame, outline, lines, this.iconContext());
+            return x === outline.x + FRAME_LABEL_INSET ? [] : [{ x, y: outline.y - LABEL_HEIGHT, width, height: LABEL_HEIGHT }];
         });
     }
 
@@ -2293,6 +2456,8 @@ export class MarkdagView {
     // 相手が見えないか、なくなったら element.hidden を true にし、戻ったら外す。戻り値の関数で外す (何度呼んでもよい)。
     // 外すと、view が書いた style (位置、label と cover の幅と高さ) を元に戻す。同じ要素をもう一度渡すと、前の置き方を外して置き直す
     attachOverlay(element: HTMLElement, anchor: OverlayAnchor): () => void {
+        // 片付いた図は要素に触らない (ほかの図に重ねてある要素のことがある)
+        if (this.destroyed) return () => undefined;
         const existing = this.overlays.find((entry) => entry.element === element);
         if (existing) this.detachOverlay(existing);
         const entry: OverlayEntry = {
@@ -2795,7 +2960,7 @@ export class MarkdagView {
     private settle(): boolean {
         this.knownScale = null;
         if (this.imageHold !== null) this.applySizes();
-        return !this.teardown.signal.aborted;
+        return !this.destroyed;
     }
 
     private visibleIds(): Set<number> {
@@ -2870,7 +3035,8 @@ export class MarkdagView {
         return animated.has(box) ? [box.offsetWidth, box.offsetHeight] : [box.scrollWidth, box.scrollHeight];
     }
 
-    // 閉じていたノードの DOM は、初めて表示されるときに作る。閉じたあとは消さずに display: none で残す
+    // 閉じていたノードの DOM は、初めて表示されるときに作る。閉じたあとは消さずに display: none で残す。
+    // 層に入れるのは呼んだ側 (文書の順の所に置く)
     private ensureElement(node: OutlineNode): HTMLDivElement {
         const existing = this.elements.get(node.id);
         if (existing) return existing;
@@ -2975,14 +3141,17 @@ export class MarkdagView {
         badge.textContent = `#${node.id}`;
         element.append(badge);
 
+        // 飾りの受け口が図を片付けることがあるので、監視はその前に始める (片付けが監視を止めたあとに始めると、残り続ける)
+        this.observer.observe(box);
+        const { parsed } = this;
         this.applyDecoration(node, element, box);
+        // 飾りの受け口が文書を替えたら、この要素は前の文書のもの。新しい文書の同じ番号のノードとして控えない
+        if (this.parsed !== parsed) return element;
         this.restoreChecks(node.id, box);
         outer.append(box);
         element.append(outer);
-        this.nodeLayer.append(element);
         this.elements.set(node.id, element);
         this.boxes.set(node.id, box);
-        this.observer.observe(box);
         return element;
     }
 
@@ -2996,6 +3165,7 @@ export class MarkdagView {
     // ロゴの SVG を入れる (null は引けなかった)。入れたものが変わったら、その ref を使うノードだけロゴを描き直す。
     // 文書を差し替えても置き場は残る (同じ ref をもう一度解決しなくてよい)
     setIconSvg(ref: string, svg: string | null): void {
+        if (this.destroyed) return;
         if (!this.iconSvgs.set(ref, svg)) return;
         this.redrawLogos(ref);
         // 図の外でロゴを出す側 (凡例のパネルなど) が、描き直したあとの置き場から引き直せるように知らせる
@@ -3129,7 +3299,10 @@ export class MarkdagView {
         const previous = this.decorations.get(node.id);
         if (previous?.className) element.classList.remove(...previous.className.split(/\s+/).filter(Boolean));
         box.querySelector(':scope > .mdag-badge')?.remove();
+        const { parsed } = this;
         const decoration = this.hooks.decorateNode?.(node) ?? null;
+        // 受け口が文書を替えたら、控えはもう新しい文書のもの。前の文書のノードの飾りを入れない
+        if (this.parsed !== parsed) return;
         this.decorations.delete(node.id);
         if (decoration === null) {
             box.removeAttribute('title');
@@ -3156,7 +3329,10 @@ export class MarkdagView {
         if (!target || target.closest(INTERACTIVE) || (window.getSelection()?.toString() ?? '') !== '') return;
         const zone = node.task ? findNestedZone(area, target) : area;
         const toggles = zone === null && (this.options.interaction !== 'edit' || onTaskIcon(area, target));
+        const { parsed } = this;
         this.hooks.onNodeClick?.(node, toggles);
+        // 受け口が図を片付けたか、文書を替えた。押したノードは前の文書のものなので、続きをしない
+        if (this.destroyed || this.parsed !== parsed) return;
         if (toggles) this.hooks.onToggleTask?.(node, this.taskCycle());
         else if (zone !== null) findLoneCheckbox(zone, target)?.click();
     }
@@ -3215,8 +3391,8 @@ export class MarkdagView {
     // 見せ方は CSS で切り替える。always ではノードの中の詳細を表示し、印と吹き出しは使わない。タグも同じ仕組みで出し分ける。
     // 図の根の属性は文書の指定で、ノードの属性はそのノードでの実効の値 (薄いノードでは文書の指定と違うことがある)
     private applyDetailsMode(): void {
-        this.root.dataset.details = this.detailsMode();
-        this.root.dataset.tags = this.tagMode();
+        this.host.setAttribute('data-details', this.detailsMode());
+        this.host.setAttribute('data-tags', this.tagMode());
         for (const [id, element] of this.elements) {
             const node = this.nodes[id - 1];
             if (node) this.applyNodeModes(node, element);
@@ -3304,23 +3480,34 @@ export class MarkdagView {
         this.popover.style.transform = `translate(${left}px, ${top}px) scale(${scale})`;
     }
 
-    private update(animate: boolean): void {
+    // dropped は、文書の差し替えが先に外した選択。配置でなくなった選択と一緒に、ここで外へ知らせる
+    private update(animate: boolean, dropped: DroppedChoice = { edge: null, group: null }): void {
+        if (this.destroyed) return;
         // どの理由の配置も今の大きさを読むので、待ちはここで終わる。受け口を呼ぶ前に終えて、その中の操作がもう一度配置しないようにする
         this.endImageHold();
         const { model, parsed } = this;
-        if (!model || this.nodes.length === 0) return;
+        if (!model || this.nodes.length === 0) return this.announceDropped(dropped);
+        if (this.popoverNode && !this.visibleIds().has(this.popoverNode.id)) this.hidePopover();
+        const isOver = (): boolean => this.destroyed || this.parsed !== parsed;
+        // 閉じた知らせの受け口が、図を片付けたか、文書を替えた。枝を開閉しただけなら、替わった開閉で続ける
+        if (isOver()) return;
         const visible = this.visibleIds();
-        if (this.popoverNode && !visible.has(this.popoverNode.id)) this.hidePopover();
+        let previous: Element | null = null;
         for (const node of this.nodes) {
-            if (visible.has(node.id)) this.ensureElement(node).style.display = '';
-            else {
-                const element = this.elements.get(node.id);
-                if (element) {
-                    element.style.display = 'none';
-                    for (const media of element.querySelectorAll<HTMLMediaElement>('video, audio')) media.pause();
-                }
-            }
+            const shown = visible.has(node.id);
+            const element: HTMLElement | undefined = shown ? this.ensureElement(node) : this.elements.get(node.id);
+            if (isOver()) break;
+            if (!element) continue;
+            element.style.display = shown ? '' : 'none';
+            if (!shown) for (const media of element.querySelectorAll<HTMLMediaElement>('video, audio')) media.pause();
+            // 次のノードの飾りの受け口が、ここまでのノードをページから探せるように、作るたびに入れる
+            placeAfter(this.nodeLayer, previous, element);
+            if (isOver()) break;
+            previous = element;
         }
+        // 要素を作って入れる途中のアプリのコード (飾りの受け口、ノードの中のカスタム要素) が、図を片付けたか、文書を替えた。
+        // 描くのは替えた側が済ませている
+        if (isOver()) return this.announceDropped(dropped);
 
         const animated = this.animatedBoxes();
         const input: LayoutInput = {
@@ -3371,10 +3558,15 @@ export class MarkdagView {
         }
         const layoutMs = performance.now() - started;
         this.graph = graph;
+        this.dropMissingChoice(dropped);
         this.syncEdgeElements();
         this.syncControls(graph);
 
-        this.hooks.onLayout?.({
+        this.announceDropped(dropped);
+        // 受け口が図を片付けたか、文書を替えた
+        if (this.destroyed || this.model !== model || this.parsed !== parsed) return;
+        // 受け口の中で別の配置が済んでいれば、その配置を知らせたあとなので、前の配置は知らせない
+        if (this.graph === graph) this.hooks.onLayout?.({
             totalNodes: this.nodes.length,
             visibleNodes: graph.nodes.length,
             layoutMs,
@@ -3385,12 +3577,42 @@ export class MarkdagView {
             graph,
         });
         // 受け口が図を片付けたか、文書を替えた
-        if (this.teardown.signal.aborted || this.model !== model || this.parsed !== parsed) return;
+        if (this.destroyed || this.model !== model || this.parsed !== parsed) return;
         // 受け口の中で別の配置が済んでいれば、動きと描き直しはそちらが始めている。動かさずに描く配置は、続けて測る操作があるので、
         // そちらの動きの途中なら動き終えた形にする
         if (this.graph !== graph && (animate || this.animation === 0)) return;
         this.animateToTargets(animate && override === null && this.displayed.size > 0);
         this.askRepaint();
+    }
+
+    // 選んでいた線やグループが、今の配置と文書にあるとは限らない。なければ選択を解き、外した入れ物を dropped に足す。
+    // 線は、枝を閉じて消えたか、端が替わって別の線になったときもなくなる。グループは、属するノードが文書にあるかで決まり、枝の開閉ではなくならない
+    // (代表のグループがなくなったら一緒に強調していたものも解き、残りのうちなくなったものは黙って落とす)
+    private dropMissingChoice(dropped: DroppedChoice): void {
+        if (this.selectedEdge !== null && !this.find(this.selectedEdge)) dropped.edge = this.edgeChoice = { key: null };
+        if (this.selectedGroup === null) return;
+        const ids = this.membersOnly(this.groupChoice.ids);
+        if (ids.length === 0) dropped.group = this.groupChoice = { ids };
+        else if (ids.length !== this.groupChoice.ids.length) this.groupChoice = { ids };
+    }
+
+    // 図の側の都合で外した選択を、外へ知らせる。間に動いた受け口が選び直していれば、その操作が知らせているので知らせない
+    private announceDropped({ edge, group }: DroppedChoice): void {
+        if (edge !== null && this.edgeChoice === edge) this.tellDropped('onSelectEdge');
+        if (group !== null && this.groupChoice === group) this.tellDropped('onSelectGroup');
+    }
+
+    // 知らせるのは配置の途中で、選択を外したのは呼んだ側の操作ではない。受け口の例外で、ほかの受け口、配置、差し替えの残りが
+    // 止まらないように、受け口ごとに捕まえる
+    private tellDropped(name: 'onSelectEdge' | 'onSelectGroup'): void {
+        for (const holder of [this.own, ...this.added.map(({ listeners }) => listeners)]) {
+            if (this.destroyed) return;
+            try {
+                holder[name]?.(null, false);
+            } catch (error) {
+                console.error(`markdag: 選択がなくなった知らせ (${name}) の受け口が例外を投げました`, error);
+            }
+        }
     }
 
     private edgeKey = (placed: PlacedEdge): string => `${placed.edge.kind}:${placed.edge.source}>${placed.edge.target}`;
@@ -3421,6 +3643,7 @@ export class MarkdagView {
         return `url(#${id})`;
     }
 
+    // 線と集約の要素を、今の配置の線にそろえる。足りないものを作り、なくなったものを外してから、1 回で描いたときと同じ順に並べる
     private syncEdgeElements(): void {
         const wanted = new Set(this.edges.map(this.edgeKey));
         for (const [key, { casing, path, hit, badge }] of this.edgeElements) {
@@ -3440,20 +3663,16 @@ export class MarkdagView {
                 // 縁取りは自分より前に描いた線を覆うので、線と対にして、線のすぐ前に置く
                 const casing = isTree ? null : svgElement('path', 'mdag-edge-casing');
                 elements = { path: svgElement('path', 'mdag-edge'), casing, hit: null, badge: null };
-                const layers = casing ? [casing, elements.path] : [elements.path];
-                for (const element of layers) element.dataset.key = key;
-                this.edgeLayer.append(...layers);
+                for (const element of [casing, elements.path]) if (element) element.dataset.key = key;
                 this.edgeElements.set(key, elements);
             }
             const { path } = elements;
-            // 線を押す帯は線のすぐ後ろに置く。押せるかは文書の指定と interaction で決まり、interaction を切り替えたら足すか外す
+            // 押せるかは文書の指定と interaction で決まり、interaction を切り替えたら足すか外す
             if (pressable && !elements.hit) {
                 elements.hit = this.createEdgeHit(key, this.edgeTitleOf(placed));
-                path.after(elements.hit);
             } else if (!pressable && elements.hit) {
                 elements.hit.remove();
                 elements.hit = null;
-                if (this.hoveredEdge === key) this.hoveredEdge = null;
             }
             path.dataset.kind = edge.excludedFromLayout ? 'excluded' : edge.kind;
             path.classList.toggle('mdag-layout-link', placed.isLayoutLink);
@@ -3472,7 +3691,6 @@ export class MarkdagView {
             if (members > 1 && !elements.badge) {
                 elements.badge = svgElement('text', 'mdag-edge-badge');
                 elements.badge.dataset.key = key;
-                this.edgeLayer.append(elements.badge);
             }
             if (elements.badge) {
                 elements.badge.style.fill = color;
@@ -3480,7 +3698,31 @@ export class MarkdagView {
             }
         }
         this.syncAggregateElements(pressable);
+        this.arrangeEdges();
+        // 重ねている線は、押す帯がページにある線だけを指す (帯がなくなると、カーソルが離れた知らせは来ない)
+        if (this.hoveredEdge !== null && !(this.edgeElements.get(this.hoveredEdge) ?? this.aggregateElements.get(this.hoveredEdge))?.hit) this.hoveredEdge = null;
         this.applyHighlight();
+    }
+
+    // 線の層の並び。線 1 本ごとに縁取り、線、押す帯、×N、そのあとに集約 1 つごとに縁取り、線、押す帯、丸。
+    // 線を押す帯は線のすぐ後ろ、集約の丸は入ってくる線の全部より後ろになる
+    private arrangeEdges(): void {
+        const lines = this.edges.flatMap((placed) => {
+            const elements = this.edgeElements.get(this.edgeKey(placed));
+            return elements ? [elements.casing, elements.path, elements.hit, elements.badge] : [];
+        });
+        const joins = this.aggregateKeys().flatMap((key) => {
+            const elements = this.aggregateElements.get(key);
+            return elements ? [elements.casing, elements.path, elements.hit, elements.point] : [];
+        });
+        // 矢じりと下線は、層の先頭に置いたままにする
+        let previous: Element | null = null;
+        for (let head = this.edgeLayer.firstElementChild; head?.matches('marker, .mdag-underline'); head = head.nextElementSibling) previous = head;
+        for (const element of [...lines, ...joins]) {
+            if (element === null) continue;
+            placeAfter(this.edgeLayer, previous, element);
+            previous = element;
+        }
     }
 
     // なくなった集約の 1 本と丸を外す
@@ -3490,7 +3732,6 @@ export class MarkdagView {
             if (keys.has(key)) continue;
             for (const element of [casing, path, hit, point]) element?.remove();
             this.aggregateElements.delete(key);
-            if (this.hoveredEdge === key) this.hoveredEdge = null;
         }
     }
 
@@ -3508,7 +3749,6 @@ export class MarkdagView {
                 path.dataset.kind = 'aggregate';
                 point.setAttribute('r', String(AGGREGATE_POINT_RADIUS));
                 this.listenEdgePress(point, key);
-                this.edgeLayer.append(casing, path, point);
                 elements = { casing, path, hit: null, point };
                 this.aggregateElements.set(key, elements);
             }
@@ -3518,11 +3758,9 @@ export class MarkdagView {
                 if (title) title.textContent = text;
             } else if (pressable) {
                 elements.hit = this.createEdgeHit(key, text);
-                elements.path.after(elements.hit);
             } else if (!pressable && elements.hit) {
                 elements.hit.remove();
                 elements.hit = null;
-                if (this.hoveredEdge === key) this.hoveredEdge = null;
             }
             elements.point.toggleAttribute('data-pressable', pressable);
             const color = this.colorOf.get(aggregate.commonParent) ?? NO_BRANCH_COLOR;
@@ -3598,18 +3836,29 @@ export class MarkdagView {
 
     private applySelectEdge(key: string | null, byUser: boolean): void {
         if (key === this.selectedEdge) return;
+        const previous = this.edgeChoice;
+        if (this.hooks.beforeSelectEdge?.(this.find(key) ?? null, byUser) === false) return;
+        // 図にない線は選べない (選択を解いたことになる)。取りやめを聞いた受け口が図を変えることがあるので、聞いたあとに見る
         const edge = this.find(key) ?? null;
-        if (this.hooks.beforeSelectEdge?.(edge, byUser) === false) return;
-        this.selectedEdge = key;
+        const chosen = edge ? key : null;
+        // 聞いている間に、もうその選択になった。替えた操作が知らせている
+        if (this.edgeChoice !== previous && chosen === this.selectedEdge) return;
+        this.edgeChoice = { key: chosen };
         // 線とグループの強調は同時にかけない。あとから選んだほうだけを残し、外れたほうも解除として知らせる
-        const clearedGroup = key !== null && this.selectedGroup !== null;
-        if (key !== null) {
-            this.selectedGroup = null;
-            this.alsoSelectedGroups = [];
-        }
+        const clearedGroup: GroupChoice | null = key !== null && this.selectedGroup !== null ? { ids: [] } : null;
+        if (clearedGroup) this.groupChoice = clearedGroup;
         this.applyHighlight();
         this.hooks.onSelectEdge?.(edge, byUser);
-        if (clearedGroup) this.hooks.onSelectGroup?.(null, byUser);
+        if (clearedGroup && this.groupChoice === clearedGroup) this.hooks.onSelectGroup?.(null, byUser);
+    }
+
+    private get selectedEdge(): string | null {
+        return this.edgeChoice.key;
+    }
+
+    // 選んでいるグループの代表
+    private get selectedGroup(): string | null {
+        return this.groupChoice.ids[0] ?? null;
     }
 
     // 線のキーの PlacedEdge。集約のキーは、まとめた線の最初の線に解く
@@ -3640,6 +3889,11 @@ export class MarkdagView {
     private hasGroupMembers(id: string): boolean {
         for (const ids of this.model?.groupsOf.values() ?? []) if (ids.includes(id)) return true;
         return false;
+    }
+
+    // 代表 (先頭) に属するノードが今の文書にあれば、ids のうち属するノードのあるもの。代表になければ空
+    private membersOnly([first, ...rest]: readonly string[]): string[] {
+        return first !== undefined && this.hasGroupMembers(first) ? [first, ...rest.filter((id) => this.hasGroupMembers(id))] : [];
     }
 
     // どれかのグループに属するノードと、そこに出入りする線、その線の反対側のノードに印を付ける。
@@ -3676,22 +3930,25 @@ export class MarkdagView {
     }
 
     private applySelectGroups(ids: readonly string[], byUser: boolean): void {
-        const [id = null, ...rest] = [...new Set(ids)];
-        const sameRest = rest.length === this.alsoSelectedGroups.length && rest.every((item, index) => item === this.alsoSelectedGroups[index]);
+        const wanted = [...new Set(ids)];
+        const id = wanted[0] ?? null;
         if (id === this.selectedGroup) {
-            if (sameRest) return;
-            this.alsoSelectedGroups = rest;
+            const { ids: current } = this.groupChoice;
+            if (wanted.length === current.length && wanted.every((item, index) => item === current[index])) return;
+            this.groupChoice = { ids: this.membersOnly(wanted) };
             this.applyHighlight();
             return;
         }
+        const previous = this.groupChoice;
         if (this.hooks.beforeSelectGroup?.(id, byUser) === false) return;
-        this.selectedGroup = id;
-        this.alsoSelectedGroups = rest;
-        const clearedEdge = id !== null && this.selectedEdge !== null;
-        if (id !== null) this.selectedEdge = null;
+        // 聞いている間に、もうその代表になった。替えた操作が知らせているので、一緒に強調するものだけをそろえる
+        if (this.groupChoice !== previous && id === this.selectedGroup) return this.applySelectGroups(ids, byUser);
+        this.groupChoice = { ids: this.membersOnly(wanted) };
+        const clearedEdge: EdgeChoice | null = id !== null && this.selectedEdge !== null ? { key: null } : null;
+        if (clearedEdge) this.edgeChoice = clearedEdge;
         this.applyHighlight();
         this.hooks.onSelectGroup?.(id, byUser);
-        if (clearedEdge) this.hooks.onSelectEdge?.(null, byUser);
+        if (clearedEdge && this.edgeChoice === clearedEdge) this.hooks.onSelectEdge?.(null, byUser);
     }
 
     // 検索が図を薄くしているか。その間は、選んだ線とグループを覚えたままにして、薄さと太さは検索の決まりで付ける
@@ -3701,20 +3958,12 @@ export class MarkdagView {
 
     private applyHighlight(): void {
         const selected = this.find(this.selectedEdge);
-        if (!selected) this.selectedEdge = null;
         this.nodeLevels.clear();
         this.edgeLevels.clear();
-        // 選んでいた線やグループが、描き直しのあとにもあるとは限らない。なければ選択を解く
-        // (代表のグループがなくなったら一緒に強調していたものも解き、残りのうちなくなったものは落とす)
-        if (this.selectedGroup !== null && !this.hasGroupMembers(this.selectedGroup)) {
-            this.selectedGroup = null;
-            this.alsoSelectedGroups = [];
-        }
-        this.alsoSelectedGroups = this.alsoSelectedGroups.filter((id) => this.hasGroupMembers(id));
         const searching = this.searchDims;
         const picked = searching ? undefined : selected;
         const grouped = !searching && this.selectedGroup !== null;
-        if (grouped) this.markGroups(this.selectedGroupIds());
+        if (grouped) this.markGroups(this.groupChoice.ids);
         // 選んでいるときはその線、選んでいないときは重ねている線を、つながりの起点にする。
         // 重ねているだけのときはほかを薄くせず、太さだけを付けるので、押したときの形が先に見える
         const anchor = picked ? this.anchorOf(this.selectedEdge) : searching || (this.selectedEdge === null && this.selectedGroup === null) ? this.anchorOf(this.hoveredEdge) : undefined;
@@ -3725,7 +3974,7 @@ export class MarkdagView {
         const searchShade = (hovered: boolean): string => (hovered ? '1' : SEARCH_SHADE);
         // 線を選んでいる間は図の要素にも示す。code の地をより透かして、強調した線を地の下でもたどれるようにするため (CSS が見る)。
         // グループを選んだときは線を強調せず薄くするだけなので含めない
-        this.root.toggleAttribute('data-edge-selected', picked !== undefined);
+        this.host.setAttribute('data-edge-selected', picked !== undefined ? '' : null);
         // 線を太くするのは、線を起点にしたときだけ。グループは範囲が広いので、薄くするだけにする
         this.thicken = anchor !== undefined;
         if (anchor) {
@@ -3793,16 +4042,11 @@ export class MarkdagView {
         this.applyFrameHighlight();
     }
 
-    // 代表と一緒に強調しているグループ (代表が先頭。選んでいなければ空)
-    private selectedGroupIds(): string[] {
-        return this.selectedGroup === null ? [] : [this.selectedGroup, ...this.alsoSelectedGroups];
-    }
-
     // 選んだグループ以外の枠を薄くする。枠は描き直しのたびに作り直すので、選択が変わったときにも付け直す。
     // 選んだグループに内包されている (メンバーがすべて選んだグループのどれかにも属している) 枠は、中身と一緒に残す。
     // 検索の間は、どの枠も薄くしない
     private applyFrameHighlight(): void {
-        const selected = this.searchDims ? [] : this.selectedGroupIds();
+        const selected = this.searchDims ? [] : this.groupChoice.ids;
         const nested = (id: string): boolean => {
             let members = 0;
             for (const ids of this.model?.groupsOf.values() ?? []) {
@@ -3874,8 +4118,10 @@ export class MarkdagView {
                 const closing = !this.folded.has(node.id);
                 const outline = this.nodes[node.id - 1];
                 if (outline && this.hooks.beforeFold?.(outline, closing) === false) return;
-                if (closing) this.folded.add(node.id);
-                else this.folded.delete(node.id);
+                const next = new Set(this.folded);
+                if (closing) next.add(node.id);
+                else next.delete(node.id);
+                this.folded = next;
                 this.commitFold(true, this.options.animate);
             });
             this.controlLayer.append(circle);
@@ -4718,7 +4964,15 @@ export class MarkdagView {
 
     // 枠の層 (グループの枠とラベル) を描き直す。配置のたびと、枠のロゴの SVG が入ったときに呼ぶ
     private drawFrames(rects: Map<number, Rect>): void {
-        this.frameLayer.innerHTML = '';
+        const held = this.press?.held ?? null;
+        for (const element of [...this.frameLayer.children]) if (element !== held) element.remove();
+        // 押している枠の要素は、見えず、押せず、枠として数えられない形で残す (枠の層は、押せる印のある要素だけが押下を受ける)。
+        // display: none にすると、押下の中で描き直したとき、Firefox は指の click を送らない
+        if (held instanceof SVGElement && held.parentNode === this.frameLayer) {
+            held.style.visibility = 'hidden';
+            held.removeAttribute('class');
+            held.removeAttribute('data-group');
+        }
         this.drawnFrames = [];
         // 枠は最も下の層に置くので、重なったところではノードと線のクリックが優先される
         const clickable = this.framesPressable();
@@ -4739,7 +4993,7 @@ export class MarkdagView {
             // 今の一致の枠の線の色は、見た目の規則が決める
             if (!current) shape.style.stroke = color;
             shape.style.fill = color;
-            const labelX = this.frameLabelX(frame, outline, lines, iconContext);
+            const { x: labelX } = this.frameLabelSpan(frame, outline, lines, iconContext);
             const parts = frameLabelParts(frame.group, labelX, outline.y - 4, color, iconContext);
             const label = svgElement('text', 'mdag-frame-label');
             label.setAttribute('x', String(parts.textX));
@@ -4771,6 +5025,8 @@ export class MarkdagView {
             if (mark) this.paintFrameLabel(label, mark, current);
             this.drawnFrames.push({ id: frame.group.id, frame, outline: shape, label: elements.slice(1) });
         }
+        // 残した要素は層の最後に置き、描いた枠の並びの番号を変えない。残した要素を動かすと click が来なくなるので、ほかの要素をその前へ移す
+        if (held?.parentNode === this.frameLayer) held.before(...[...this.frameLayer.children].filter((element) => element !== held));
         this.applyFrameHighlight();
     }
 
@@ -4803,16 +5059,15 @@ export class MarkdagView {
         label.replaceChildren(...parts, text.slice(done));
     }
 
-    // 枠のラベルの左端。ラベルの行の帯を通る線の x の区間 (左右に LABEL_LINE_MARGIN) をふさがった区間とし、
+    // 枠のラベルの左端と幅。ラベルの行の帯を通る線の x の区間 (左右に LABEL_LINE_MARGIN) をふさがった区間とし、
     // 枠の左上から、ラベルがふさがった区間と重なる間だけ右へ進める。枠の右を越えてもその位置に置く。
-    // ラベルの幅と帯は描いた文字で測る (帯の近くを線が通る枠だけ)
-    private frameLabelX(frame: Frame, outline: Rect, lines: LineShape[], iconContext: IconRenderContext | null): number {
+    // ラベルの幅と帯は描いた文字で測る (帯の近くを線が通る枠だけ。通らない枠はずらさないので測らず、幅は 0 で答える)
+    private frameLabelSpan(frame: Frame, outline: Rect, lines: LineShape[], iconContext: IconRenderContext | null): { x: number; width: number } {
         const base = outline.x + FRAME_LABEL_INSET;
         const baseline = outline.y - 4;
         const nearby = lines.filter(({ track }) => track.box.y <= baseline + LABEL_HEIGHT && rectBottom(track.box) >= baseline - LABEL_HEIGHT * 2);
-        if (nearby.length === 0) return base;
+        if (nearby.length === 0) return { x: base, width: 0 };
         const { width, top, bottom } = this.measureFrameLabel(frame, base, baseline, iconContext);
-        this.frameLabelWidths.set(frame, width);
         const blocked = nearby.flatMap(({ track }) => spansInBand(track, top, bottom)).map(([left, right]): [number, number] => [left - LABEL_LINE_MARGIN, right + LABEL_LINE_MARGIN]);
         let x = base;
         for (let moved = true; moved; ) {
@@ -4824,7 +5079,7 @@ export class MarkdagView {
                 }
             }
         }
-        return x;
+        return { x, width };
     }
 
     // 枠のラベル (ロゴと文字) の幅と、縦の範囲 (文字の上の端と下の端、ロゴを含む)。文字は枠の層に仮に置いて測る

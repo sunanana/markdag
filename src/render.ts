@@ -6,8 +6,10 @@ import { createRenderBridge } from './bridge';
 import type { HookEvent, HookModule } from './model/hooks';
 import { renderDocument, type Diagnostic, type ModelOptions } from './model/model';
 import { toggleTask, type ParsedDocument } from './parse/document';
+import { discard } from './run-all';
 import { attachSearch } from './search/attach';
 import styleSheet from './style.css?inline';
+import { hostOf } from './view/host';
 import type { IconResolver } from './view/icon-resolver';
 import { MarkdagView, type ViewHooks, type ViewOptions } from './view/view';
 
@@ -54,8 +56,6 @@ export interface MarkdagDiagram {
 
 const STYLE_MARK = 'data-markdag-style';
 const ASSET_MARK = 'data-markdag-asset';
-// 高さのない要素に描くと何も見えないので、そのときに与える高さ
-const FALLBACK_HEIGHT = '480px';
 
 function injectStyleSheet(): void {
     if (document.head.querySelector(`style[${STYLE_MARK}]`)) return;
@@ -115,15 +115,13 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
         onHookError,
         update: (next) => {
             source = next;
-            draw(false);
-            onChange?.(source);
+            redrawEdited();
         },
         viewHooks: {
             onToggleTask: (node, cycle) => {
                 if (!node.task) return;
                 source = toggleTask(source, node.task.line, cycle);
-                draw(false);
-                onChange?.(source);
+                redrawEdited();
             },
             onFoldChange,
             onTransform,
@@ -131,12 +129,12 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
         },
     });
 
-    let destroyed = false;
     const draw = (fit: boolean): Diagnostic[] => {
         // 使うフックは文書の frontmatter が決めるので、まず原文を読んでフックをそろえる (解析と組み立ては 1 回の呼び出し)
         let { parsed, model } = renderDocument(source, { types, hookRefs, icons });
         // transformSource が原文を差し替えたときだけ、差し替えたほうで読み直す
         const rendered = bridge.transform(model, source);
+        if (view.destroyed) return diagnostics;
         if (rendered !== source) ({ parsed, model } = renderDocument(rendered, { types, hookRefs, icons }));
         // frontmatter に markdag のキーがない文書は markdag の記法を読まずに描くので、タグや $id は文字のまま残る。
         // 書き手が気づけるよう、診断として知らせる
@@ -154,15 +152,21 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
         loadStyleUrls(parsed.styleUrls);
         diagnostics = [...model.diagnostics, ...notes];
         bridge.setDocument(parsed, model, fit);
-        if (loadDecorators !== null) {
+        if (loadDecorators !== null && !view.destroyed) {
             // 読めたら今の原文で描き直す (ズームとパンは保つ)。読み終える前に文書が差し替わっていても、描くのは最新の原文
             void loadDecorators(parsed)
                 .then((loaded) => {
-                    if (loaded && !destroyed) redraw();
+                    if (loaded && !view.destroyed) redraw();
                 })
                 .catch((error: unknown) => console.error('markdag: 飾りのライブラリを読めませんでした', error));
         }
         return diagnostics;
+    };
+
+    // 原文を書き換えたあとの描き直しと知らせ。描く途中で図が片付いたら知らせない
+    const redrawEdited = (): void => {
+        draw(false);
+        if (!view.destroyed) onChange?.(source);
     };
 
     // 飾りを読めたあとの描き直し。呼び出し元の try の外で走るので、誤り (配置の誤りなど) はここで捕まえて console.error に出し、
@@ -178,11 +182,17 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
     };
 
     const view = new MarkdagView(container, bridge.viewHooks);
-    bridge.attach(view);
-    if (container.clientHeight === 0) container.style.height = FALLBACK_HEIGHT;
-    view.setOptions(viewOptions);
-    draw(true);
-    if (search) attachSearch(view);
+    // 描き終えるまでに例外が出ると、呼んだ側に図が渡らず、捨てる手段がないので、ここで片付ける
+    try {
+        bridge.attach(view);
+        hostOf(view)?.ensureHeight();
+        view.setOptions(viewOptions);
+        draw(true);
+        if (search) attachSearch(view);
+    } catch (error) {
+        discard(() => view.destroy());
+        throw error;
+    }
 
     return {
         view,
@@ -199,7 +209,7 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
         },
         toggleTasks(ids: readonly number[]) {
             const document = view.getDocument();
-            if (destroyed || !document) return false;
+            if (view.destroyed || !document) return false;
             const wanted = new Set(ids);
             // 文書の順に、タスクのノードだけを拾う
             const nodes = document.parsed.nodes.filter((node) => wanted.has(node.id) && node.task !== null);
@@ -207,16 +217,12 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
             return bridge.toggleTasks(nodes, cycle, () => {
                 // 記号を差し替えるだけで行はずれないので、どのタスクも描いている文書の行のまま書き換えられる
                 for (const node of nodes) if (node.task) source = toggleTask(source, node.task.line, cycle);
-                draw(false);
-                onChange?.(source);
+                redrawEdited();
             });
         },
         fit: () => view.fit(),
         expandAll: () => view.expandAll(),
         resetFold: () => view.resetFold(),
-        destroy: () => {
-            destroyed = true;
-            bridge.destroy();
-        },
+        destroy: () => bridge.destroy(),
     };
 }

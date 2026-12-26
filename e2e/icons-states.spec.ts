@@ -786,14 +786,14 @@ const FIG1: Case[] = [
     {
         cells: '図1 R6×A14',
         kind: '無視',
-        title: 'もう一度片付けても誤りにならず、問い合わせもしない (onDestroy のフックはもう一度呼ばれる)',
+        title: 'もう一度片付けても誤りにならず、問い合わせもせず、onDestroy のフックも呼ばれない',
         run: async (page, errors) => {
             await draw(page, FIG1_WITH, { [GH]: sync(CIRCLE) });
             await destroy(page);
             await destroy(page);
             const seen = await look(page, errors);
             expect(seen.asked).toEqual([GH]);
-            expect(seen.hooks.destroy).toBe(2);
+            expect(seen.hooks.destroy).toBe(1);
             expect(seen.errors).toEqual([]);
         },
     },

@@ -5,10 +5,12 @@
 // (解析結果の上で状態と記号を差し替えて描き直す。開き直すと書き出したときの状態に戻る)。
 import { createHookBridge } from '../bridge';
 import type { HookModule } from '../model/hooks';
+import { hostOf } from '../view/host';
 import type { IconResolver } from '../view/icon-resolver';
 import { buildModel, renderDocument, type Diagnostic, type GraphModel } from '../model/model';
 import { replaceLeadingMark, toggleTask, type OutlineNode, type ParsedDocument, type TaskMark } from '../parse/document';
 import { nextTaskMark, taskMarkOf, taskStateOf } from '../parse/task';
+import { discard } from '../run-all';
 import { attachSearch } from '../search/attach';
 import { MarkdagView, type ViewHooks, type ViewOptions, type ViewTransform } from '../view/view';
 
@@ -57,8 +59,6 @@ export interface StandaloneDiagram {
     destroy(): void;
 }
 
-// 高さのない要素に描くと何も見えないので、そのときに与える高さ
-const FALLBACK_HEIGHT = '480px';
 // タスクの切り替えを止めるフック。文書が宣言したフックのあとに呼ばれるので、文書の側の判断は先に済んでいる
 const READ_ONLY_TASKS: HookModule = { beforeTaskToggle: () => false };
 
@@ -179,17 +179,24 @@ export async function mountStandalone(container: HTMLElement, data: StandaloneDa
 
     const { search = true, ...viewOptions } = data.view ?? {};
     const view = new MarkdagView(container, bridge.viewHooks);
-    bridge.attach(view);
-    container.dataset.tasks = tasks;
-    if (container.clientHeight === 0) container.style.height = FALLBACK_HEIGHT;
-    // 開閉の復元と最初の位置決めは動かさずに済ませ、そのあとで指定どおりの動きに戻す
-    view.setOptions({ ...viewOptions, animate: false });
-    draw(false);
-    if (data.state?.folded) view.setFolded(data.state.folded);
-    if (data.state?.transform) view.setTransform(data.state.transform);
-    else view.fit();
-    view.setOptions({ animate: viewOptions.animate ?? true });
-    if (search) attachSearch(view);
+    // 描き終えるまでに例外が出ると、呼んだ側に図が渡らず、捨てる手段がないので、ここで片付ける
+    try {
+        bridge.attach(view);
+        const host = hostOf(view);
+        host?.setAttribute('data-tasks', tasks);
+        host?.ensureHeight();
+        // 開閉の復元と最初の位置決めは動かさずに済ませ、そのあとで指定どおりの動きに戻す
+        view.setOptions({ ...viewOptions, animate: false });
+        draw(false);
+        if (data.state?.folded) view.setFolded(data.state.folded);
+        if (data.state?.transform) view.setTransform(data.state.transform);
+        else view.fit();
+        view.setOptions({ animate: viewOptions.animate ?? true });
+        if (search) attachSearch(view);
+    } catch (error) {
+        discard(() => view.destroy());
+        throw error;
+    }
 
     return {
         view,

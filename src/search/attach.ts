@@ -684,8 +684,10 @@ class FigureSearch implements DiagramSearch {
         if (!this.focusLoan) return;
         this.focusLoan.abort();
         this.focusLoan = null;
-        this.port.root.removeAttribute('tabindex');
-        this.port.root.removeAttribute('data-search-focus');
+        const { root } = this.port;
+        // アプリがあとから変えた tabindex は、アプリのものとして残す
+        if (root.getAttribute('tabindex') === '-1') root.removeAttribute('tabindex');
+        root.removeAttribute('data-search-focus');
     }
 
     // ここから下は画面を測る。移る計算は、図が動き終えた形になっている間に呼ばれる
