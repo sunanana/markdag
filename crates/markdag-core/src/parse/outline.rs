@@ -79,6 +79,9 @@ pub(super) struct OutlineTree {
     pub(super) named: bool,
     /// `ol > li` の、内容の前に付けた番号 (開始の番号 + それまでの項目の数)。ほかは None。書き換えの層が原文の番号を図にそろえるのに読む
     pub(super) list_number: Option<u64>,
+    /// 項目が入っていた Markdown のリスト (文書の中で 1 つずつ違う番号)。項目でなければ None。
+    /// 項目が 1 つのリストの包みは畳むので、ツリーの形からは、隣り合う項目が同じリストのものだったかが分からない
+    pub(super) list: Option<u32>,
 }
 
 /// 項目の内容の断片。詳細の切り分け (解析の層の splitDetails) が、書き出した HTML の文字を探さずに引用ブロックの要素を扱うためのもの
@@ -87,11 +90,12 @@ pub(super) enum ContentPart {
     /// 引用ブロックの外の HTML
     Html(String),
     /// 引用ブロック 1 つ。open は開きのタグのトークンの書き出し (前の隠れた段落のあとの改行と、needLf の改行を含む)、
-    /// inner はその中のトークン、close は閉じのタグのトークン (後ろの改行を含む)
+    /// inner はその中のトークン、close は閉じのタグのトークン (後ろの改行を含む)、lines は原文の行の範囲
     Quote {
         open: String,
         inner: String,
         close: String,
+        lines: Option<LineRange>,
     },
 }
 
@@ -308,6 +312,7 @@ struct Draft {
     parts: Vec<ContentPart>,
     named: bool,
     list_number: Option<u64>,
+    list: Option<u32>,
     children: Vec<usize>,
     // 子の段。最初に足した子で決まり、上位の段の子が来たら変わる
     child_rank: Option<Rank>,
@@ -434,6 +439,7 @@ impl<'a> Builder<'_, 'a, '_> {
             open: self.tokens.render_range(open, open + 1),
             inner: self.tokens.render_range(open + 1, close),
             close: self.tokens.render_range(close, close + 1),
+            lines: self.lines_of(quote),
         };
         let Some(node) = self.nodes.get_mut(heading) else {
             return;
@@ -535,7 +541,7 @@ impl<'a> Builder<'_, 'a, '_> {
                     pending.extend(items.into_iter().rev());
                 }
                 Pending::Item { list, item, number } => {
-                    let Some(node) = self.item(item, number) else {
+                    let Some(node) = self.item(item, number, list) else {
                         continue;
                     };
                     self.attach(list, node, Rank::Item);
@@ -571,8 +577,8 @@ impl<'a> Builder<'_, 'a, '_> {
     }
 
     // 項目のノード。内容は、開きのトークンの直後に改行を書くならその改行と、開きの次から最初の入れ子のリストの手前
-    // (なければ閉じの手前) までの書き出し。番号付きの項目は、末尾の空白を削ったあとで前に「番号. 」を付ける
-    fn item(&mut self, item: &'a AstNode<'a>, number: Option<u64>) -> Option<usize> {
+    // (なければ閉じの手前) までの書き出し。番号付きの項目は、末尾の空白を削ったあとで前に「番号. 」を付ける。list はリストのノードの添字
+    fn item(&mut self, item: &'a AstNode<'a>, number: Option<u64>, list: usize) -> Option<usize> {
         let (open, close) = self.tokens.range_of(item)?;
         let from = open + 1;
         let stop = item
@@ -597,6 +603,7 @@ impl<'a> Builder<'_, 'a, '_> {
             parts: self.content_parts(item, from, stop, &format!("{prefix}{lead}")),
             named: !self.first_line_rule || item_first_line_filled(item),
             list_number: number,
+            list: Some(to_u32(list)),
             ..Draft::default()
         };
         Some(self.push(draft))
@@ -613,11 +620,11 @@ impl<'a> Builder<'_, 'a, '_> {
         stop: usize,
         head: &str,
     ) -> Vec<ContentPart> {
-        let quotes: Vec<(usize, usize)> = item
+        let quotes: Vec<((usize, usize), Option<LineRange>)> = item
             .children()
             .take_while(|child| !matches!(child.data().value, NodeValue::List(_)))
             .filter(|child| matches!(child.data().value, NodeValue::BlockQuote))
-            .filter_map(|child| self.tokens.range_of(child))
+            .filter_map(|child| Some((self.tokens.range_of(child)?, self.lines_of(child))))
             .collect();
         if quotes.is_empty() {
             return Vec::new();
@@ -625,13 +632,14 @@ impl<'a> Builder<'_, 'a, '_> {
         let mut parts = Vec::with_capacity(quotes.len() * 2 + 1);
         let mut outside = head.to_string();
         let mut cursor = from;
-        for (open, close) in quotes {
+        for ((open, close), lines) in quotes {
             outside.push_str(&self.tokens.render_range(cursor, open));
             parts.push(ContentPart::Html(std::mem::take(&mut outside)));
             parts.push(ContentPart::Quote {
                 open: self.tokens.render_range(open, open + 1),
                 inner: self.tokens.render_range(open + 1, close),
                 close: self.tokens.render_range(close, close + 1),
+                lines,
             });
             cursor = close + 1;
         }
@@ -673,6 +681,7 @@ impl<'a> Builder<'_, 'a, '_> {
                     parts: draft.parts,
                     named: draft.named,
                     list_number: draft.list_number,
+                    list: draft.list,
                 });
             }
         }
@@ -689,6 +698,7 @@ impl<'a> Builder<'_, 'a, '_> {
                 parts: Vec::new(),
                 named: true,
                 list_number: None,
+                list: None,
             })
     }
 }

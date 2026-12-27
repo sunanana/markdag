@@ -12,6 +12,9 @@
 use std::sync::{Mutex, Once};
 
 use indexmap::IndexMap;
+use markdag_core::diff::diff_documents;
+use markdag_core::diff::types::{CountedDiff, DiffInput, DiffVisibility};
+use markdag_core::diff::visible::visible_diff;
 use markdag_core::edit::{edit_source, inspect_node};
 use markdag_core::layout::frames::{Frame, compute_frames};
 use markdag_core::layout::layout::LayoutOptions;
@@ -385,6 +388,20 @@ struct InspectNodeInput {
     node: NodeTarget,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiffDocumentsInput {
+    base: DiffInput,
+    next: DiffInput,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VisibleDiffInput {
+    diff: CountedDiff,
+    visibility: DiffVisibility,
+}
+
 // runtime は既定のランタイムのコード (core の IIFE)、css はその既定のスタイルシート (包みの defaults)。
 // data は素材 (StandaloneData の欄を持つオブジェクト。利用者の値なので JsValue で受け、$object の包みも外れる)。
 // options は素材を除いたページの指定 (title、lang、containerClass、css、head、runtime の差し替え)
@@ -526,6 +543,86 @@ export_json!(
     InspectNodeInput,
     |input: InspectNodeInput| Ok(inspect_node(&input.source, &input.node))
 );
+
+export_json!(
+    /// 2 つのドキュメントの差分 (包みの diffDocuments)
+    mdag_diff_documents,
+    DiffDocumentsInput,
+    |input: DiffDocumentsInput| Ok(diff_documents(&input.base, &input.next))
+);
+
+export_json!(
+    /// 差分のうち、今の開閉と見せ方で図に見えている分 (包みの visibleDiff)
+    mdag_visible_diff,
+    VisibleDiffInput,
+    |input: VisibleDiffInput| Ok(visible_diff(&input.diff, &input.visibility))
+);
+
+// 速さの計測だけで使う関数。`--features measure` のビルドにだけ入り、配布物には入らない。
+// 2 つのドキュメントを読んだ結果をインスタンスに持っておき、比べる計算だけを JSON の受け渡しなしで呼べるようにする
+#[cfg(feature = "measure")]
+mod measure {
+    use std::cell::RefCell;
+
+    use markdag_core::diff::Prepared;
+
+    use super::*;
+
+    struct Held {
+        next: &'static DiffInput,
+        prepared: Prepared<'static>,
+    }
+
+    thread_local! {
+        static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+    }
+
+    // 2 つのドキュメントを読んで持つ。入力は返さない (計測のインスタンスは使い捨て)
+    export_json!(
+        mdag_measure_prepare,
+        DiffDocumentsInput,
+        |input: DiffDocumentsInput| {
+            let base: &'static DiffInput = Box::leak(Box::new(input.base));
+            let next: &'static DiffInput = Box::leak(Box::new(input.next));
+            let prepared = Prepared::of(base, next);
+            HELD.with_borrow_mut(|held| *held = Some(Held { next, prepared }));
+            Ok(true)
+        }
+    );
+
+    fn with_held(run: impl FnOnce(&Held) -> usize) -> u32 {
+        HELD.with_borrow(|held| held.as_ref().map_or(0, run)) as u32
+    }
+
+    /// 持っている 2 つを比べ、変化のあったノードの数だけを返す
+    #[unsafe(no_mangle)]
+    pub extern "C" fn mdag_measure_compare() -> u32 {
+        with_held(|held| {
+            let diff = held.prepared.compare();
+            diff.nodes.len() + diff.removed.len()
+        })
+    }
+
+    /// 後のドキュメントの解析とモデルの組み立てを 1 回だけ行い、ノードの数を返す (比べる計算の時間と並べる目安)
+    #[unsafe(no_mangle)]
+    pub extern "C" fn mdag_measure_read() -> u32 {
+        with_held(|held| {
+            let parsed = parse_document(&held.next.source);
+            let extra = ModelOptions {
+                types: held.next.types.clone(),
+                hook_refs: None,
+                icons: held.next.icons.clone(),
+            };
+            let model = build_model(
+                &parsed.nodes,
+                &parsed.frontmatter,
+                Some(&held.next.source),
+                &extra,
+            );
+            parsed.nodes.len() + model.relations.len()
+        })
+    }
+}
 
 #[cfg(test)]
 mod tests {

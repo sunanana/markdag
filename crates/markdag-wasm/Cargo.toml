@@ -19,3 +19,5 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 [features]
 # 境界の試験だけで使う mdag_test_panic を出す。配布物のビルドでは有効にしない
 test-panic = []
+# 速さを測るときだけ使う mdag_measure_ で始まる関数を出す。配布物のビルドでは有効にしない
+measure = []

@@ -20,7 +20,9 @@ export type JsonFunction =
     | 'suggest_tag_values'
     | 'standalone_page'
     | 'edit_source'
-    | 'inspect_node';
+    | 'inspect_node'
+    | 'diff_documents'
+    | 'visible_diff';
 
 // 封筒に包まずバイト列をそのまま返す関数 (疎通の確認用)
 export type RawFunction = 'echo';

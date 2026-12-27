@@ -1,9 +1,14 @@
-// MCP の道具 (check_markdag、parse_markdag、get_writing_guide) を持つサーバー。
+// MCP のツール (check_markdag、parse_markdag、diff_markdag、get_writing_guide) を持つサーバー。
 // 入力は文書の文字列で、ファイルは読まない。markdag.types.$ref と markdag.icons.$ref の中身は types と icons の引数で受け、
-// markdag.hooks.$ref は読まない (hooks-unresolved の info が入る)。検査と JSON の組み立ては CLI と共有の markdag_core::native を使う。
+// markdag.hooks.$ref は読まない (hooks-unresolved の info が入る)。検査と JSON の組み立ては CLI と共有の markdag_core::native を、
+// 差分の文字と JSON は CLI と共有の markdag_core::diff を使う。
 // 道具の説明文は AI のクライアントが読むので英語で書く。
 
+use std::collections::BTreeMap;
+
 use indexmap::IndexMap;
+use markdag_core::diff::format::report;
+use markdag_core::diff::types::DiffInput;
 use markdag_core::model::model::format_diagnostics;
 use markdag_core::model::util::{JsValue, js_json_stringify};
 use markdag_core::native::{diagnose_with_icons, has_error, parse_and_model_with_icons};
@@ -23,6 +28,7 @@ const WRITING_GUIDE: &str = include_str!(concat!(
 
 const INSTRUCTIONS: &str = "markdag turns a Markdown outline into a DAG diagram. \
 Read get_writing_guide before writing a document, then run check_markdag on the full document text and fix every error. \
+Use diff_markdag to see what changed between two versions of a document. \
 Files referenced by markdag.types.$ref are not read by this server: pass their contents in the `types` argument. \
 Files referenced by markdag.icons.$ref are not read either: pass their contents in the `icons` argument. \
 Hook modules (markdag.hooks.$ref) are never loaded here, so a hooks-unresolved info is expected when a document declares hooks.";
@@ -41,6 +47,35 @@ pub struct DocumentArgs {
     /// null means the file could not be read. A $ref missing here is reported as icons-unresolved.
     #[serde(default)]
     pub icons: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DiffArgs {
+    /// The earlier version of the document.
+    pub base: DiffDocument,
+    /// The later version of the document.
+    pub next: DiffDocument,
+    /// true returns the full diff as JSON instead of the text. It is long: it also lists the unchanged parts of each
+    /// changed node and the ids of every matched node. Default: false.
+    #[serde(default)]
+    pub json: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(inline)]
+pub struct DiffDocument {
+    /// The whole markdag document (Markdown with optional YAML frontmatter), not a file path.
+    pub source: String,
+    /// Contents of the files listed in markdag.types.$ref, in the same form as the `types` argument of check_markdag.
+    #[serde(default)]
+    pub types: Option<Map<String, Value>>,
+    /// Contents of the files listed in markdag.icons.$ref, in the same form as the `icons` argument of check_markdag.
+    #[serde(default)]
+    pub icons: Option<Map<String, Value>>,
+    /// SVG text of the logos written as relative paths in markdag.icons. Each key is the path exactly as written
+    /// (e.g. "./logo.svg"). A logo is compared only when both versions pass it; null means the file could not be read.
+    #[serde(default)]
+    pub logos: Option<BTreeMap<String, Option<String>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +146,33 @@ model.icons (present when the resolved table has an alias or a color other than 
     }
 
     #[tool(
+        description = "Compare two versions of a markdag document and list what changed in the diagram and its settings (the same output as `markdag diff`). \
+Nodes are matched by $id, then by name, then by how similar their text is, so a node that was moved or renamed is reported as such instead of removed and added, and a node that only got another number because of a line added above it is not listed. \
+A node whose new name is not similar to the earlier one (`Login` renamed to `Authentication`, for example), or that was changed a lot while it moved, can be listed as removed and added, also in a small document; to be sure that a node is matched, give it the same $id in both versions. \
+In a large document, a node that was moved or changed can also be listed as removed and added; the last line then says so. \
+The text has the counts first, then one entry per difference: added, removed, changed and moved nodes with their line numbers in the source, \
+the changed fields (name, task, details, tags, groups, milestone, $id, logos), relations, frontmatter values, and new or resolved diagnostics. \
+{+...+} marks inserted text and [-...-] deleted text. The labels are in Japanese; a line saying only 差分はありません means there is no difference. \
+Returns only the text by default. With `json: true` it returns only { diff, visible }, the same content as `markdag diff --json`; ask for it when you need node ids or the parts of each change. \
+This tool does not read files: pass the contents of the $ref files and the SVG logos of each version in `types`, `icons` and `logos`."
+    )]
+    async fn diff_markdag(
+        &self,
+        Parameters(args): Parameters<DiffArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let (base, next) = (
+            diff_input("base", args.base)?,
+            diff_input("next", args.next)?,
+        );
+        let written = report(&base, &next, args.json);
+        if !args.json {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(written)]));
+        }
+        let value: Value = serde_json::from_str(&written).map_err(internal)?;
+        Ok(CallToolResult::structured(value))
+    }
+
+    #[tool(
         description = "Return the markdag writing guide (Markdown): the notation for nodes, relations, groups, tags, tasks and frontmatter options. \
 Read it before writing or editing a markdag document."
     )]
@@ -152,6 +214,25 @@ fn icons_argument(
     icons: Option<Map<String, Value>>,
 ) -> Result<Option<IndexMap<String, JsValue>>, ErrorData> {
     icons.map(|files| ref_argument("icons", files)).transpose()
+}
+
+// 比べるドキュメント 1 つ分の引数を core の入力にする。side は誤りの知らせに出す引数の名前
+fn diff_input(side: &str, document: DiffDocument) -> Result<DiffInput, ErrorData> {
+    let files = |name: &str, files: Option<Map<String, Value>>| {
+        files
+            .map(|files| ref_argument(&format!("{side}.{name}"), files))
+            .transpose()
+    };
+    let logos = document.logos.map(|logos| {
+        let given = logos.into_iter();
+        given.filter_map(|(path, svg)| Some((path, svg?))).collect()
+    });
+    Ok(DiffInput {
+        source: document.source,
+        types: files("types", document.types)?,
+        icons: files("icons", document.icons)?,
+        logos,
+    })
 }
 
 fn internal(error: serde_json::Error) -> ErrorData {

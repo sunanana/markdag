@@ -8,6 +8,8 @@ export { createHookBridge } from './bridge';
 export type { HookBridge, HookBridgeOptions } from './bridge';
 export { HOOK_EVENTS } from './model/hooks';
 export type { BeforeHookEvent, HookApi, HookContext, HookContexts, HookDecoration, HookDocument, HookEdge, HookEvent, HookGroup, HookLayoutInfo, HookModule, HookNode, HookTransform, HookTraversal, OnHookEvent, ResolvedHook, ResolvedHooks, ValueHookEvent } from './model/hooks';
+export { diffDocuments, visibleDiff } from './diff/diff';
+export type { ChangeKind, ChangeRef, CodeLine, ContentDiff, ContentPart, DiffInput, DiffVisibility, DocumentDiff, KeyedChanges, LineDiff, NodeDiff, NodeKind, NodeRef, NodeSide, Op, Place, RelationChange, RelationRef, RemovedNode, SetChange, ValueChange, VisibleDiff } from './diff/diff';
 export { editSource, inspectNode } from './edit/edit';
 export type { EdgeTarget, EditNote, EditNoteCode, EditOp, EditOutcome, EditReason, EditReasonCode, EditRename, EditSelection, InspectNodeResult, NodeTarget } from './edit/edit';
 export { buildModel, checkFrontmatter } from './model/model';

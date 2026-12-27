@@ -1,6 +1,6 @@
 # The markdag MCP server
 
-`markdag-mcp` is an MCP (Model Context Protocol) server that lets an AI client check a markdag document, read it as JSON, and fetch the writing guide. It runs over stdio: the client starts the binary, talks JSON-RPC on its stdin and stdout, and the server exits when stdin is closed. It is built from the Rust crate `crates/markdag-mcp` and calls the Rust core directly, the same way as the `markdag` command (see [validation.md](validation.md#the-markdag-command)).
+`markdag-mcp` is an MCP (Model Context Protocol) server that lets an AI client check a markdag document, read it as JSON, compare two versions of it, and fetch the writing guide. It runs over stdio: the client starts the binary, talks JSON-RPC on its stdin and stdout, and the server exits when stdin is closed. It is built from the Rust crate `crates/markdag-mcp` and calls the Rust core directly, the same way as the `markdag` command (see [validation.md](validation.md#the-markdag-command)).
 
 ## Build
 
@@ -44,6 +44,7 @@ The server takes no arguments and no environment variables. Other MCP clients th
 |---|---|---|
 | `check_markdag` | `source` (required), `types`, `icons` | The diagnostics of the document |
 | `parse_markdag` | `source` (required), `types`, `icons` | The document as JSON, the same as `markdag parse --json` |
+| `diff_markdag` | `base` (required), `next` (required), `json` | What changed between two versions of a document, the same as `markdag diff` |
 | `get_writing_guide` | none | The text of [writing-guide.md](writing-guide.md) |
 
 `source` is the whole document as text (Markdown with its frontmatter), not a file path. The server never reads files.
@@ -68,6 +69,30 @@ As with the `markdag` command, a document without a `markdag` key in its frontma
 ### `parse_markdag`
 
 Returns `{ "parsed": ..., "model": ... }` as structured content, the same JSON that `markdag parse --json` prints for the same document, types and icons. The text content is that JSON as a string.
+
+### `diff_markdag`
+
+Compares an earlier version (`base`) and a later version (`next`) of a document. Each of them is an object with its own `source` (required), `types`, `icons` and `logos`:
+
+```json
+{
+    "base": { "source": "# Release\n\n- [ ] Draw the screens\n" },
+    "next": { "source": "# Release\n\n- [x] Draw the screens\n" }
+}
+```
+
+The result is only text, the same lines as `markdag diff` (see [Comparing two documents](validation.md#comparing-two-documents)):
+
+```
+追加 0 / 削除 0 / 変更 1 / 移動 0 / 線 +0 -0 / frontmatter 0
+表示中の差分 1 件 / 隠れている差分 0 件
+変更 #2 Draw the screens (3 行目)
+    タスク: todo → done
+```
+
+With `"json": true`, the result is `{ "diff": ..., "visible": ... }` as structured content instead, the same JSON as `markdag diff --json`, and the text content is that JSON as a string. It is long: it also has the unchanged parts of each changed node and the ids of every paired node. Ask for it only when the text is not enough.
+
+`types` and `icons` are passed as described below. `logos` holds the SVG text of the logos written as relative paths in `markdag.icons`, keyed by the path exactly as written (`{ "./logo.svg": "<svg ..." }`). Other keys (`set:name`) are not used. A logo is compared only when both versions pass it; `null` means that the file could not be read, the same as leaving it out.
 
 ### `types`
 

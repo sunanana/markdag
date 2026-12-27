@@ -56,7 +56,7 @@ const diagram = render(document.getElementById('diagram')!, markdownText);
 
 - `source` is optional. Without it, the ES module entries load `markdag.wasm` from next to the entry file (`new URL('./markdag.wasm', import.meta.url)`), and the development entries and the IIFE files use an embedded copy. Pass a URL (string or `URL`), a `Response`, the bytes (`BufferSource`) or a compiled `WebAssembly.Module` to load it from somewhere else.
 - Calling `init` again after it resolved does nothing, and calls made while it is loading wait for the same load. If loading fails, the promise rejects and the next `init` tries again.
-- Called before `init` resolved, the functions that need the module throw `WasmNotReadyError`: `parseDocument`, `buildModel`, `checkFrontmatter`, `render`, `toggleTask`, `nextTaskMark`, `replaceLeadingMark`, `suggestTagKeys`, `suggestTagValues`, `buildStandaloneHtml`, `editSource`, `inspectNode`, `mountEditor` (from `markdag/editor`), and `MarkdagView.setDocument` (the layout). These work without it: `createHookBridge`, `formatTag`, `formatDiagnostics`, `taskMarkOf`, `taskStateOf`, `isTaskMark` and the constants. `isReady()` tells whether the module is loaded.
+- Called before `init` resolved, the functions that need the module throw `WasmNotReadyError`: `parseDocument`, `buildModel`, `checkFrontmatter`, `render`, `toggleTask`, `nextTaskMark`, `replaceLeadingMark`, `suggestTagKeys`, `suggestTagValues`, `buildStandaloneHtml`, `editSource`, `inspectNode`, `diffDocuments`, `visibleDiff`, `mountEditor` (from `markdag/editor`), and `MarkdagView.setDocument` (the layout). These work without it: `createHookBridge`, `formatTag`, `formatDiagnostics`, `taskMarkOf`, `taskStateOf`, `isTaskMark` and the constants. `isReady()` tells whether the module is loaded.
 - `markdag/standalone` is bundled separately and does not share the module with the other entries: import and await its own `init` before `buildStandaloneHtml`.
 - `markdag/editor` has no `init`. Await `init` from `markdag/core` (or `markdag`) before `mountEditor`: the three entries come from one build and share the loaded module.
 - Errors: `WasmNotReadyError` (called before `init`), `WasmTrapError` (the module aborted inside a call; `functionName` and `panicMessage` say where. The module is re-created, so the next call works), and `MarkdagError` (a call rejected its input; `code` is `invalid-input`, `layout-error`, `standalone-error` or `output`, and `functionName` names the call). All three are exported from every entry.
@@ -76,10 +76,10 @@ console.log(formatDiagnostics(model.diagnostics));
 
 With a bundler, `await init()` needs no configuration. `package.json` picks the entry by the `development` export condition:
 
-- Development (Vite's dev server, webpack with `mode: 'development'`, or Node with `--conditions=development`): the entries `dist/*.dev.js`, where `init()` decodes the embedded copy of `markdag.wasm`. Nothing depends on where the dev server puts the entry (Vite's dependency pre-bundling moves it), so no `optimizeDeps` setting is needed and no `.wasm` file is requested. The embedded copy adds about 4.9 MB to the development bundle.
+- Development (Vite's dev server, webpack with `mode: 'development'`, or Node with `--conditions=development`): the entries `dist/*.dev.js`, where `init()` decodes the embedded copy of `markdag.wasm`. Nothing depends on where the dev server puts the entry (Vite's dependency pre-bundling moves it), so no `optimizeDeps` setting is needed and no `.wasm` file is requested. The embedded copy adds about 5.5 MB to the development bundle.
 - Production and everything else without the `development` condition (Vite's `vite build`, webpack with `mode: 'production'`, plain Node): the entries write the location as `new URL('./markdag.wasm', import.meta.url)`, which bundlers recognize as an asset. The build copies `markdag.wasm` into the output as a separate file (Vite: `assets/markdag-<hash>.wasm`, webpack: `<hash>.wasm`), rewrites the URL, and does not include the embedded copy.
 
-Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 5.2 MB in production too.
+Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 5.9 MB in production too.
 
 To load `markdag.wasm` from somewhere else, pass its URL to `init`. The file is exported as `markdag/markdag.wasm`: in Vite, `import wasmUrl from 'markdag/markdag.wasm?url'`; in webpack, `new URL('markdag/markdag.wasm', import.meta.url)`.
 
@@ -99,7 +99,7 @@ The files of this package that a page requests depend on the entry. The table is
 
 In a production build (Vite's `vite build`, webpack with `mode: 'production'`), the bundler merges the JavaScript of the ES module entries into its own files and keeps `markdag.wasm` as a separate one. The stylesheet in all of these, and in `dist/style.css`, has no comments and no whitespace between rules and declarations. Its rules and values are the same as in `src/style.css` of the repository.
 
-**Compression.** Serve `markdag.wasm` compressed: it is about 3.7 MB, 1.27 MB with gzip and 0.87 MB with brotli. With the matching `Content-Encoding` header the browser decompresses it, and the call to `init` stays the same. Choose the encoding from the `Accept-Encoding` header of the request: Safari does not list `br` over plain HTTP.
+**Compression.** Serve `markdag.wasm` compressed: it is about 4.2 MB, 1.45 MB with gzip and 0.99 MB with brotli. With the matching `Content-Encoding` header the browser decompresses it, and the call to `init` stays the same. Choose the encoding from the `Accept-Encoding` header of the request: Safari does not list `br` over plain HTTP.
 
 **Content type.** Serve `markdag.wasm` as `Content-Type: application/wasm`, with nothing after it. With another type, no type, or a parameter (`application/wasm; charset=utf-8`), the promise of `init` rejects with a `TypeError` about the MIME type, and `init` does not try another way to load the file. If you cannot change the server, pass the bytes, which are not checked for a type:
 
@@ -781,6 +781,115 @@ The result (`EditOutcome`, by `status`):
 
 The types are exported from both entries: `Direction` (`'LR' | 'TB'`), `NodeTarget`, `EdgeTarget`, `EditOp`, `EditOutcome`, `EditSelection`, `EditRename`, `EditNote`, `EditNoteCode`, `EditReason`, `EditReasonCode` and `InspectNodeResult`.
 
+## Comparing two documents
+
+`diffDocuments(base, next)` and `visibleDiff(diff, visibility)`, exported from `markdag` and `markdag/core`, tell what changed between two versions of a document. `base` is the earlier version and `next` the later one. Nodes are paired first, so a node that was renamed or moved is reported as such, and not as one node removed and another added. A node that only got another number, because of a line added above it, is not reported. A node whose new name is not similar to the earlier one (`Login` renamed to `Authentication`, for example), or that was changed a lot while it moved, can be reported as removed and added, also in a small document. To be sure that a node is paired, give it the same `$id` in both versions. In a large document, a node that was moved or changed can also be reported as removed and added (see `limited` below). The functions return data only: they do not draw, do not touch the DOM, and run in Node after `init`.
+
+```ts
+import { diffDocuments, init, parseDocument, visibleDiff } from 'markdag/core';
+
+await init();
+const before = '# Release\n\n## Design\n\n- [ ] Draw the screens\n- [ ] Pick the colors\n\n## Build\n\n- [ ] Test on a phone\n';
+const after = '# Release\n\n## Design\n\n- [x] Draw the screens\n\n## Build\n\n- [ ] Error messages\n- [ ] Test on a phone and a tablet\n';
+
+const diff = diffDocuments(before, after);
+console.log(diff.summary);
+// { added: 1, removed: 1, changed: 2, moved: 0, relationsAdded: 0, relationsRemoved: 0, relationsChanged: 0, frontmatter: 0 }
+
+for (const node of diff.nodes) {
+    console.log(node.status, node.id, node.baseId, node.label, node.changes.map(({ kind }) => kind));
+}
+// changed 3 3 Draw the screens [ 'task' ]
+// added 5 null Error messages []
+// changed 6 6 Test on a phone and a tablet [ 'content' ]
+
+for (const node of diff.removed) console.log('removed', node.baseId, node.label);
+// removed 4 Pick the colors
+
+console.log(diff.nodes[2]?.content?.parts.filter(({ kind }) => kind === 'text'));
+// [
+//   { kind: 'text', op: 'equal', text: 'Test on a phone' },
+//   { kind: 'text', op: 'insert', text: ' and a tablet' }
+// ]
+
+// What is in sight while "Build" (node 4) is folded
+const { nodes } = parseDocument(after);
+const visible = visibleDiff(diff, { nodes, folded: [4], detailsHidden: [], tagsHidden: [] });
+console.log(visible.visible, visible.hidden, visible.closed);
+// 2 2 [ { id: 4, added: 1, changed: 1, moved: 0, removed: 0 } ]
+```
+
+### The input
+
+Each side is the source text, or a `DiffInput` when the document points to other files. markdag never reads a file, so pass their contents for each side, keyed by the path exactly as written in the document:
+
+| Field | Meaning |
+| --- | --- |
+| `source` | The source text |
+| `types` | The files of `markdag.types.$ref`, as in [Tag types from other files](#tag-types-from-other-files) |
+| `icons` | The files of `markdag.icons.$ref`, as in [Logo aliases from other files](#logo-aliases-from-other-files) |
+| `logos` | The SVG text of the logos written as relative paths (`{ './logo.svg': '<svg ...' }`). A logo is compared only when both sides pass it, and other keys (`set:name`) are not used |
+
+**Keep the earlier version yourself.** markdag does not remember what it drew before. When a document is updated several times before the reader looks at it, the version drawn last is not the one to compare with: keep the whole `DiffInput` (the source and the contents of its files) of the version the reader last saw, and pass it as `base`. Keep it also to draw what is gone: `diff` holds the ids and the first lines of removed nodes, not their contents. `parseDocument` and `buildModel` on the source of `base` give those, looked up by `baseId`.
+
+Comparing does not fail. A document whose frontmatter cannot be read is compared as markdag reads it, and the change shows up in `diagnostics`. Only an input of the wrong shape throws `MarkdagError` (`code` `invalid-input`), and a call before `init` throws `WasmNotReadyError`.
+
+### `DocumentDiff`
+
+| Field | Meaning |
+| --- | --- |
+| `nodes` | The nodes that were added, moved or changed (`NodeDiff`), in the order of the later document. Unchanged nodes are not listed |
+| `removed` | The nodes that are gone (`RemovedNode`), in the order of the earlier document. When a branch is removed, every node in it is listed |
+| `relations` | `{ added, removed, changed, unchanged }`. `index` is the position in `GraphModel.relations`: of the later model for `added` and `changed` (only the kind changed), of the earlier model for `removed`. `unchanged` is a count |
+| `frontmatter` | The values that differ, each with its `path` (`['markdag', 'relations', 'depends', 1]`). Without `from` the value was added, without `to` it was removed |
+| `definitions` | The groups, tag keys and logo aliases that differ after the `$ref` files are merged. `groupOrder` is set when the groups that are in both documents are defined in another order (which frame is the outer one can change) |
+| `external` | The files whose contents differ, or that only one side uses: `{ kind: 'types' \| 'icons' \| 'logo', ref, status }` |
+| `diagnostics` | `added` and `resolved` diagnostics. One that only moved to another line is in neither |
+| `matches` | `[baseId, id]` of every paired node, in the order of the later document |
+| `summary` | The counts. `added`, `removed`, `changed` and `moved` count nodes; containers without a name (a list that is a node of its own) are left out when they are added or removed (`counted` is `false`) |
+| `sourceChanged` | The source text differs, also when nothing in the diagram does |
+| `limited` | The documents were too large to compare everything finely, so a node that was moved or changed can be reported as removed and added. 1,000 nodes with all names different stay below the limit |
+
+A `NodeDiff` has `id` (in the later document), `baseId` (in the earlier one, `null` when added), `line` (1-based, in the later source), `label` (the first line), `kind`, `status` and `changes`. A node that was both moved and changed has the status `moved`. Each entry of `changes` is `{ kind, surface }`, where `surface` is the place that shows the change: `node`, `details`, `tags`, or `none` when the diagram does not show it. The data of each change is in a field that is present only when there is one:
+
+| `changes[].kind` | Field | Meaning |
+| --- | --- | --- |
+| `content` | `content` | The text that differs, as `parts` in one sequence. The parts that are `equal` or `insert` make up the later text, those that are `equal` or `delete` the earlier one. `open` and `close` parts mark paragraphs, list items, table rows and cells; code blocks are compared by line |
+| `format` | `format` | The text is the same and only the decoration differs (`*a*` and `**a**`): the HTML before and after |
+| `details` | `details` | `lines` compares the source lines, `content` the drawn text. `format` is there when the drawn text is the same and only the decoration or the target of a link differs: the HTML of the details before and after |
+| `task` | `task` | `from` and `to`, each a task state or `null` (not a task) |
+| `tag` | `tags` | One entry for each key, with the values added and removed |
+| `group` | `groups` | `own` is the membership written for the node (`%name`, `members`), `effective` also has the groups inherited from its parents |
+| `icon` | `icons` | Logo aliases added, removed, or `redefined` (the alias or its SVG changed), one entry for each `surface` |
+| `node-kind` / `milestone` / `ref-id` / `fold` | `nodeKind` / `milestone` / `refId` / `fold` | `from` and `to`. `fold` is the mark for the first view: 0 for none, 1 for the node, 2 for the whole branch |
+
+`move` is set when `status` is `moved`: `kind` is `reparent` (another parent) or `reorder` (another place under the same parent), and `from` and `to` are places in the later diagram. `RemovedNode.at` is such a place too, so an application can draw a removed node where it was. A `Place` is `{ parent, after }`: the parent (`null` at the top level of the diagram), and the sibling just before it (`null` when it comes first among its siblings). When not `null`, each is `{ side, id, label }`; `side` is `base` when that node is itself gone, or is meant at its earlier place.
+
+### What is in sight
+
+`visibleDiff(diff, visibility)` splits the changes into those the diagram shows now and those it does not: changes in folded branches, changes in details or tags that are not shown, and changes that are never drawn (`surface` is `none`, such as `$id` and the fold mark). Call it again each time the fold state changes; it does not compare the documents again. `visibility` (`DiffVisibility`) describes the diagram of the later document:
+
+| Field of `DiffVisibility` | Meaning |
+| --- | --- |
+| `nodes` | The nodes with their parents: `parsed.nodes` as it is |
+| `folded` | The folded nodes: `view.getFolded()`, or the first argument of `onFoldChange` |
+| `detailsHidden` | The nodes that do not show their details in the box: those whose element has a `data-details` other than `always` |
+| `tagsHidden` | The nodes that do not show their tags in the box: those whose element has `data-tags="never"`, or `data-tags="hover"` or `"click"` with a `data-details` other than `always` (tags are drawn in the box next to details that are always shown) |
+
+Ids that are not in the document are ignored. The result (`VisibleDiff`):
+
+| Field of `VisibleDiff` | Meaning |
+| --- | --- |
+| `visible`, `hidden` | The number of nodes with a change in sight, and of those out of sight. Together they are `added + removed + changed + moved` of `summary` |
+| `closed` | For each folded branch, the counts of what is hidden in it, on the outermost folded node. Hidden changes outside folded branches are only in `hidden` |
+| `nodes` | The nodes in sight that have a change, with the changes that are `shown` and those that are `hidden` (a change in details that are not shown, for example) |
+| `removed`, `movedFrom` | The removed nodes, and the moved nodes, whose earlier place is in sight (ids in the earlier document) |
+| `relations` | The changed lines in sight. `index` points into `diff.relations[status]`. An end inside a folded branch is replaced by the node that stands for the branch, as the diagram does; a line whose two ends become the same node is left out |
+
+The types are exported from both entries: `DiffInput`, `DocumentDiff`, `NodeDiff`, `NodeKind`, `RemovedNode`, `NodeSide`, `NodeRef`, `Place`, `SetChange`, `ChangeKind`, `ChangeRef`, `ContentDiff`, `ContentPart`, `CodeLine`, `LineDiff`, `Op`, `RelationRef`, `RelationChange`, `ValueChange`, `KeyedChanges`, `DiffVisibility` and `VisibleDiff`.
+
+From the command line, `markdag diff` prints the same comparison (see [validation.md](validation.md#comparing-two-documents)).
+
 ## Driving the view
 
 Methods of `MarkdagView` (also reachable as `diagram.view`):
@@ -1139,7 +1248,7 @@ What the page does:
 - `styleUrls` of the parsed document are ignored: the page links no external stylesheet. Put what the document needs (KaTeX, Prism) into `css`.
 - When the page opens, it awaits `markdag.init()` (the embedded module) and then draws. If that fails, the reason is shown in the container and logged with `console.error`.
 - Diagnostics go to the developer console (`console.warn`), and the diagram handle is `window.markdagStandalone`.
-- Size: the core runtime is about 5.2 MB (1.8 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 49 KB, plus the embedded data. `docs/examples/notation.md` exports to 5.2 MB (1.8 MB gzipped).
+- Size: the core runtime is about 5.8 MB (2.1 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 49 KB, plus the embedded data. `docs/examples/notation.md` exports to 5.9 MB (2.1 MB gzipped).
 
 The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`; `destroy()` works as for [`render`](#one-diagram-per-container). It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
 

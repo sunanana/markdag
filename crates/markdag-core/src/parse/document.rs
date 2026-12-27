@@ -24,7 +24,8 @@ use crate::model::util::{
     js_to_string, js_trim, js_trim_end, scalar_value, to_u32,
 };
 use crate::types::{
-    NodeTag, OutlineNode, ParsedDocument, SourcePosition, TaskIcons, TaskInfo, TaskMark, TaskState,
+    LineRange, NodeTag, OutlineNode, ParsedDocument, SourcePosition, TaskIcons, TaskInfo, TaskMark,
+    TaskState,
 };
 
 // ==== 本番の前半: 前処理と注釈 (document.ts:89-176) と frontmatter (document.ts:272-277) ====
@@ -407,6 +408,26 @@ pub(super) fn read_frontmatter(content: &str) -> Option<FrontmatterInfo> {
 pub(super) struct ProbeFrontmatterResult {
     pub(super) frontmatter: JsValue,
     pub(super) extracted: bool,
+}
+
+/// ノードの行の範囲と同じ数え方で分けた、原文の行。本文は単独の \r でも行を分け、frontmatter は \n だけで分ける
+pub(crate) fn counted_lines(source: &str) -> Vec<&str> {
+    let lone_return = |rest: &str| !rest.starts_with('\n');
+    if !source.split('\r').skip(1).any(lone_return) {
+        return source.split('\n').collect();
+    }
+    let (offset, count) = read_frontmatter(source).map_or((0, 0), |info| (info.offset, info.lines));
+    let mut lines: Vec<&str> = source[..offset].split('\n').collect();
+    // 閉じの行が改行で終わらなくても、本文の 1 行目が範囲の数え方と同じ添字になるようにする
+    lines.resize(count, "");
+    let mut rest = &source[offset..];
+    while let Some(at) = rest.find(['\r', '\n']) {
+        lines.push(&rest[..at]);
+        let end = if rest[at..].starts_with("\r\n") { 2 } else { 1 };
+        rest = &rest[at + end..];
+    }
+    lines.push(rest);
+    lines
 }
 
 /// 原文: parseDocument の 272-277 (probe の frontmatter と extracted の判定)。前半と後半で分けて写すために切り出した
@@ -2060,12 +2081,13 @@ pub(crate) fn nameless_content(html: &str) -> String {
 // 詳細の引用ブロックに付ける印 (クラス)。描画の側は、この印で詳細を隠したり、その場に開いて見せたりする
 const DETAILS_CLASS: &str = "mdag-details";
 
-/// splitDetails の戻り値 (名前のない型。規則 4 章「関数名 + Result」)
+/// splitDetails の戻り値 (名前のない型。規則 4 章「関数名 + Result」)。lines は詳細にした引用ブロックの、原文の行の範囲
 #[derive(Debug, Clone, PartialEq)]
 struct SplitDetailsResult {
     html: String,
     plain: String,
     details: Option<String>,
+    lines: Vec<LineRange>,
 }
 
 /// 原文: splitDetails
@@ -2079,6 +2101,7 @@ fn split_details(html: &str, parts: &[ContentPart]) -> SplitDetailsResult {
     let mut marked = String::new();
     let mut plain = String::new();
     let mut details: Vec<String> = Vec::new();
+    let mut detail_lines: Vec<LineRange> = Vec::new();
     for part in parts {
         match part {
             ContentPart::Html(outside) => {
@@ -2086,12 +2109,19 @@ fn split_details(html: &str, parts: &[ContentPart]) -> SplitDetailsResult {
                 plain.push_str(outside);
             }
             // 生の HTML の閉じていない要素のあとの引用ブロックは、DOM ではその要素の中に入るので `:scope >` に当たらず、内容のまま
-            ContentPart::Quote { open, inner, close } if !is_top_level_after(&marked) => {
+            ContentPart::Quote {
+                open, inner, close, ..
+            } if !is_top_level_after(&marked) => {
                 let element = format!("{open}{inner}{close}");
                 marked.push_str(&element);
                 plain.push_str(&element);
             }
-            ContentPart::Quote { open, inner, close } => {
+            ContentPart::Quote {
+                open,
+                inner,
+                close,
+                lines,
+            } => {
                 // 開きのタグの終わりは open の最初の `>` (属性の値の `>` は文字参照になっている)。閉じは `</blockquote>` と後ろの改行
                 let (Some((tag, after_tag)), Some((_, after_element))) =
                     (open.split_once('>'), close.split_once('>'))
@@ -2115,6 +2145,7 @@ fn split_details(html: &str, parts: &[ContentPart]) -> SplitDetailsResult {
                     trim_serialized(&normalize_newlines(&format!("{after_tag}{inner}")))
                         .to_string(),
                 );
+                detail_lines.extend(lines.clone());
             }
         }
     }
@@ -2124,6 +2155,7 @@ fn split_details(html: &str, parts: &[ContentPart]) -> SplitDetailsResult {
             html: html.to_string(),
             plain: html.to_string(),
             details: None,
+            lines: Vec::new(),
         };
     }
     // body.innerHTML.trim(): DOM に読んだあとの直列化なので、CR は LF になっている
@@ -2131,6 +2163,7 @@ fn split_details(html: &str, parts: &[ContentPart]) -> SplitDetailsResult {
         html: trim_serialized(&normalize_newlines(&marked)).to_string(),
         plain: trim_serialized(&normalize_newlines(&plain)).to_string(),
         details: Some(details.join("\n")),
+        lines: detail_lines,
     }
 }
 
@@ -2289,6 +2322,7 @@ fn visit(
     parent: Option<u32>,
     depth: u32,
     nodes: &mut Vec<OutlineNode>,
+    quotes: &mut Vec<Option<DetailSource>>,
     scope: &VisitScope<'_>,
 ) {
     let id = to_u32(nodes.len() + 1);
@@ -2322,6 +2356,7 @@ fn visit(
         html,
         plain,
         details,
+        lines: own_detail_lines,
     } = if scope.extracted {
         split_details(&content, &parts)
     } else {
@@ -2329,6 +2364,7 @@ fn visit(
             html: content.clone(),
             plain: content,
             details: None,
+            lines: Vec::new(),
         }
     };
     let first_line = describe_first_line_with(&plain, scope.extracted);
@@ -2364,8 +2400,12 @@ fn visit(
         task,
         details,
     });
+    quotes.push((!own_detail_lines.is_empty()).then_some(DetailSource {
+        lines: own_detail_lines,
+        plain,
+    }));
     for child in &node.children {
-        visit(child, Some(id), depth + 1, nodes, scope);
+        visit(child, Some(id), depth + 1, nodes, quotes, scope);
     }
 }
 
@@ -2385,7 +2425,7 @@ pub(crate) fn body_icon_marks(original: &str) -> Vec<IconMark> {
     marks
 }
 
-/// parse_with_block_tags の戻り値 (名前のない型。規則 4 章「関数名 + Result」)。tags と list_numbers は nodes と同じ順
+/// parse_with_block_tags の戻り値 (名前のない型。規則 4 章「関数名 + Result」)。parsed のほかは nodes と同じ順
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ParseWithBlockTagsResult {
     pub(crate) parsed: ParsedDocument,
@@ -2393,29 +2433,49 @@ pub(crate) struct ParseWithBlockTagsResult {
     pub(crate) tags: Vec<Option<BlockTag>>,
     /// 番号付きのリストの項目の、内容の前に付けた番号 (開始の番号 + それまでの項目の数。図の名前の頭の番号)。ほかのノードは None
     pub(crate) list_numbers: Vec<Option<u64>>,
+    /// 項目が入っていた Markdown のリスト (文書の中で 1 つずつ違う番号)。ほかのノードは None
+    pub(crate) lists: Vec<Option<u32>>,
+    /// 詳細に読んだ引用ブロックの出どころ。詳細のないノードは None
+    pub(crate) quotes: Vec<Option<DetailSource>>,
 }
 
-/// 解析の結果と、ノードごとの要素の種類と番号付きの項目の数えた番号。
-/// 書き換えの層が、ノードの種類 (見出し、項目、容器、表とコードと画像、行を持たないルート) を見分け、原文の番号を図の番号にそろえるのに使う
+/// 詳細に読んだ引用ブロックの出どころ。書き出した HTML の文字からは、書き手が書いた同じ形の HTML と見分けられないので、
+/// 解析が切り分けたものを渡す
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DetailSource {
+    /// 引用ブロックの、原文の行の範囲 (文書の順)
+    pub(crate) lines: Vec<LineRange>,
+    /// 引用ブロックを除いた、ノードの内容の HTML
+    pub(crate) plain: String,
+}
+
+/// 解析の結果と、ノードごとの要素の種類、番号付きの項目の数えた番号、項目の入っていたリスト、詳細の出どころ。
+/// 書き換えの層が、ノードの種類 (見出し、項目、容器、表とコードと画像、行を持たないルート) を見分け、原文の番号を図の番号にそろえるのに使い、
+/// 差分の層が、消えた項目の元の場所を決めるのと、詳細を内容から分けて比べるのに使う
 pub(crate) fn parse_with_block_tags(original: &str) -> ParseWithBlockTagsResult {
-    let (parsed, _, BlockFacts { tags, list_numbers }) = parse_with_icon_marks(original);
+    let (parsed, _, facts) = parse_with_icon_marks(original);
     ParseWithBlockTagsResult {
         parsed,
-        tags,
-        list_numbers,
+        tags: facts.tags,
+        list_numbers: facts.list_numbers,
+        lists: facts.lists,
+        quotes: facts.quotes,
     }
 }
 
-// ノードごとの要素の種類と、番号付きの項目の数えた番号 (どちらも nodes と同じ順)
+// ノードごとの要素の種類と、番号付きの項目の数えた番号と、項目の入っていたリストと、詳細の出どころ (どれも nodes と同じ順)
 struct BlockFacts {
     tags: Vec<Option<BlockTag>>,
     list_numbers: Vec<Option<u64>>,
+    lists: Vec<Option<u32>>,
+    quotes: Vec<Option<DetailSource>>,
 }
 
-// 木を visit と同じ先行順にたどり、ノードごとの要素の種類と番号付きの項目の数えた番号を並べる
+// 木を visit と同じ先行順にたどり、ノードごとの要素の種類、番号付きの項目の数えた番号、項目の入っていたリストを並べる
 fn collect_block_facts(node: &OutlineTree, facts: &mut BlockFacts) {
     facts.tags.push(node.tag);
     facts.list_numbers.push(node.list_number);
+    facts.lists.push(node.list);
     for child in &node.children {
         collect_block_facts(child, facts);
     }
@@ -2470,10 +2530,13 @@ fn parse_with_icon_marks(original: &str) -> (ParsedDocument, Vec<IconMark>, Bloc
         icons: &icons,
     };
     let mut nodes: Vec<OutlineNode> = Vec::new();
-    visit(&outline.root, None, 1, &mut nodes, &scope);
+    let mut quotes = Vec::new();
+    visit(&outline.root, None, 1, &mut nodes, &mut quotes, &scope);
     let mut block_facts = BlockFacts {
+        quotes,
         tags: Vec::with_capacity(nodes.len()),
         list_numbers: Vec::with_capacity(nodes.len()),
+        lists: Vec::with_capacity(nodes.len()),
     };
     collect_block_facts(&outline.root, &mut block_facts);
 
@@ -2523,13 +2586,14 @@ enum HtmlToken {
 }
 
 // 閉じのタグを持たない要素 (HTML の仕様の void elements)
-const VOID_ELEMENTS: &[&str] = &[
+pub(crate) const VOID_ELEMENTS: &[&str] = &[
     "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
     "keygen", "link", "meta", "param", "source", "track", "wbr",
 ];
 // 中身をタグとして読まない要素 (RAWTEXT)。textarea と title は文字参照だけを読む (RCDATA)
-const RAW_TEXT_ELEMENTS: &[&str] = &["script", "style", "xmp", "iframe", "noembed", "noframes"];
-const RC_DATA_ELEMENTS: &[&str] = &["textarea", "title"];
+pub(crate) const RAW_TEXT_ELEMENTS: &[&str] =
+    &["script", "style", "xmp", "iframe", "noembed", "noframes"];
+pub(crate) const RC_DATA_ELEMENTS: &[&str] = &["textarea", "title"];
 
 // svg と math の中で HTML の要素として扱われ、外に出る開きのタグ (HTML の仕様の「in foreign content」の一覧と、color / face / size の属性を持つ font)。
 // 閉じの `</br>` と `</p>` も外に出る
@@ -2594,7 +2658,7 @@ const TABLE_PARTS: &[&str] = &[
 ];
 // button scope に p があれば閉じる開きのタグ。<table> は DOMParser (DOCTYPE がなく quirks mode) だけなら p を閉じないが、
 // 旧実装は先に cheerio (htmlparser2) が <table> で p を閉じて直列化し直すので、閉じる側に入れる (A-145)
-const CLOSES_P: &[&str] = &[
+pub(crate) const CLOSES_P: &[&str] = &[
     "table",
     "address",
     "article",
@@ -2637,7 +2701,7 @@ const CLOSES_P: &[&str] = &[
     "hr",
     "xmp",
 ];
-const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
+pub(crate) const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
 // 表の中で current node がこれらのとき、表の部品でない要素と文字は表の前に出される (foster parenting)
 const FOSTER_TARGETS: &[&str] = &["table", "tbody", "tfoot", "thead", "tr"];
 
@@ -3190,13 +3254,23 @@ const C1_REPLACEMENTS: &[(u32, char)] = &[
     (0x9F, '\u{0178}'),
 ];
 
-// 文字の中の文字参照を読む (HTML の仕様の character reference state。属性の値でなく文字の中の規則)
-fn decode_char_refs(text: &str) -> String {
+/// 文字の中の文字参照を読む (HTML の仕様の character reference state)
+pub(crate) fn decode_char_refs(text: &str) -> String {
+    decode_refs(text, false)
+}
+
+/// 属性の値の中の文字参照を読む。文字の中との違いは、セミコロンのない名前のあとに `=` か英数字が続けば、
+/// 参照として読まないこと (URL の `&lt=5` など)
+pub(crate) fn decode_attribute_refs(value: &str) -> String {
+    decode_refs(value, true)
+}
+
+fn decode_refs(text: &str, in_attribute: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((before, after)) = rest.split_once('&') {
         out.push_str(before);
-        match char_ref(after) {
+        match char_ref(after, in_attribute) {
             Some((decoded, next)) => {
                 out.push_str(&decoded);
                 rest = next;
@@ -3211,8 +3285,8 @@ fn decode_char_refs(text: &str) -> String {
     out
 }
 
-// `&` の後ろの文字参照 1 つ。読めなければ None (`&` は文字のまま)
-fn char_ref(after: &str) -> Option<(String, &str)> {
+/// `&` の後ろの文字参照 1 つを読んだ文字と、残り。読めなければ None (`&` は文字のまま)
+pub(crate) fn char_ref(after: &str, in_attribute: bool) -> Option<(String, &str)> {
     if let Some(number) = after.strip_prefix('#') {
         let (hex, digits_and_rest) = match number.strip_prefix(['x', 'X']) {
             Some(rest) => (true, rest),
@@ -3268,7 +3342,11 @@ fn char_ref(after: &str) -> Option<(String, &str)> {
         .iter()
         .filter(|(name, _, legacy)| *legacy && run.starts_with(name))
         .max_by_key(|(name, _, _)| name.len())?;
-    Some((value.to_string(), after.strip_prefix(name).unwrap_or(after)))
+    let next = after.strip_prefix(name).unwrap_or(after);
+    if in_attribute && next.starts_with(|c: char| c == '=' || c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((value.to_string(), next))
 }
 
 #[cfg(test)]
@@ -5338,6 +5416,7 @@ mod tests {
                 open: format!("{lead}{}", &quote[..open_end]),
                 inner: quote[open_end..close_start].to_string(),
                 close: quote[close_start..close_end].to_string(),
+                lines: None,
             });
             rest = &quote[close_end..];
         }
@@ -5386,7 +5465,8 @@ mod tests {
             SplitDetailsResult {
                 html: content.to_string(),
                 plain: content.to_string(),
-                details: None
+                details: None,
+                lines: Vec::new(),
             }
         );
         // 詳細を除いた内容には、要素の外の改行が残る (参照用のテキストだけに使う)
@@ -5597,7 +5677,8 @@ mod tests {
                 SplitDetailsResult {
                     html,
                     plain,
-                    details: Some(details)
+                    details: Some(details),
+                    lines: Vec::new(),
                 },
                 "{content:?}"
             );

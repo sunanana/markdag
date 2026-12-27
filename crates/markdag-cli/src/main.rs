@@ -2,6 +2,7 @@
 // サブコマンドごとの処理は別のモジュールに置き、ここは引数の読み取りと終了コードの受け渡しだけを受け持つ。
 // 引数の誤り (clap が知らせる) の終了コードは 2 で、docs/validation.md の「ファイルがない」と同じ扱いになる。
 mod check;
+mod diff;
 mod document;
 mod html;
 mod parse;
@@ -45,6 +46,16 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// 2 つの文書を比べ、図と設定の違いを stdout に出す。違いがあっても終了コードは 0、文書を読めなければ 2
+    Diff {
+        /// 前の文書。- は標準入力 (前と後の片方だけ)
+        base: PathBuf,
+        /// 後の文書。- は標準入力 (前と後の片方だけ)
+        next: PathBuf,
+        /// 差分のデータを JSON ({ "diff": ..., "visible": ... }) で出す
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -52,5 +63,6 @@ fn main() -> ExitCode {
         Command::Check { file } => check::run(&file),
         Command::Parse { file, json: _ } => parse::run(&file),
         Command::Html { file, output } => html::run(&file, output.as_deref()),
+        Command::Diff { base, next, json } => diff::run(&base, &next, json),
     }
 }

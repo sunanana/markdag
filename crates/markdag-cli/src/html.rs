@@ -19,16 +19,15 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
-use markdag_core::model::icon_uses::document_icon_defs;
-use markdag_core::model::model::{ModelOptions, build_model};
 use markdag_core::model::util::JsValue;
 use markdag_core::native::public_parsed;
 use markdag_core::parse::parse_document;
 use markdag_core::standalone::{StandaloneOptions, StandaloneRuntime, render_standalone_page};
-use markdag_core::types::{IconKind, ParsedDocument};
 use regex::Regex;
 
-use crate::document::{base_dir, load_icon_refs, load_type_refs, read_document, refs_of};
+use crate::document::{
+    base_dir, load_icon_refs, load_icon_svgs, load_type_refs, read_document, refs_of,
+};
 
 const CORE_RUNTIME: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -87,56 +86,11 @@ fn standalone_data(file: &Path, markdown: &str) -> JsValue {
         data.insert("iconAliases".to_string(), JsValue::Object(icon_aliases));
     }
     if !svgs.is_empty() {
-        data.insert("icons".to_string(), JsValue::Object(svgs));
+        let svgs = svgs.into_iter();
+        let svgs = svgs.map(|(path, svg)| (path, JsValue::String(svg)));
+        data.insert("icons".to_string(), JsValue::Object(svgs.collect()));
     }
     JsValue::Object(data)
-}
-
-// 文書が使うロゴのうち相対パスの SVG を、書かれたパスをキーにして集める。どの alias を使うかはモデルを組み立てて決める
-// (開いたページが組み立てるモデルと同じ types と icons.$ref を渡す)。
-// パスは文書のあるディレクトリからの相対で、types.$ref と同じく `..` で上に出るものも読む
-// (絶対パスと URL は alias の表の段で誤りになり、ここまで来ない)。
-// icons.$ref のファイルに書いた相対パスも、そのファイルの場所ではなく文書の場所から読む
-fn load_icon_svgs(
-    file: &Path,
-    parsed: &ParsedDocument,
-    types: IndexMap<String, JsValue>,
-    icon_aliases: IndexMap<String, JsValue>,
-) -> IndexMap<String, JsValue> {
-    let options = ModelOptions {
-        types: Some(types),
-        hook_refs: None,
-        icons: Some(icon_aliases),
-    };
-    // 使うのはモデルの表と対応だけで診断は捨てるので、原文を渡さない (渡すと本文の診断と印のために解析し直す)
-    let model = build_model(&parsed.nodes, &parsed.frontmatter, None, &options);
-    let base = base_dir(file);
-    let mut svgs = IndexMap::new();
-    for def in document_icon_defs(&parsed.nodes, &model) {
-        if def.kind != IconKind::Path || !is_svg_path(&def.ref_text) {
-            continue;
-        }
-        match fs::read(base.join(&def.ref_text)) {
-            Ok(bytes) => {
-                let svg = String::from_utf8_lossy(&bytes).into_owned();
-                svgs.insert(def.ref_text, JsValue::String(svg));
-            }
-            Err(error) => {
-                eprintln!(
-                    "ロゴのファイルを読めませんでした: {}: {error}",
-                    def.ref_text
-                )
-            }
-        }
-    }
-    svgs
-}
-
-// 拡張子が .svg (大文字と小文字を同一視) のパスか。alias の表は SVG 以外のパスを誤りにしているが、読む前にもう一度確かめる
-fn is_svg_path(reference: &str) -> bool {
-    Path::new(reference)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
 }
 
 // markdag.hooks.$ref が指す JavaScript のソースを、書かれたパスをキーにして集める
@@ -195,15 +149,5 @@ mod tests {
             data.get("types").map(js_json_stringify).as_deref(),
             Some("{\"none.yaml\":null}")
         );
-    }
-
-    #[test]
-    fn only_svg_extensions_are_read() {
-        for name in ["./a.svg", "../x/a.SVG", "a/b.Svg"] {
-            assert!(is_svg_path(name), "{name}");
-        }
-        for name in ["./a.png", "./a.svg.png", "./svg", "./a.svgz"] {
-            assert!(!is_svg_path(name), "{name}");
-        }
     }
 }

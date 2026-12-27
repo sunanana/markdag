@@ -16,7 +16,8 @@ use super::tasks::can_toggle;
 use crate::model::model::{ModelOptions, build_model};
 use crate::model::util::JsValue;
 use crate::parse::{
-    BlockTag, ParseWithBlockTagsResult, is_mark_line, parse_with_block_tags, trailing_marks,
+    BlockTag, DetailSource, ParseWithBlockTagsResult, is_mark_line, parse_with_block_tags,
+    trailing_marks,
 };
 use crate::types::{
     GraphModel, InspectNodeResult, NodeKind, NodeTarget, OutlineNode, ParsedDocument,
@@ -47,11 +48,13 @@ static QUOTE_LINES: LazyLock<Regex> = LazyLock::new(|| {
 pub(super) const BOM: char = '\u{FEFF}';
 
 /// 解析し直した原文。行 (split('\n')) と解析の結果と、ノードごとの要素の種類と番号付きの項目の数えた番号 (nodes と同じ順)
-pub(super) struct ParsedSource<'s> {
+pub(crate) struct ParsedSource<'s> {
     pub(super) lines: Vec<&'s str>,
-    pub(super) parsed: ParsedDocument,
+    pub(crate) parsed: ParsedDocument,
     tags: Vec<Option<BlockTag>>,
     list_numbers: Vec<Option<u64>>,
+    lists: Vec<Option<u32>>,
+    quotes: Vec<Option<DetailSource>>,
 }
 
 /// ノードの 1 行目を分けたもの。lead、body、rest、carriage をつなげると行に戻る
@@ -79,17 +82,21 @@ pub(super) struct FirstLine<'s> {
 }
 
 impl<'s> ParsedSource<'s> {
-    pub(super) fn read(source: &'s str) -> Self {
+    pub(crate) fn read(source: &'s str) -> Self {
         let ParseWithBlockTagsResult {
             parsed,
             tags,
             list_numbers,
+            lists,
+            quotes,
         } = parse_with_block_tags(source);
         ParsedSource {
             lines: source.split('\n').collect(),
             parsed,
             tags,
             list_numbers,
+            lists,
+            quotes,
         }
     }
 
@@ -108,18 +115,24 @@ impl<'s> ParsedSource<'s> {
         self.parsed.nodes.get(index).filter(|node| node.id == id)
     }
 
-    pub(super) fn tag_of(&self, node: &OutlineNode) -> Option<BlockTag> {
+    pub(crate) fn tag_of(&self, node: &OutlineNode) -> Option<BlockTag> {
         let index = (node.id as usize).checked_sub(1)?;
         self.tags.get(index).copied().flatten()
     }
 
     /// 番号付きのリストの項目の、解析が数えた番号 (開始の番号 + それまでの項目の数。図の名前の頭の番号)。ほかのノードは None
-    pub(super) fn list_number(&self, node: &OutlineNode) -> Option<u64> {
+    pub(crate) fn list_number(&self, node: &OutlineNode) -> Option<u64> {
         let index = (node.id as usize).checked_sub(1)?;
         self.list_numbers.get(index).copied().flatten()
     }
 
-    pub(super) fn kind_of(&self, node: &OutlineNode) -> NodeKind {
+    /// 項目が入っていた Markdown のリスト (原文の中で 1 つずつ違う番号)。ほかのノードは None
+    pub(crate) fn list_of(&self, node: &OutlineNode) -> Option<u32> {
+        let index = (node.id as usize).checked_sub(1)?;
+        self.lists.get(index).copied().flatten()
+    }
+
+    pub(crate) fn kind_of(&self, node: &OutlineNode) -> NodeKind {
         match self.tag_of(node) {
             None => NodeKind::Root,
             Some(BlockTag::Heading(_)) => NodeKind::Heading,
@@ -294,15 +307,32 @@ impl<'s> ParsedSource<'s> {
             .detail_lines(node)
             .into_iter()
             .filter_map(|index| self.lines.get(index as usize))
-            .map(|line| {
-                let content = split_carriage(line).0.trim_start_matches([' ', '\t']);
-                match content.strip_prefix('>') {
-                    Some(after) => after.strip_prefix(' ').unwrap_or(after),
-                    None => content,
-                }
-            })
+            .map(|line| without_quote_mark(line))
             .collect();
         (!rows.is_empty()).then(|| rows.join("\n"))
+    }
+
+    /// 解析が詳細に読んだ引用ブロックの原文。印の外し方は details_of と同じで、行は解析のときの範囲から取る
+    /// (引用に見えるだけの行と、HTML の中の属性は読まない)。lines は、範囲と同じ数え方で分けた原文の行
+    pub(crate) fn quoted_text(&self, node: &OutlineNode, lines: &[&str]) -> Option<String> {
+        let rows: Vec<&str> = (self.quotes_of(node)?.lines.iter())
+            .filter_map(|range| lines.get(range.start as usize..range.end as usize))
+            .flatten()
+            .filter(|line| !is_blank(line))
+            .map(|line| without_quote_mark(line))
+            .collect();
+        (!rows.is_empty()).then(|| rows.join("\n"))
+    }
+
+    /// 詳細を除いた、ノードの内容の HTML
+    pub(crate) fn html_without_details<'n>(&'n self, node: &'n OutlineNode) -> &'n str {
+        self.quotes_of(node)
+            .map_or(&node.html, |quotes| &quotes.plain)
+    }
+
+    fn quotes_of(&self, node: &OutlineNode) -> Option<&DetailSource> {
+        let index = (node.id as usize).checked_sub(1)?;
+        self.quotes.get(index)?.as_ref()
     }
 
     /// 詳細の行の添字 (文書の順)。項目は、1 行目のあと最初の子の前にある引用の行 (フェンスの中は除く) と、
@@ -361,6 +391,15 @@ impl<'s> ParsedSource<'s> {
         self.lines
             .get(index as usize)
             .is_some_and(|line| FENCE.is_match(split_carriage(line).0))
+    }
+}
+
+// 引用の行から、字下げと `>` とそのあとの空白 1 つを外したもの。`>` のない続きの行は、行頭の空白だけを外す
+fn without_quote_mark(line: &str) -> &str {
+    let content = split_carriage(line).0.trim_start_matches([' ', '\t']);
+    match content.strip_prefix('>') {
+        Some(after) => after.strip_prefix(' ').unwrap_or(after),
+        None => content,
     }
 }
 

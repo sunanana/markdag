@@ -1,5 +1,6 @@
 // サブコマンドが共有する文書の読み込み。文書のファイルと、frontmatter の markdag.<key>.$ref が指すファイルを
 // 文書のあるディレクトリからの相対で読む (ライブラリはファイルを読まないので、呼び出し側のこの crate が読む)。
+// 文書が使うロゴの SVG も、同じ場所から読む。
 // $ref の取り出し方は Node の check (scripts/check.ts の refsOf) と同じ規則にする。
 
 use std::fs;
@@ -7,8 +8,11 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
+use markdag_core::model::icon_uses::document_icon_defs;
+use markdag_core::model::model::{ModelOptions, build_model};
 use markdag_core::model::util::JsValue;
 use markdag_core::parse::parse_yaml;
+use markdag_core::types::{IconKind, ParsedDocument};
 use regex::Regex;
 
 // Node の check が frontmatter を切り出す形 (文書の解析が frontmatter を切り出す規則とは別。閉じの行のあとに改行が要る)
@@ -86,6 +90,53 @@ fn load_yaml_refs(file: &Path, markdown: &str, key: &str) -> IndexMap<String, Js
     loaded
 }
 
+/// 文書が使うロゴのうち相対パスの SVG を、書かれたパスをキーにして集める。どの alias を使うかはモデルを組み立てて決める
+/// (開いたページが組み立てるモデルと同じ types と icons.$ref を渡す)。
+/// パスは文書のあるディレクトリからの相対で、types.$ref と同じく `..` で上に出るものも読む
+/// (絶対パスと URL は alias の表の段で誤りになり、ここまで来ない)。
+/// icons.$ref のファイルに書いた相対パスも、そのファイルの場所ではなく文書の場所から読む
+pub fn load_icon_svgs(
+    file: &Path,
+    parsed: &ParsedDocument,
+    types: IndexMap<String, JsValue>,
+    icon_aliases: IndexMap<String, JsValue>,
+) -> IndexMap<String, String> {
+    let options = ModelOptions {
+        types: Some(types),
+        hook_refs: None,
+        icons: Some(icon_aliases),
+    };
+    // 使うのはモデルの表と対応だけで診断は捨てるので、原文を渡さない (渡すと本文の診断と印のために解析し直す)
+    let model = build_model(&parsed.nodes, &parsed.frontmatter, None, &options);
+    let base = base_dir(file);
+    let mut svgs = IndexMap::new();
+    for def in document_icon_defs(&parsed.nodes, &model) {
+        if def.kind != IconKind::Path || !is_svg_path(&def.ref_text) {
+            continue;
+        }
+        match fs::read(base.join(&def.ref_text)) {
+            Ok(bytes) => {
+                let svg = String::from_utf8_lossy(&bytes).into_owned();
+                svgs.insert(def.ref_text, svg);
+            }
+            Err(error) => {
+                eprintln!(
+                    "ロゴのファイルを読めませんでした: {}: {error}",
+                    def.ref_text
+                )
+            }
+        }
+    }
+    svgs
+}
+
+// 拡張子が .svg (大文字と小文字を同一視) のパスか。alias の表は SVG 以外のパスを誤りにしているが、読む前にもう一度確かめる
+fn is_svg_path(reference: &str) -> bool {
+    Path::new(reference)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +172,15 @@ mod tests {
         // 閉じの行のあとに改行がない frontmatter は、Node の check も読まない
         assert!(refs_of("---\nmarkdag:\n  types:\n    $ref: t.yaml\n---", "types").is_empty());
         assert!(refs_of("---\nmarkdag: [\n---\n", "types").is_empty());
+    }
+
+    #[test]
+    fn only_svg_extensions_are_read() {
+        for name in ["./a.svg", "../x/a.SVG", "a/b.Svg"] {
+            assert!(is_svg_path(name), "{name}");
+        }
+        for name in ["./a.png", "./a.svg.png", "./svg", "./a.svgz"] {
+            assert!(!is_svg_path(name), "{name}");
+        }
     }
 }

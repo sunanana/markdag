@@ -892,6 +892,16 @@ pub fn build_model(
     markdown: Option<&str>,
     extra: &ModelOptions,
 ) -> GraphModel {
+    build_model_with_own_groups(nodes, frontmatter, markdown, extra).0
+}
+
+/// グラフと、ノードごとの直接決まる所属 (本文の %名前 と members の指定。祖先から受け継いだ分は入らない)
+pub(crate) fn build_model_with_own_groups(
+    nodes: &[OutlineNode],
+    frontmatter: &JsValue,
+    markdown: Option<&str>,
+    extra: &ModelOptions,
+) -> (GraphModel, IndexMap<u32, IndexSet<String>>) {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let mut resolver = Resolver::new(nodes);
     let locator = FrontmatterLocator::new(markdown);
@@ -1686,7 +1696,7 @@ pub fn build_model(
         diagnostics.extend(crate::parse::body_diagnostics(markdown));
     }
 
-    GraphModel {
+    let model = GraphModel {
         details_mode,
         legend,
         legend_position,
@@ -1712,7 +1722,8 @@ pub fn build_model(
         editor,
         direction,
         diagnostics,
-    }
+    };
+    (model, direct)
 }
 
 /// markdag の下の editor を読む。使えない値の欄だけを既定にし、ほかの欄は読む (診断はスキーマの検証が出す)

@@ -76,6 +76,7 @@ export const EXAMPLES: Array<ExampleSpec<keyof typeof GIVENS>> = [
     { doc: USAGE, heading: 'Hooks and rules without `render`', given: ['container', 'markdownText', 'showTransient', 'saveFoldState', 'hookRefs'] },
     { doc: USAGE, heading: 'Tag types from other files', given: ['buildModel', 'parsed', 'source', 'parseYaml', 'readTextFile', 'resolve', 'documentDir'] },
     { doc: USAGE, heading: 'Logo aliases from other files', given: ['buildModel', 'parsed', 'source', 'parseYaml', 'readTextFile', 'resolve', 'documentDir'] },
+    { doc: USAGE, heading: 'Comparing two documents', given: [], run: { notes: 0 } },
     { doc: USAGE, heading: REWRITING, given: [], run: { notes: 1 } },
     { doc: USAGE, heading: 'Building an editing layer on the view', given: ['container', 'markdownText'] },
     { doc: USAGE, heading: 'Logos', given: [], sameAs: { IconResolver: "import('markdag').IconResolver" } },
@@ -97,6 +98,9 @@ export const EXAMPLES: Array<ExampleSpec<keyof typeof GIVENS>> = [
 const RENDER = '`render(container, markdown, options?)`';
 const MOUNT_EDITOR = '`mountEditor(container, markdown, options?)`';
 const OPTION_COLUMNS = ['Option', 'Type', 'Default', 'Meaning'];
+
+// 変化の種類ごとの、NodeDiff の欄の名前。種類と欄の名前は揃っていないので、ここで組にする
+const CHANGE_FIELDS = "{ 'node-kind': 'nodeKind'; content: 'content'; format: 'format'; details: 'details'; task: 'task'; tag: 'tags'; group: 'groups'; icon: 'icons'; milestone: 'milestone'; 'ref-id': 'refId'; fold: 'fold' }";
 
 // 1 列目の名前を公開の型と比べる表。使い方の文書の表は、ここか下の「照合しない表」のどちらかに必ず入れる
 export const TABLES: TableSpec[] = [
@@ -123,6 +127,17 @@ export const TABLES: TableSpec[] = [
     { heading: REWRITING, header: ['`code`', 'Meaning'], label: 'EditReasonCode', names: "import('markdag').EditReasonCode" },
     { heading: REWRITING, header: ['`code`', '`count`', 'Meaning'], label: 'EditNoteCode', names: "import('markdag').EditNoteCode" },
     { heading: REWRITING, header: ['Field', 'Meaning'], label: 'InspectNodeResult', names: "keyof import('markdag').InspectNodeResult" },
+    { heading: 'The input', header: ['Field', 'Meaning'], label: 'DiffInput', names: "keyof import('markdag').DiffInput" },
+    { heading: '`DocumentDiff`', header: ['Field', 'Meaning'], label: 'DocumentDiff', names: "keyof import('markdag').DocumentDiff" },
+    {
+        heading: '`DocumentDiff`',
+        header: ['`changes[].kind`', 'Field', 'Meaning'],
+        label: 'ChangeKind',
+        names: "import('markdag').ChangeKind",
+        fields: { column: 'Field', of: (name) => `Extract<keyof import('markdag').NodeDiff, (${CHANGE_FIELDS})['${name}']>` },
+    },
+    { heading: 'What is in sight', header: ['Field of `DiffVisibility`', 'Meaning'], label: 'DiffVisibility', names: "keyof import('markdag').DiffVisibility" },
+    { heading: 'What is in sight', header: ['Field of `VisibleDiff`', 'Meaning'], label: 'VisibleDiff', names: "keyof import('markdag').VisibleDiff" },
     { heading: 'Driving the view', header: ['Method', 'Meaning'], label: 'MarkdagView', names: "keyof import('markdag').MarkdagView" },
     { heading: 'View callbacks', header: ['Hook', 'When'], label: 'ViewHooks', names: "keyof import('markdag').ViewHooks" },
     { heading: 'The layout snapshot', header: ['Field of `PlacedEdge`', 'Meaning'], label: 'PlacedEdge', names: "keyof import('markdag').PlacedEdge" },

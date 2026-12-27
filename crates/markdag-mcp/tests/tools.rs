@@ -97,7 +97,12 @@ async fn server_info_and_three_tools_with_source_required() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["check_markdag", "get_writing_guide", "parse_markdag"]
+        [
+            "check_markdag",
+            "diff_markdag",
+            "get_writing_guide",
+            "parse_markdag"
+        ]
     );
 
     for name in ["check_markdag", "parse_markdag"] {

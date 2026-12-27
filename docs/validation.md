@@ -50,10 +50,100 @@ Files referenced by `markdag.types.$ref` are read relative to the document, not 
 
 Files referenced by `markdag.icons.$ref` are read relative to the document too, by both `npm run check` and `markdag check`. Neither command resolves the logos themselves (`set:name` or SVG files), so a missing logo file is not reported.
 
-Two more commands use the same parsing:
+Three more commands use the same parsing. `markdag diff` is described in [Comparing two documents](#comparing-two-documents); the other two are:
 
 - `markdag parse <file> --json` prints the result as one line of JSON, `{ "parsed": ..., "model": ... }`. `parsed` has the shape returned by `parseDocument`. `model` is the data returned by `buildModel`, except that `groupsOf` and `tagsOf` are arrays of `[nodeId, value]` pairs (a `Map` in JavaScript) and `hooks` is `{ declared, options, rules }` without functions. The diagnostics are in `model.diagnostics`. The exit code is 0, or 2 when the file cannot be read.
 - `markdag html <file> -o out.html` writes the same standalone page as `buildStandaloneHtml` (see [usage.md](usage.md#standalone-html)). Without `-o`, the page goes to stdout. JavaScript modules in `markdag.hooks.$ref` are read relative to the document and embedded as source, and they run in the browser that opens the page. Modules written in TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) and files that cannot be read are not embedded: a note is printed on stderr, and the page reports them as `hooks-unresolved`. The exit code is 2 when the document cannot be read or the page cannot be written.
+
+## Comparing two documents
+
+`markdag diff <base> <next>` compares an earlier and a later version of a document and prints what changed in the diagram and its settings. With this `before.md`:
+
+````markdown
+---
+markdag:
+    relations:
+        depends:
+            - Design --> Build
+---
+# Release
+
+## Design
+
+- [ ] Draw the screens
+- [ ] Pick the colors
+
+## Build
+
+- [ ] Login form #owner:alice
+- [ ] Test on a phone
+````
+
+and this `after.md`:
+
+````markdown
+---
+markdag:
+    relations:
+        depends:
+            - Design --> Build
+            - Draw the screens --> Login form
+---
+# Release
+
+## Design
+
+- [x] Draw the screens
+
+## Build
+
+- [/] Login form #owner:bob
+- [ ] Error messages
+- [ ] Test on a phone and a tablet
+````
+
+the command prints:
+
+```sh
+target/release/markdag diff before.md after.md
+```
+
+```
+追加 1 / 削除 1 / 変更 3 / 移動 0 / 線 +1 -0 / frontmatter 1
+表示中の差分 5 件 / 隠れている差分 0 件
+変更 #3 Draw the screens (12 行目)
+    タスク: todo → done
+変更 #5 (旧 #6) Login form (16 行目)
+    タスク: todo → doing
+    タグ: #owner:{+bob+}[-alice-]
+追加 #6 Error messages (17 行目)
+変更 #7 Test on a phone and a tablet (18 行目)
+    名前: Test on a phone{+ and a tablet+}
+削除 (旧 #4) Pick the colors (前の 12 行目)
+線 + 「Draw the screens」 → 「Login form」 (depends)
+frontmatter markdag.relations.depends[1]: なし → "Draw the screens --> Login form"
+```
+
+The labels are in Japanese:
+
+- The first line has the counts: 追加 (added), 削除 (removed), 変更 (changed) and 移動 (moved) nodes, 線 (relation lines, only the added and removed ones) and the frontmatter values that differ. The second line says how many of the changed nodes are in sight in the first view of the later document (表示中), and how many are not (隠れている): nodes in a folded branch, and nodes whose only changes are in details or tags that are not shown, or are never drawn (such as `$id` and the fold mark). `閉じた枝の中` lines count, out of the hidden ones, those in folded branches.
+- `#5 (旧 #6)` is the node's number in the later document, and its number in the earlier one when that is different. `16 行目` is the line in the later source; `前の 12 行目` is the line in the earlier source, for a removed node.
+- The indented lines say what changed: 名前 (name), 中身 (the lines below the name), 詳細 (details), タスク (task state), タグ (tags), グループ (groups), 場所 (the place, for a moved node) and so on. Text that moved from the name to the lines below it, or back, is in both 名前 and 中身. 中身 can say that only line or paragraph breaks differ (改行や段落の切れ目だけが違う); when something else in it changed too, the breaks are not mentioned. In a place, `先頭` is the start and `「a」の後ろ` is right after `a`. `(2 番目のリスト)` is the second of the lists directly under the same parent, and `(2 番目のリスト、「b」の次)` also names the last item of the list before it, and `(2 番目のリスト、旧 #5)` gives the number of the list when those names are the same too. `{+...+}` is text that was added, `[-...-]` text that was removed. A line that starts with `-` or `+` is the whole line as it was before or as it is now: a line of the details, a table row whose text moved to another column, a table row without text (空の行), or a code block without lines (空のコードブロック). `…` on a line of its own stands for unchanged lines between two changed ones. In a table row, ` | ` separates the cells, and a `|` inside a cell is written `\|`. 飾り and 詳細の飾り show the HTML before and after when the text is the same and only the decoration or the target of a link differs.
+- `線 +` and `線 -` are relation lines that were added and removed. `線の種類` is a line between the same two nodes whose kind changed (`線の種類 「a」 → 「b」: depends → chain`); it is not in the counts of the first line, which can read `線 +0 -0` above it. When other nodes of the same document have the same name as an end of the line, that end is written with the names above it, as many as it takes to tell them apart, and its number: `線 + 「Today / Check」(#3) → 「Release」 (depends)`. Removed lines use the names and numbers of the earlier document (`(旧 #3)`), the others those of the later one. `frontmatter` is one value by its path (`なし` = "none"; `.nan`, `.inf` and `-.inf` are written as in YAML, while `--json` has `null` for them), and `診断 +` and `診断 -` are diagnostics that appeared and that were resolved.
+- `差分はありません` means that nothing changed. When the source text differs without a difference in the diagram or its settings (blank lines, for example), or when only the way the items are split into lists differs, the same line says so in parentheses.
+- A last line that starts with `大きいので` means that the documents were too large to compare everything finely: a node that was moved or changed can appear as removed and added.
+
+Nodes are paired by `$id` first, then by name, then by how similar their text is, so a renamed or moved node is one entry. A node whose new name is not similar to the earlier one (`Login` renamed to `Authentication`, for example), or that was changed a lot while it moved, can be two entries, 削除 and 追加, also in a small document. To be sure that a node is paired, give it the same `$id` in both versions. The files in `markdag.types.$ref` and `markdag.icons.$ref`, and the SVG files of logos written as relative paths, are read relative to each document. A change in their contents is reported too; an SVG file that cannot be read is noted on stderr and not compared.
+
+One of the two can be `-` for the standard input, for example to compare with the committed version. Its relative paths are then read from the directory of the other document:
+
+```sh
+git show HEAD:docs/plan.md | target/release/markdag diff - docs/plan.md
+```
+
+`--json` prints one line of JSON instead, `{ "diff": ..., "visible": ... }`: `diff` is what `diffDocuments` returns, and `visible` is what `visibleDiff` returns for the first view of the later document (see [usage.md](usage.md#comparing-two-documents)).
+
+`diff` is not a check. The exit code is 0 whether or not there are differences, also when a document has errors, and 2 when a document cannot be read or the arguments are wrong.
 
 ## Reading the output
 
