@@ -6,6 +6,7 @@ import { createRenderBridge } from './bridge';
 import type { HookEvent, HookModule } from './model/hooks';
 import { renderDocument, type Diagnostic, type ModelOptions } from './model/model';
 import { toggleTask, type ParsedDocument } from './parse/document';
+import { givesCode, recordRedraw, type RedrawRecord, repeatsRedraw } from './parse/redraw-record';
 import { discard } from './run-all';
 import { attachSearch } from './search/attach';
 import styleSheet from './style.css?inline';
@@ -129,7 +130,15 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
         },
     });
 
+    // 描き直しの回数が呼び出し側のコードから見えうるなら、飾りを読めたあとの描き直しを 1 回も省かない
+    const watched = givesCode(hooks, hookRefs, [onChange, onFoldChange, onLayout, onTransform, onDiagnostic, onHookError, resolveIcon, ...Object.values(viewOptions)]);
+    // 飾りを読めたあとの描き直しで、最後に成功したものの記録。どの入口からの描画でも、始めるときに消す
+    let lastRedraw: RedrawRecord | null = null;
+    // 始めた描画の数
+    let draws = 0;
     const draw = (fit: boolean): Diagnostic[] => {
+        lastRedraw = null;
+        draws += 1;
         // 使うフックは文書の frontmatter が決めるので、まず原文を読んでフックをそろえる (解析と組み立ては 1 回の呼び出し)
         let { parsed, model } = renderDocument(source, { types, hookRefs, icons });
         // transformSource が原文を差し替えたときだけ、差し替えたほうで読み直す
@@ -153,10 +162,11 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
         diagnostics = [...model.diagnostics, ...notes];
         bridge.setDocument(parsed, model, fit);
         if (loadDecorators !== null && !view.destroyed) {
-            // 読めたら今の原文で描き直す (ズームとパンは保つ)。読み終える前に文書が差し替わっていても、描くのは最新の原文
+            // 読めたら今の原文で描き直す (ズームとパンは保つ)。読み終える前に文書が差し替わっていても、描くのは最新の原文。
+            // 同じ読み込みを待っていた描き直しが続くときは、1 つ目で済んでいれば重ねない
             void loadDecorators(parsed)
                 .then((loaded) => {
-                    if (loaded && !view.destroyed) redraw();
+                    if (loaded && !view.destroyed && !repeatsRedraw(lastRedraw)) redraw();
                 })
                 .catch((error: unknown) => console.error('markdag: 飾りのライブラリを読めませんでした', error));
         }
@@ -173,8 +183,12 @@ export function renderWith(container: HTMLElement, markdown: string, options: Re
     // 今の図と診断を残す (捕まえない Promise の拒否にしない)
     const redraw = (): void => {
         const previous = diagnostics;
+        const started = draws;
         try {
             draw(false);
+            const drawn = view.getDocument();
+            // 途中でほかの描画が走っていたら、残った図がこの描き直しのものと言えないので記録しない
+            if (!watched && draws === started + 1 && drawn !== null && drawn.model.hooks.hooks.length === 0) lastRedraw = recordRedraw(drawn.parsed);
         } catch (error) {
             diagnostics = previous;
             console.error('markdag: 飾りを読んだあとの描き直しに失敗しました。今の図を残します', error);

@@ -7,6 +7,8 @@
 // 線のつながり (届くかの判定) は、木の親から子への線と、解析し直したモデルの relations の線で見る (図に描かれる線と同じ)。
 // markdag キーのない文書には先に markdag: を (frontmatter のない文書には frontmatter ごと) 足し、参照の書き方は足したあとの原文で決める。
 // 書き足しと書いたあとの確かめは参照の書き直しの側が行う (名前で 1 つに決まらないノードは 1 行目の末尾に $n<番号> を足して指す)。
+use std::collections::HashSet;
+
 use indexmap::IndexMap;
 
 use super::blocks::ParsedSource;
@@ -83,6 +85,7 @@ pub(super) fn join_into(
     };
     // 合流先へもう線がある始点 (木の親を含む) と、合流先から届く始点 (自分自身を含む) を外す
     let edges = Edges::of(source, &before);
+    let reached = edges.reached_from(target_node.id);
     let (mut existing, mut cycle) = (0u32, 0u32);
     let kept: Vec<&OutlineNode> = nodes
         .into_iter()
@@ -90,7 +93,7 @@ pub(super) fn join_into(
             if edges.exists(node.id, target_node.id) {
                 existing += 1;
                 false
-            } else if edges.reaches(target_node.id, node.id) {
+            } else if reached.contains(&node.id) {
                 cycle += 1;
                 false
             } else {
@@ -255,20 +258,21 @@ impl Edges {
 
     /// from から線をたどって to へ届くか (from そのものは届くとする)
     fn reaches(&self, from: u32, to: u32) -> bool {
-        let mut seen = vec![from];
+        self.reached_from(from).contains(&to)
+    }
+
+    /// from から線をたどって届くノード (from そのものも入る)
+    fn reached_from(&self, from: u32) -> HashSet<u32> {
+        let mut seen: HashSet<u32> = HashSet::from([from]);
         let mut stack = vec![from];
         while let Some(current) = stack.pop() {
-            if current == to {
-                return true;
-            }
             for next in self.successors.get(&current).into_iter().flatten() {
-                if !seen.contains(next) {
-                    seen.push(*next);
+                if seen.insert(*next) {
                     stack.push(*next);
                 }
             }
         }
-        false
+        seen
     }
 }
 

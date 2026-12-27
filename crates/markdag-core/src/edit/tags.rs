@@ -11,6 +11,8 @@
 // タグを書くときだけ markdag: を足す (印が読まれていないのでタグはなく、外す操作は何も変えない)。
 // 書いたあとの原文を解析し直し、選んだノードのタグがねらいのキーと値の並びに読まれ、本文の形と、ほかのノードの印が変わらないことを確かめる
 // (リストの容器と 1 行目を分け合う最初の項目も、その行の印は項目だけが読む (容器は読まない) ので、ほかの項目と同じく書ける)。
+use std::collections::{HashMap, HashSet};
+
 use super::blocks::{ParsedSource, display_name, model_of, start_line};
 use super::frontmatter::Marking;
 use super::headings::with_atx_headings;
@@ -189,11 +191,12 @@ pub(super) fn selected<'s>(
 ) -> Result<(ParsedSource<'s>, Vec<OutlineNode>), EditSourceResult> {
     let before = ParsedSource::read(source);
     let mut nodes: Vec<OutlineNode> = Vec::with_capacity(targets.len());
+    let mut seen: HashSet<u32> = HashSet::with_capacity(targets.len());
     for target in targets {
         let Some(node) = before.find(target) else {
             return Err(refused(EditReasonCode::StaleNode, STALE_NODE));
         };
-        if !nodes.iter().any(|other| other.id == node.id) {
+        if seen.insert(node.id) {
             nodes.push(node.clone());
         }
     }
@@ -379,6 +382,7 @@ fn verified(
     else {
         return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
     };
+    let aim_of: HashMap<u32, &Vec<TagRow>> = aims.iter().map(|(id, aim)| (*id, aim)).collect();
     for old in &before.parsed.nodes {
         let Some(new) = correspondence
             .new_id(old.id)
@@ -386,10 +390,9 @@ fn verified(
         else {
             return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
         };
-        let expected = aims
-            .iter()
-            .find(|(id, _)| *id == old.id)
-            .map_or_else(|| tag_rows(&old.tags), |(_, aim)| aim.clone());
+        let expected = aim_of
+            .get(&old.id)
+            .map_or_else(|| tag_rows(&old.tags), |aim| (*aim).clone());
         let same_marks = tag_rows(&new.tags) == expected
             && new.groups == old.groups
             && new.ref_id == old.ref_id

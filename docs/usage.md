@@ -76,10 +76,10 @@ console.log(formatDiagnostics(model.diagnostics));
 
 With a bundler, `await init()` needs no configuration. `package.json` picks the entry by the `development` export condition:
 
-- Development (Vite's dev server, webpack with `mode: 'development'`, or Node with `--conditions=development`): the entries `dist/*.dev.js`, where `init()` decodes the embedded copy of `markdag.wasm`. Nothing depends on where the dev server puts the entry (Vite's dependency pre-bundling moves it), so no `optimizeDeps` setting is needed and no `.wasm` file is requested. The embedded copy adds about 5.5 MB to the development bundle.
+- Development (Vite's dev server, webpack with `mode: 'development'`, or Node with `--conditions=development`): the entries `dist/*.dev.js`, where `init()` decodes the embedded copy of `markdag.wasm`. Nothing depends on where the dev server puts the entry (Vite's dependency pre-bundling moves it), so no `optimizeDeps` setting is needed and no `.wasm` file is requested. The embedded copy adds about 5.9 MB to the development bundle.
 - Production and everything else without the `development` condition (Vite's `vite build`, webpack with `mode: 'production'`, plain Node): the entries write the location as `new URL('./markdag.wasm', import.meta.url)`, which bundlers recognize as an asset. The build copies `markdag.wasm` into the output as a separate file (Vite: `assets/markdag-<hash>.wasm`, webpack: `<hash>.wasm`), rewrites the URL, and does not include the embedded copy.
 
-Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 5.9 MB in production too.
+Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 6.3 MB in production too.
 
 To load `markdag.wasm` from somewhere else, pass its URL to `init`. The file is exported as `markdag/markdag.wasm`: in Vite, `import wasmUrl from 'markdag/markdag.wasm?url'`; in webpack, `new URL('markdag/markdag.wasm', import.meta.url)`.
 
@@ -99,7 +99,7 @@ The files of this package that a page requests depend on the entry. The table is
 
 In a production build (Vite's `vite build`, webpack with `mode: 'production'`), the bundler merges the JavaScript of the ES module entries into its own files and keeps `markdag.wasm` as a separate one. The stylesheet in all of these, and in `dist/style.css`, has no comments and no whitespace between rules and declarations. Its rules and values are the same as in `src/style.css` of the repository.
 
-**Compression.** Serve `markdag.wasm` compressed: it is about 4.2 MB, 1.45 MB with gzip and 0.99 MB with brotli. With the matching `Content-Encoding` header the browser decompresses it, and the call to `init` stays the same. Choose the encoding from the `Accept-Encoding` header of the request: Safari does not list `br` over plain HTTP.
+**Compression.** Serve `markdag.wasm` compressed: it is about 4.4 MB, 1.55 MB with gzip and 1.04 MB with brotli. With the matching `Content-Encoding` header the browser decompresses it, and the call to `init` stays the same. Choose the encoding from the `Accept-Encoding` header of the request: Safari does not list `br` over plain HTTP.
 
 **Content type.** Serve `markdag.wasm` as `Content-Type: application/wasm`, with nothing after it. With another type, no type, or a parameter (`application/wasm; charset=utf-8`), the promise of `init` rejects with a `TypeError` about the MIME type, and `init` does not try another way to load the file. If you cannot change the server, pass the bytes, which are not checked for a type:
 
@@ -1248,7 +1248,7 @@ What the page does:
 - `styleUrls` of the parsed document are ignored: the page links no external stylesheet. Put what the document needs (KaTeX, Prism) into `css`.
 - When the page opens, it awaits `markdag.init()` (the embedded module) and then draws. If that fails, the reason is shown in the container and logged with `console.error`.
 - Diagnostics go to the developer console (`console.warn`), and the diagram handle is `window.markdagStandalone`.
-- Size: the core runtime is about 5.8 MB (2.1 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 49 KB, plus the embedded data. `docs/examples/notation.md` exports to 5.9 MB (2.1 MB gzipped).
+- Size: the core runtime is about 6.2 MB (2.2 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 49 KB, plus the embedded data. `docs/examples/notation.md` exports to 6.3 MB (2.2 MB gzipped).
 
 The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`; `destroy()` works as for [`render`](#one-diagram-per-container). It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
 

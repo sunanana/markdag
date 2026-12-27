@@ -556,27 +556,8 @@ pub fn edit_distance(a: &[char], b: &[char]) -> usize {
 /// 原文: closest。書き間違いらしい入力に対して、いちばん近い候補を 1 つ返す。離れた候補しかなければ None。
 /// 同じ距離の候補が複数あれば、先に現れたものが勝つ
 pub fn closest<S: AsRef<str>>(input: &str, candidates: &[S]) -> Option<String> {
-    // 規則 2.2「[...s] は chars().collect::<Vec<char>>()」
-    let source: Vec<char> = input.chars().collect();
-    // 規則 2.1「Math.floor(a / b) は (a as f64 / b as f64).floor()」「Math.max は js_max」
-    let limit = if source.len() <= 2 {
-        1.0
-    } else {
-        js_max(1.0, (source.len() as f64 / 3.0).floor())
-    };
-    let mut best: Option<(&str, usize)> = None;
-    // 規則 2.3「Set<T> は IndexSet<T>」(new Set(candidates) の順で回す)
-    let unique: IndexSet<&str> = candidates.iter().map(AsRef::as_ref).collect();
-    for candidate in unique {
-        if candidate == input || candidate.is_empty() {
-            continue;
-        }
-        let score = edit_distance(&source, &candidate.chars().collect::<Vec<char>>());
-        if score as f64 <= limit && best.is_none_or(|(_, best_score)| score < best_score) {
-            best = Some((candidate, score));
-        }
-    }
-    best.map(|(text, _)| text.to_string())
+    let candidates: crate::model::nearest::Candidates = candidates.iter().collect();
+    candidates.closest(input)
 }
 
 // ---- JS の癖を写す helper (規則書 2 章が中身の仕様。4 章の一覧) ----

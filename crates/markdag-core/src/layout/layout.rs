@@ -327,17 +327,20 @@ pub fn layout_graph_framed(
     }
     let mut nodes: IndexMap<u32, PlacedNode> = IndexMap::new();
     for id in order {
-        let Some(flex_node) = rest.shift_remove(&id) else {
+        let Some(flex_node) = rest.get(&id) else {
             continue;
         };
         let node = get(id)?;
         nodes.insert(
             id,
-            placed_node(graph, node, &flex_node, gap_of(id), &options),
+            placed_node(graph, node, flex_node, gap_of(id), &options),
         );
     }
     // L0 でたどれないノード (壊れた入力) も落とさず、layout_placement の順で後ろに足す
     for (id, flex_node) in rest {
+        if nodes.contains_key(&id) {
+            continue;
+        }
         let node = get(id)?;
         nodes.insert(
             id,

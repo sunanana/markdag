@@ -5,13 +5,16 @@
 // (行き先が入れ子の見出しでも替える。ただし上の見出しも join の行き先なら、その見出しの下に残す)。
 // 行き先の兄弟の方向の位置は、行き先へ入る組の共通の親たちの共通の祖先 (錨) にそろえる。
 // 集約点を置く枠と、集約点のいる範囲は、枠と範囲の木ができたあとで埋める。
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::layout::frames::{Frame, FrameBlocks};
+use crate::layout::layout_tree::LayoutTree;
+use crate::layout::member_sets::Holders;
 use crate::layout::project::{VisibleEdgeKind, VisibleGraph};
+use crate::layout::range_tables::RangeTables;
 use crate::layout::ranges::RangeTree;
 use crate::types::{Direction, LayoutInput};
 
@@ -181,18 +184,17 @@ pub fn place_after_common_parent_unless(
     let mut decided: HashSet<u32> = HashSet::new();
     let mut stayed: HashSet<u32> = HashSet::new();
     let joined = joined_headings(graph, aggregates);
-    let mut ordered: Vec<&JoinAggregate> = aggregates.iter().collect();
-    ordered.sort_by_key(|aggregate| (joined[&aggregate.target].len(), aggregate.origin));
-    for aggregate in ordered {
+    let mut tree = LayoutTree::new(&graph.layout_parent);
+    for aggregate in outside_first(aggregates, &joined) {
         if !decided.insert(aggregate.target) {
             continue;
         }
-        if !moves_target(graph, aggregate) {
+        if !moves_target(graph, &tree, aggregate) {
             continue;
         }
-        let follows_heading = joined[&aggregate.target]
-            .iter()
-            .any(|&heading| !is_layout_descendant(graph, aggregate.common_parent, heading));
+        let follows_heading = joined[&aggregate.target].iter().any(|&heading| {
+            !tree.is_descendant(&graph.layout_parent, aggregate.common_parent, heading)
+        });
         if follows_heading {
             stayed.insert(aggregate.target);
             continue;
@@ -203,11 +205,23 @@ pub fn place_after_common_parent_unless(
             stayed.insert(aggregate.target);
             continue;
         }
-        graph
-            .layout_parent
-            .insert(aggregate.target, aggregate.common_parent);
+        tree.set_parent(
+            &mut graph.layout_parent,
+            aggregate.target,
+            aggregate.common_parent,
+        );
     }
     stayed
+}
+
+// 上にいる行き先の見出し (joined) の少ない順、同じなら origin の順
+fn outside_first<'a>(
+    aggregates: &'a [JoinAggregate],
+    joined: &IndexMap<u32, Vec<u32>>,
+) -> Vec<&'a JoinAggregate> {
+    let mut ordered: Vec<&JoinAggregate> = aggregates.iter().collect();
+    ordered.sort_by_key(|aggregate| (joined[&aggregate.target].len(), aggregate.origin));
+    ordered
 }
 
 // 集約の行き先ごとの、上の見出し (Markdown の木の祖先) のうち join の行き先でもあるもの。
@@ -234,13 +248,13 @@ fn joined_headings(graph: &VisibleGraph, aggregates: &[JoinAggregate]) -> IndexM
 }
 
 // 組が配置上の親を替える条件に当たるか (行き先と共通の親がルートでも同じでもなく、閉路にならない)
-fn moves_target(graph: &VisibleGraph, aggregate: &JoinAggregate) -> bool {
+fn moves_target(graph: &VisibleGraph, tree: &LayoutTree, aggregate: &JoinAggregate) -> bool {
     let (target, parent) = (aggregate.target, aggregate.common_parent);
     target != graph.root_id
         && parent != graph.root_id
         && parent != target
         && graph.layout_parent.contains_key(&target)
-        && !is_layout_descendant(graph, parent, target)
+        && !tree.is_descendant(&graph.layout_parent, parent, target)
 }
 
 /// 行き先ごとの錨を埋める。place_after_common_parent のあとの graph で呼ぶ。
@@ -252,37 +266,27 @@ pub fn assign_anchors(
     stayed: &HashSet<u32>,
 ) {
     let tree_parent = tree_parents(graph);
+    let tree = LayoutTree::new(&graph.layout_parent);
     let mut parents: IndexMap<u32, Vec<u32>> = IndexMap::new();
     for aggregate in aggregates.iter() {
-        if !stayed.contains(&aggregate.target) && moves_target(graph, aggregate) {
+        if !stayed.contains(&aggregate.target) && moves_target(graph, &tree, aggregate) {
             parents
                 .entry(aggregate.target)
                 .or_default()
                 .push(aggregate.common_parent);
         }
     }
+    // 錨は行き先ごとに 1 つ。同じ行き先の組が多くても 1 回だけ求める
+    let anchors: HashMap<u32, u32> = parents
+        .into_iter()
+        .map(|(target, mut list)| {
+            let mut seen = HashSet::new();
+            list.retain(|&parent| seen.insert(parent));
+            (target, common_ancestor(&tree_parent, &list, graph.root_id))
+        })
+        .collect();
     for aggregate in aggregates.iter_mut() {
-        aggregate.anchor = parents
-            .get(&aggregate.target)
-            .map(|list| common_ancestor(&tree_parent, list, graph.root_id));
-    }
-}
-
-// node が ancestor 自身か、配置上の親をたどって ancestor に届くか
-fn is_layout_descendant(graph: &VisibleGraph, node: u32, ancestor: u32) -> bool {
-    let mut seen: HashSet<u32> = HashSet::from([node]);
-    let mut current = node;
-    loop {
-        if current == ancestor {
-            return true;
-        }
-        let Some(&parent) = graph.layout_parent.get(&current) else {
-            return false;
-        };
-        if !seen.insert(parent) {
-            return false;
-        }
-        current = parent;
+        aggregate.anchor = anchors.get(&aggregate.target).copied();
     }
 }
 
@@ -294,18 +298,15 @@ pub fn assign_aggregate_frames(
     frames: &[Frame],
     blocks: &FrameBlocks,
 ) {
+    if aggregates.is_empty() {
+        return;
+    }
+    let holders = Holders::of_blocks(frames, blocks);
     for aggregate in aggregates.iter_mut() {
-        aggregate.frame = blocks
-            .blocks
-            .iter()
-            .map(|block| block.frame)
-            .filter(|&index| {
-                let members = &frames[index].members;
-                // 見えない枠は集約点の場所を持たない
-                frames[index].drawn()
-                    && aggregate.sources.iter().all(|id| members.contains(id))
-                    && !members.contains(&aggregate.target)
-            })
+        aggregate.frame = holders
+            .holding_all(&aggregate.sources)
+            // 見えない枠は集約点の場所を持たない
+            .filter(|&index| frames[index].drawn() && !holders.holds(index, aggregate.target))
             // 箱の集合は入れ子か交わらないので、候補は入れ子の鎖。level が最も大きいものがいちばん外 (同じなら frames の前)
             .min_by_key(|&index| (std::cmp::Reverse(frames[index].level), index));
     }
@@ -314,11 +315,18 @@ pub fn assign_aggregate_frames(
 /// 集約点のいる範囲を埋める。frame があれば sources を全部含むいちばん内側の範囲、
 /// なければ sources と target を全部含むいちばん内側の範囲
 pub fn assign_point_ranges(aggregates: &mut [JoinAggregate], frames: &[Frame], ranges: &RangeTree) {
+    if aggregates.is_empty() {
+        return;
+    }
+    let holders = RangeTables::new(ranges).holders(frames);
     for aggregate in aggregates.iter_mut() {
         let mut ids = aggregate.sources.clone();
         if aggregate.frame.is_none() {
             ids.push(aggregate.target);
         }
-        aggregate.point_range = ranges.innermost_containing(frames, &ids);
+        aggregate.point_range = match &holders {
+            Some(holders) => holders.holding_all(&ids).next().unwrap_or(0),
+            None => ranges.innermost_containing(frames, &ids),
+        };
     }
 }

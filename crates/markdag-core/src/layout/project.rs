@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::limits::check_layout_number;
+use crate::model::cycle_check::CycleCheck;
 use crate::model::util::JsValue;
 use crate::types::{LayoutError, LayoutInput, RelationKind};
 
@@ -130,19 +131,21 @@ struct IncomingCandidate {
 pub fn compute_layout_parent_hints(
     input: &LayoutInput,
 ) -> IndexMap<u32, Vec<LayoutParentCandidate>> {
-    let mut hints = IndexMap::new();
-    for &target in &input.suppress_root_line {
-        let incoming: Vec<IncomingCandidate> = input
-            .relations
-            .iter()
-            .enumerate()
-            .filter(|(_, relation)| relation.target == target)
-            .map(|(relation_index, relation)| IncomingCandidate {
+    // 終点ごとの、そこへ来る relations (記述順)
+    let mut incoming_of: HashMap<u32, Vec<IncomingCandidate>> = HashMap::new();
+    for (relation_index, relation) in input.relations.iter().enumerate() {
+        incoming_of
+            .entry(relation.target)
+            .or_default()
+            .push(IncomingCandidate {
                 node: relation.source,
                 relation_index,
                 kind: relation.kind,
-            })
-            .collect();
+            });
+    }
+    let mut hints = IndexMap::new();
+    for &target in &input.suppress_root_line {
+        let incoming: &[IncomingCandidate] = incoming_of.get(&target).map_or(&[], Vec::as_slice);
         let others: Vec<IncomingCandidate> = incoming
             .iter()
             .filter(|candidate| candidate.kind != RelationKind::Depends)
@@ -297,16 +300,15 @@ pub fn project(input: &LayoutInput) -> Result<VisibleGraph, LayoutError> {
 
     // ツリーのエッジをすべて入れたグラフに、relations を記述順に 1 本ずつ足し、閉路になるものを外す。
     // 先に足した辺が後の辺を閉路にするので relation_edges の順を保つ
-    let mut successors: HashMap<u32, Vec<u32>> =
-        nodes.iter().map(|node| (node.id, Vec::new())).collect();
+    let mut graph = CycleCheck::new(nodes.iter().map(|node| node.id));
     for edge in &visible_tree_edges {
-        add_edge(&mut successors, edge.source, edge.target);
+        graph.add_edge(edge.source, edge.target);
     }
     for edge in &mut relation_edges {
-        if reaches(&successors, edge.target, edge.source) {
+        if graph.reaches(edge.target, edge.source) {
             edge.excluded_from_layout = true;
         } else {
-            add_edge(&mut successors, edge.source, edge.target);
+            graph.add_edge(edge.source, edge.target);
         }
     }
 
@@ -354,30 +356,6 @@ pub fn project(input: &LayoutInput) -> Result<VisibleGraph, LayoutError> {
         edges,
         layout_parent,
     })
-}
-
-// 原文の addEdge。source が見えているノードでなければ黙って落とす (`?.push`)。規則 2.6 (successors を捕まえる閉包を関数に)
-fn add_edge(successors: &mut HashMap<u32, Vec<u32>>, source: u32, target: u32) {
-    if let Some(next) = successors.get_mut(&source) {
-        next.push(target);
-    }
-}
-
-// 原文の reaches。seen と stack で深さ優先にたどる (到達の可否だけなので LIFO の順は結果に効かないが原文のまま)。規則 2.6 (successors を捕まえる閉包を関数に)
-fn reaches(successors: &HashMap<u32, Vec<u32>>, from: u32, to: u32) -> bool {
-    let mut seen: HashSet<u32> = HashSet::from([from]);
-    let mut stack = vec![from];
-    while let Some(current) = stack.pop() {
-        if current == to {
-            return true;
-        }
-        for &next in successors.get(&current).map(Vec::as_slice).unwrap_or(&[]) {
-            if seen.insert(next) {
-                stack.push(next);
-            }
-        }
-    }
-    false
 }
 
 #[cfg(test)]

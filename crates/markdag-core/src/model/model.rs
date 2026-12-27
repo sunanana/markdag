@@ -6,6 +6,8 @@
 // タグの型の解決、フックの宣言の読み取りは別のモジュールが担い、ここはそれらを呼んで診断を集める。
 // 参照の解決の失敗は例外でなく Result<_, SelectorError> で返し、呼び出し側が診断に直す (規則 2.5)。
 
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -19,10 +21,11 @@ use crate::model::hooks_decl::{resolve_hooks, rules_module};
 use crate::model::icon_uses::{attach_group_icons, attach_tag_icons, unknown_body_marks};
 use crate::model::icons::{IconIssue, resolve_icons};
 use crate::model::locator::FrontmatterLocator;
+use crate::model::nearest::Candidates;
+use crate::model::reference_index::ReferenceIndex;
 use crate::model::schema::schema_diagnostics;
-use crate::model::tags::{TagLintOptions, TypeSource, lint_tags, resolve_tag_keys};
-use crate::model::util::{JsValue, closest, js_number_to_string, js_trim, unique_in_order};
-use crate::parse::nameless_content;
+use crate::model::tags::{TagLintOptions, TypeSource, lint_tags_with, resolve_tag_keys};
+use crate::model::util::{JsValue, js_number_to_string, js_trim, unique_in_order};
 use crate::parse::task::{DEFAULT_TASK_CYCLE, is_task_mark, task_state_of};
 use crate::types::{
     Diagnostic, DimDisplayMode, Direction, DisplayMode, EditorModeSetting, EditorSettings,
@@ -238,6 +241,16 @@ fn path_segments(ref_text: &str) -> Result<Vec<String>, usize> {
         .collect())
 }
 
+// 参照の区間 1 つが、ノードの名前に一致するか。名前のないノードはどの区間にも一致しない
+fn matches_segment(name: &str, segment: &str, exact: bool) -> bool {
+    !name.is_empty()
+        && if exact {
+            name == segment
+        } else {
+            name.starts_with(segment)
+        }
+}
+
 // 閉じていない `"` の誤り
 fn unclosed_quote(ref_text: &str) -> SelectorError {
     SelectorError::new(
@@ -306,10 +319,13 @@ impl fmt::Display for SelectorError {
 
 /// 原文: Resolver。ノードの木に対して、relations と groups と branches の参照をノードの id に解決する
 pub(crate) struct Resolver<'a> {
-    nodes: &'a [OutlineNode],
     // 規則 2.3 と台帳の Resolver.byId / children の行: IndexMap (byId の値は原文と同じくノードそのもの)
     by_id: IndexMap<u32, &'a OutlineNode>,
     children: IndexMap<u32, Vec<u32>>,
+    index: ReferenceIndex<'a>,
+    // 1 つに決まらなかった参照の字 → その理由。ノードの並びは変わらないので、同じ字ならいつも同じ理由になる。
+    // 理由には名前の合うノードを全部調べて並べるので、同じ字がくり返されても 1 回で済ませる
+    unresolved: HashMap<String, SelectorError>,
 }
 
 impl<'a> Resolver<'a> {
@@ -330,9 +346,10 @@ impl<'a> Resolver<'a> {
             }
         }
         Resolver {
-            nodes,
             by_id,
             children,
+            index: ReferenceIndex::new(nodes),
+            unresolved: HashMap::new(),
         }
     }
 
@@ -418,36 +435,97 @@ impl<'a> Resolver<'a> {
     }
 
     /// 参照を resolve_ref と同じ規則で解決し、区間ごとに一致したノードの id を根の側から返す (最後が指すノード。
-    /// $id の参照は指すノードだけ)。原文の書き換えの層が、名前を変えたノードに一致した区間を見分けるのに使う
-    pub(crate) fn resolve_path(&mut self, ref_text: &str) -> Result<Vec<u32>, SelectorError> {
-        let nodes = self.nodes;
+    /// $id の参照は指すノードだけ)。1 つに決まらなければ None。原文の書き換えの層が、名前を変えたノードに一致した区間を
+    /// 見分けるのに使う
+    pub(crate) fn find_path(&self, ref_text: &str) -> Option<Vec<u32>> {
         if let Some(ref_id) = ref_text
             .strip_prefix('$')
             .filter(|_| REF_ID.is_match(ref_text))
         {
-            // 規則 2.3: filter は collect してから件数を見る
-            let found: Vec<&OutlineNode> = nodes
+            let mut found = self.index.with_ref_id(ref_id);
+            let only = found.next()?;
+            return found.next().is_none().then(|| vec![only.id]);
+        }
+        let segments = path_segments(ref_text).ok()?;
+        let (last, ancestor_segments) = segments.split_last()?;
+        let mut found = self.exact_matches(last, ancestor_segments);
+        let (node, ancestors) = found.next()?;
+        found.next().is_none().then(|| {
+            ancestors
                 .iter()
-                .filter(|node| node.ref_id.as_deref() == Some(ref_id))
-                .collect();
-            if let [only] = found.as_slice() {
-                return Ok(vec![only.id]);
-            }
-            let candidates: Vec<String> = nodes
+                .map(|ancestor| ancestor.id)
+                .chain(std::iter::once(node.id))
+                .collect()
+        })
+    }
+
+    // 最後の区間と祖先の区間がすべて完全に一致するノードと、区間ごとに一致した祖先 (ノードの並びの順)。
+    // 完全一致だけで引く (A-217。旧実装は完全一致がなければ前方一致で引き、ref-prefix の info で知らせた)
+    fn exact_matches(
+        &self,
+        last: &str,
+        ancestor_segments: &[String],
+    ) -> impl Iterator<Item = (&'a OutlineNode, Vec<&'a OutlineNode>)> {
+        self.index
+            .named_under(last, ancestor_segments, true)
+            .filter(|node| !node.ref_text.is_empty())
+            .filter_map(|node| Some((node, self.ancestor_matches(node, ancestor_segments, true)?)))
+    }
+
+    // 祖先の区間を根の側から順に照合し、通れば区間ごとに一致した祖先を返す。strict はすべての区間を完全一致で照合する。
+    // strict でなければ旧実装の規則 (その区間に完全に一致するノードがどこかにあれば完全一致、なければ前方一致) で、前方一致の候補を探すのに使う
+    fn ancestor_matches(
+        &self,
+        node: &OutlineNode,
+        segments: &[String],
+        strict: bool,
+    ) -> Option<Vec<&'a OutlineNode>> {
+        if segments.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut chain = self.ancestors(node.id);
+        let mut matched = Vec::new();
+        for segment in segments {
+            let exact = strict || self.index.has_name(segment);
+            let index = chain
                 .iter()
-                .filter_map(|node| node.ref_id.as_ref().map(|id| format!("${id}")))
-                .collect();
-            let near = closest(ref_text, &candidates);
-            let missing = found.is_empty();
+                .position(|ancestor| matches_segment(&ancestor.ref_text, segment, exact))?;
+            matched.push(chain[index]);
+            // chain.slice(index + 1)
+            chain = chain.into_iter().skip(index + 1).collect();
+        }
+        Some(matched)
+    }
+
+    /// find_path と同じ。1 つに決まらなければ、その理由と直し方の手がかりを返す
+    pub(crate) fn resolve_path(&mut self, ref_text: &str) -> Result<Vec<u32>, SelectorError> {
+        if let Some(reason) = self.unresolved.get(ref_text) {
+            return Err(reason.clone());
+        }
+        if let Some(path) = self.find_path(ref_text) {
+            return Ok(path);
+        }
+        let reason = self.unresolved_reason(ref_text);
+        self.unresolved.insert(ref_text.to_string(), reason.clone());
+        Err(reason)
+    }
+
+    // find_path で 1 つに決まらない参照の、理由と直し方の手がかり
+    fn unresolved_reason(&self, ref_text: &str) -> SelectorError {
+        if let Some(ref_id) = ref_text
+            .strip_prefix('$')
+            .filter(|_| REF_ID.is_match(ref_text))
+        {
+            let missing = self.index.with_ref_id(ref_id).next().is_none();
             let hint = if missing {
-                match near {
+                match self.index.closest_ref_id(ref_text) {
                     None => "本文のノードの行末に $id を書くと、その名前で指せます".to_string(),
                     Some(near) => format!("もしかして「{near}」"),
                 }
             } else {
                 "同じ $id を 2 つ以上のノードに書かないようにします".to_string()
             };
-            return Err(SelectorError::new(
+            return SelectorError::new(
                 if missing {
                     "ref-not-found"
                 } else {
@@ -463,56 +541,23 @@ impl<'a> Resolver<'a> {
                 ),
                 ref_text,
                 Some(&hint),
-            ));
+            );
         }
-        let segments = path_segments(ref_text).map_err(|_| unclosed_quote(ref_text))?;
+        let Ok(segments) = path_segments(ref_text) else {
+            return unclosed_quote(ref_text);
+        };
         // segments[segments.length - 1] ?? '' と segments.slice(0, -1) (split_path は 1 つ以上を返すので '' には届かない)
         let (last, ancestor_segments): (&str, &[String]) = match segments.split_last() {
             Some((last, rest)) => (last.as_str(), rest),
             None => ("", &[]),
         };
-        let matches = |text: &str, segment: &str, exact: bool| -> bool {
-            !text.is_empty()
-                && if exact {
-                    text == segment
-                } else {
-                    text.starts_with(segment)
-                }
-        };
-        // 祖先の区間を根の側から順に照合し、通れば区間ごとに一致した祖先を返す。strict はすべての区間を完全一致で照合する。
-        // strict でなければ旧実装の規則 (その区間に完全に一致するノードがどこかにあれば完全一致、なければ前方一致) で、前方一致の候補を探すのに使う
-        let ancestor_matches = |node: &OutlineNode, strict: bool| -> Option<Vec<&'a OutlineNode>> {
-            let mut chain = self.ancestors(node.id);
-            let mut matched = Vec::new();
-            for segment in ancestor_segments {
-                let exact = strict || nodes.iter().any(|candidate| &candidate.ref_text == segment);
-                let index = chain
-                    .iter()
-                    .position(|ancestor| matches(&ancestor.ref_text, segment, exact))?;
-                matched.push(chain[index]);
-                // chain.slice(index + 1)
-                chain = chain.into_iter().skip(index + 1).collect();
-            }
-            Some(matched)
-        };
-        // 完全一致だけで引く (A-217。旧実装は完全一致がなければ前方一致で引き、ref-prefix の info で知らせた)
-        let found: Vec<&'a OutlineNode> = nodes
-            .iter()
-            .filter(|node| {
-                matches(&node.ref_text, last, true) && ancestor_matches(node, true).is_some()
-            })
+        let found: Vec<&'a OutlineNode> = self
+            .exact_matches(last, ancestor_segments)
+            .map(|(node, _)| node)
             .collect();
-        if let [only] = found.as_slice() {
-            let ancestors = ancestor_matches(only, true).unwrap_or_default();
-            return Ok(ancestors
-                .iter()
-                .map(|ancestor| ancestor.id)
-                .chain(std::iter::once(only.id))
-                .collect());
-        }
         if found.len() > 1 {
             let names: Vec<&str> = found.iter().map(|node| node.ref_text.as_str()).collect();
-            return Err(SelectorError::new(
+            return SelectorError::new(
                 "ref-ambiguous",
                 format!(
                     "「{ref_text}」に一致するノードが {} 個あります ({})",
@@ -523,61 +568,58 @@ impl<'a> Resolver<'a> {
                 Some(
                     "親のノードを付けて「親/子」と書くか、指したいノードの行末に $id を付けると 1 つに絞れます",
                 ),
-            ));
+            );
         }
         // 前方一致の候補 (旧実装が前方一致で引いたノード) は引かずに、書き方の候補として示す。
         // 候補の数によらず ref-prefix (呼び出し側が warning にする) で、候補をすべて hint に並べる (A-218 (1))
-        let suggestions = self.prefix_suggestions(last, &matches, &ancestor_matches);
+        let suggestions = self.prefix_suggestions(last, ancestor_segments);
         if !suggestions.is_empty() {
             let named: Vec<String> = suggestions
                 .iter()
                 .map(|suggestion| format!("「{suggestion}」"))
                 .collect();
-            return Err(SelectorError::new(
+            return SelectorError::new(
                 "ref-prefix",
                 format!("「{ref_text}」に完全に一致するノードがありません。前方一致では指しません"),
                 ref_text,
                 Some(&format!("もしかして{}", named.join("、"))),
-            ));
+            );
         }
-        let hint = match nameless_hint(nodes, last) {
+        let hint = match nameless_hint(&self.index, last) {
             Some(hint) => hint,
-            None => {
-                let candidates: Vec<&str> =
-                    nodes.iter().map(|node| node.ref_text.as_str()).collect();
-                match closest(last, &candidates) {
-                    None => REF_TEXT_HINT.to_string(),
-                    Some(near) => format!("もしかして「{near}」"),
-                }
-            }
+            None => match self.index.closest_name(last) {
+                None => REF_TEXT_HINT.to_string(),
+                Some(near) => format!("もしかして「{near}」"),
+            },
         };
-        Err(SelectorError::new(
+        SelectorError::new(
             "ref-not-found",
             format!("「{ref_text}」に一致するノードがありません"),
             ref_text,
             Some(&hint),
-        ))
+        )
     }
 
     // 完全一致のない参照の、前方一致の候補を書き方 (「祖先/名前」) で返す。旧実装の順 (最後の区間が完全一致の候補を先に、
     // なければ前方一致の候補) で、最初に見つかった組だけ。祖先の区間は一致した祖先の名前に置き換える
-    fn prefix_suggestions(
-        &self,
-        last: &str,
-        matches: &dyn Fn(&str, &str, bool) -> bool,
-        ancestor_matches: &dyn Fn(&OutlineNode, bool) -> Option<Vec<&'a OutlineNode>>,
-    ) -> Vec<String> {
+    fn prefix_suggestions(&self, last: &str, ancestor_segments: &[String]) -> Vec<String> {
         // 空の区間はすべての名前の前方一致になるので候補にしない
         if last.is_empty() {
             return Vec::new();
         }
         for exact in [true, false] {
-            let mut suggestions: Vec<String> = Vec::new();
-            for node in self.nodes {
-                if !matches(&node.ref_text, last, exact) {
-                    continue;
-                }
-                let Some(ancestors) = ancestor_matches(node, false) else {
+            let mut suggestions: IndexSet<String> = IndexSet::new();
+            let candidates: Vec<&OutlineNode> = if exact {
+                self.index
+                    .named_under(last, ancestor_segments, false)
+                    .collect()
+            } else {
+                self.index
+                    .starting_with_under(last, ancestor_segments)
+                    .collect()
+            };
+            for node in candidates {
+                let Some(ancestors) = self.ancestor_matches(node, ancestor_segments, false) else {
                     continue;
                 };
                 let written: Vec<String> = ancestors
@@ -586,13 +628,10 @@ impl<'a> Resolver<'a> {
                     .enumerate()
                     .map(|(index, matched)| escape_segment(&matched.ref_text, index == 0))
                     .collect();
-                let suggestion = written.join("/");
-                if !suggestions.contains(&suggestion) {
-                    suggestions.push(suggestion);
-                }
+                suggestions.insert(written.join("/"));
             }
             if !suggestions.is_empty() {
-                return suggestions;
+                return suggestions.into_iter().collect();
             }
         }
         Vec::new()
@@ -863,19 +902,12 @@ pub(crate) fn escape_segment(name: &str, first: bool) -> String {
 
 // 名前を持たないノード (1 行目が空の項目と、見出しの直下の表とコード。A-219) の中身の文字で指そうとした参照への hint。
 // 内容の最初の行の文字が参照の最後の区間で始まるノードがあれば案内する
-fn nameless_hint(nodes: &[OutlineNode], last: &str) -> Option<String> {
-    if last.is_empty() {
-        return None;
-    }
-    nodes
-        .iter()
-        .filter(|node| node.ref_text.is_empty())
-        .any(|node| nameless_content(&node.html).starts_with(last))
-        .then(|| {
-            format!(
-                "「{last}」は名前を持たないノードの中の文字です。名前はノードの 1 行目の文字なので、1 行目が空の項目 (と見出しの直下の表やコード) は文字では指せません。1 行目にラベルを書くか (表やコードはラベルの項目の 2 行目以降に書きます)、1 行目の行末に $id を付けて $id で指します"
-            )
-        })
+fn nameless_hint(index: &ReferenceIndex<'_>, last: &str) -> Option<String> {
+    (!last.is_empty() && index.has_nameless_starting(last)).then(|| {
+        format!(
+            "「{last}」は名前を持たないノードの中の文字です。名前はノードの 1 行目の文字なので、1 行目が空の項目 (と見出しの直下の表やコード) は文字では指せません。1 行目にラベルを書くか (表やコードはラベルの項目の 2 行目以降に書きます)、1 行目の行末に $id を付けて $id で指します"
+        )
+    })
 }
 
 // 道すじのキーの 1 段を作る何度も出る同じ式を private の関数 1 つにまとめる (規則 2.6、A-072)
@@ -923,16 +955,13 @@ pub(crate) fn build_model_with_own_groups(
     diagnostics.extend(schema_diagnostics(frontmatter, &locator));
 
     // 閉路の検査に使うグラフ。ツリーのエッジを入れておき、relations を記述順に足していく
-    // 台帳 67 行: successors は IndexMap、existing は `{parent}>{id}` の文字列の IndexSet
-    let mut successors: IndexMap<u32, Vec<u32>> =
-        nodes.iter().map(|node| (node.id, Vec::new())).collect();
-    let mut existing: IndexSet<String> = IndexSet::new();
+    // existing はすでにある線の (始点, 終点)
+    let mut graph = crate::model::cycle_check::CycleCheck::new(nodes.iter().map(|node| node.id));
+    let mut existing: IndexSet<(u32, u32)> = IndexSet::new();
     for node in nodes {
         let Some(parent) = node.parent else { continue };
-        if let Some(list) = successors.get_mut(&parent) {
-            list.push(node.id);
-        }
-        existing.insert(format!("{parent}>{}", node.id));
+        graph.add_edge(parent, node.id);
+        existing.insert((parent, node.id));
     }
     let name = |id: u32| -> String {
         // 規則 2.1 の `||`: refText が空文字なら #id。nodes[id - 1] の範囲外 (undefined) も #id
@@ -1065,7 +1094,7 @@ pub(crate) fn build_model_with_own_groups(
                                     place(Some(&name(source))),
                                     None,
                                 );
-                            } else if existing.contains(&format!("{source}>{target}")) {
+                            } else if existing.contains(&(source, target)) {
                                 report(
                                     &mut diagnostics,
                                     Severity::Warning,
@@ -1077,7 +1106,7 @@ pub(crate) fn build_model_with_own_groups(
                                             .to_string(),
                                     ),
                                 );
-                            } else if reaches(&successors, target, source) {
+                            } else if graph.reaches(target, source) {
                                 report(
                                     &mut diagnostics,
                                     Severity::Error,
@@ -1091,10 +1120,8 @@ pub(crate) fn build_model_with_own_groups(
                                     )),
                                 );
                             } else {
-                                existing.insert(format!("{source}>{target}"));
-                                if let Some(list) = successors.get_mut(&source) {
-                                    list.push(target);
-                                }
+                                existing.insert((source, target));
+                                graph.add_edge(source, target);
                                 relations.push(LayoutInputRelation {
                                     source,
                                     target,
@@ -1225,9 +1252,11 @@ pub(crate) fn build_model_with_own_groups(
             }
         }
     }
+    // groups に入れた名前。あるかを引くだけで、並びは groups が持つ
+    let mut known: IndexSet<&str> = groups_raw.keys().map(String::as_str).collect();
     for node in nodes {
         for group_name in &node.groups {
-            if !groups.iter().any(|group| &group.id == group_name) {
+            if known.insert(group_name) {
                 groups.push(GroupDef {
                     id: group_name.clone(),
                     label: group_name.clone(),
@@ -1387,7 +1416,7 @@ pub(crate) fn build_model_with_own_groups(
         },
     };
     // 規則 2.3: 原文の [...resolved.issues, ...lintTags(...)] は、lintTags を済ませてから並べる
-    let linted = lint_tags(nodes, &resolved.keys, &lint);
+    let linted = lint_tags_with(nodes, &resolved.keys, &lint, Some(&resolver.index));
     for issue in resolved.issues.iter().chain(linted.iter()) {
         // 規則 2.1: issue.path は配列なので空でも真 (is_some だけ)
         let at = issue.at.clone().or_else(|| {
@@ -1426,7 +1455,8 @@ pub(crate) fn build_model_with_own_groups(
     }
     // rules: コードを書かずに使える規則。組み込みのフックにして、宣言したフックより先に評価する (並べるのは JS の包み)
     let rules = rules_module(options.get("rules").unwrap_or(&JsValue::Undefined));
-    let group_ids: Vec<&str> = groups.iter().map(|group| group.id.as_str()).collect();
+    let group_ids: IndexSet<&str> = groups.iter().map(|group| group.id.as_str()).collect();
+    let near_groups = OnceCell::new();
     // rulesModule が文字列だけを残した一覧に、配列での元の添字を添える。診断の道すじには元の添字を使う
     // (旧実装は飛ばしたあとの添字を使い、`readonlyGroups: [1, 'x']` で「x」の option-invalid が `readonlyGroups[0]` を指した。
     // docs/ignore/bugs/TODO.md の f)
@@ -1452,11 +1482,11 @@ pub(crate) fn build_model_with_own_groups(
         .iter()
         .zip(rules.iter().flat_map(|rules| rules.readonly_groups.iter()))
     {
-        if group_ids.contains(&group_name.as_str()) {
+        if group_ids.contains(group_name.as_str()) {
             continue;
         }
-        // 台帳 58 行: closest は純粋なので 1 回でよい
-        let hint = match closest(group_name, &group_ids) {
+        let near_groups = near_groups.get_or_init(|| group_ids.iter().collect::<Candidates>());
+        let hint = match near_groups.closest(group_name) {
             None => "本文で %名前 を付けるか、markdag.groups に定義します".to_string(),
             Some(near) => format!("もしかして「{near}」"),
         };
@@ -1760,7 +1790,9 @@ fn editor_settings_of(options: &IndexMap<String, JsValue>) -> EditorSettings {
 
 /// 原文: buildModel の reaches。閉路の検査のグラフで from から to へ道があるか (深さ優先)
 // 規則 2.6 (A-040): successors を捕まえる閉包は、引数にした自由な関数にする (呼ぶ側が successors を書き換えるため)
-fn reaches(successors: &IndexMap<u32, Vec<u32>>, from: u32, to: u32) -> bool {
+// 組み立てでは使わない。速い調べ方の答えを比べる相手にする
+#[cfg(test)]
+pub(super) fn reaches(successors: &IndexMap<u32, Vec<u32>>, from: u32, to: u32) -> bool {
     let mut seen: IndexSet<u32> = IndexSet::from([from]);
     let mut stack: Vec<u32> = vec![from];
     while let Some(current) = stack.pop() {
@@ -2257,6 +2289,158 @@ mod tests {
                 "Missing",
                 Some(HINT_NOT_FOUND)
             ))
+        );
+    }
+
+    // 名前のないノードの中身で始まるかの答えが、参照のたびに全部のノードの中身を読む方法と同じになる
+    #[test]
+    fn nameless_hint_is_the_same_as_reading_every_node() {
+        let mut state = 20_261_227_u64;
+        let mut below = |limit: u32| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 33) as u32) % limit
+        };
+        let letters = ["a", "b", "表", "表の", " ", "&amp;", "<b>c</b>", "😀", "é"];
+        let mut text = |longest: u32| -> String {
+            (0..below(longest))
+                .map(|_| letters[below(9) as usize])
+                .collect()
+        };
+        let (mut hinted, mut unhinted) = (0, 0);
+        for round in 0..400 {
+            let nodes: Vec<OutlineNode> = (1..=1 + round % 30)
+                .map(|id| {
+                    let name = if id % 4 == 1 { text(3) } else { String::new() };
+                    let html = match id % 3 {
+                        0 => format!("<p>{}</p>\n<p>{}</p>", text(5), text(3)),
+                        1 => format!("<pre><code>{}\n{}</code></pre>", text(5), text(3)),
+                        _ => text(5),
+                    };
+                    let mut node = node(id, (id > 1).then_some(1), 1, &name, None);
+                    node.html = html;
+                    node
+                })
+                .collect();
+            let index = ReferenceIndex::new(&nodes);
+            for _ in 0..20 {
+                let last = text(4);
+                let mut nameless = nodes.iter().filter(|node| node.ref_text.is_empty());
+                let expected = !last.is_empty()
+                    && nameless
+                        .any(|node| crate::parse::nameless_content(&node.html).starts_with(&last));
+                let hint = nameless_hint(&index, &last);
+                assert_eq!(hint.is_some(), expected, "{last:?} と {nodes:?}");
+                hinted += usize::from(expected);
+                unhinted += usize::from(!expected);
+            }
+        }
+        assert!(hinted > 1000 && unhinted > 1000, "{hinted} と {unhinted}");
+    }
+
+    // 祖先つきの参照の答えと、前方一致の候補が、名前の合うノードの全部の祖先を調べる方法と同じになる。
+    // 並びが先行順でないもの、id の重なるもの、親のいないものも混ぜる
+    #[test]
+    fn resolver_narrows_ancestors_without_changing_answers() {
+        let mut state = 20_261_227_u64;
+        let mut below = |limit: u32| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 33) as u32) % limit
+        };
+        let names = ["a", "ab", "b", "abc", "bc", ""];
+        let (mut found, mut narrowed, mut suggested, mut unsuggested) = (0, 0, 0, 0);
+        for round in 0..400 {
+            let total = 2 + below(if round % 4 == 0 { 120 } else { 14 });
+            let mut nodes = vec![node(1, None, 1, "a", None)];
+            let mut open = vec![1];
+            for id in 2..=total {
+                open.truncate(1 + below(open.len() as u32) as usize);
+                let name = names[below(6) as usize];
+                nodes.push(node(id, open.last().copied(), 1, name, None));
+                open.push(id);
+            }
+            match round % 5 {
+                0 => {
+                    for _ in 0..3 {
+                        let (one, other) = (below(total) as usize, below(total) as usize);
+                        nodes.swap(one, other);
+                    }
+                }
+                1 => {
+                    let copied = nodes[below(total) as usize].id;
+                    nodes[below(total) as usize].id = copied;
+                }
+                2 => nodes[below(total) as usize].parent = None,
+                3 if below(2) == 0 => nodes[below(total) as usize].parent = Some(total + 9),
+                _ => {}
+            }
+            // 親をたどって戻ってくる並びは、解決の前に止まらない
+            let parent_of: IndexMap<u32, Option<u32>> =
+                nodes.iter().map(|node| (node.id, node.parent)).collect();
+            let looped = |id: u32| {
+                std::iter::successors(Some(id), |at| parent_of.get(at).copied().flatten())
+                    .nth(nodes.len() + 1)
+                    .is_some()
+            };
+            if nodes.iter().any(|node| looped(node.id)) {
+                continue;
+            }
+            let resolver = Resolver::new(&nodes);
+            for _ in 0..30 {
+                let segments: Vec<String> = (0..below(4))
+                    .map(|_| names[below(6) as usize].to_string())
+                    .collect();
+                let last = names[below(6) as usize];
+                let all: Vec<_> = nodes
+                    .iter()
+                    .filter(|node| node.ref_text == last && !last.is_empty())
+                    .filter_map(|node| {
+                        Some((node, resolver.ancestor_matches(node, &segments, true)?))
+                    })
+                    .collect();
+                assert_eq!(
+                    resolver.exact_matches(last, &segments).collect::<Vec<_>>(),
+                    all
+                );
+                found += all.len();
+                let named = resolver.index.named(last).count();
+                narrowed += named - resolver.index.named_under(last, &segments, true).count();
+
+                let suggestions = |exact: bool| -> IndexSet<String> {
+                    nodes
+                        .iter()
+                        .filter(|node| matches_segment(&node.ref_text, last, exact))
+                        .filter_map(|node| {
+                            let mut names = resolver.ancestor_matches(node, &segments, false)?;
+                            names.push(node);
+                            let names = names.iter().enumerate();
+                            let written: Vec<String> = names
+                                .map(|(index, node)| escape_segment(&node.ref_text, index == 0))
+                                .collect();
+                            Some(written.join("/"))
+                        })
+                        .collect()
+                };
+                let wanted = [true, false]
+                    .into_iter()
+                    .map(suggestions)
+                    .find(|found| !found.is_empty() && !last.is_empty())
+                    .unwrap_or_default();
+                let given = resolver.prefix_suggestions(last, &segments);
+                assert_eq!(given, wanted.into_iter().collect::<Vec<_>>());
+                suggested += given.len();
+                let starting = nodes.iter().filter(|node| node.ref_text.starts_with(last));
+                unsuggested +=
+                    starting.count() - resolver.index.starting_with_under(last, &segments).count();
+            }
+        }
+        assert!(found > 1000 && narrowed > 1000, "{found} と {narrowed}");
+        assert!(
+            suggested > 1000 && unsuggested > 1000,
+            "{suggested} と {unsuggested}"
         );
     }
 

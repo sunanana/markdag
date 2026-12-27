@@ -8,6 +8,7 @@
 // (markdag キーのない文書では本文の行末の %、#、$ が印として読まれないため)。文書の先頭の BOM は frontmatter を作るときと、
 // BOM のせいで読まれていない frontmatter (BOM のすぐあとが --- の行) に足すときに外す。
 // 値は、そのまま書いて同じ文字列として読めるなら引用符なしで、読めなければ引用符で囲んで書く。
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use super::blocks::{ParsedSource, model_of};
@@ -297,9 +298,16 @@ impl<'a> Marking<'a> {
             return Some(nodes.iter().map(|node| node.id).collect());
         }
         let splices = self.plan.splices();
+        // 1 行目の行 → そこから始まるノード
+        let mut starting_at: HashMap<u32, Vec<&OutlineNode>> = HashMap::new();
+        for node in &marked.parsed.nodes {
+            if let Some(lines) = &node.lines {
+                starting_at.entry(lines.start).or_default().push(node);
+            }
+        }
         nodes
             .iter()
-            .map(|node| counterpart(before, marked, &splices, node))
+            .map(|node| counterpart(before, marked, &starting_at, &splices, node))
             .collect()
     }
 
@@ -317,6 +325,7 @@ impl<'a> Marking<'a> {
 fn counterpart(
     before: &ParsedSource<'_>,
     after: &ParsedSource<'_>,
+    starting_at: &HashMap<u32, Vec<&OutlineNode>>,
     splices: &[LineSplice],
     node: &OutlineNode,
 ) -> Option<u32> {
@@ -328,18 +337,12 @@ fn counterpart(
     };
     let line = map_line(splices, lines.start)?;
     let tag = before.tag_of(node);
-    let found: Vec<&OutlineNode> = after
-        .parsed
-        .nodes
-        .iter()
-        .filter(|other| {
-            other
-                .lines
-                .as_ref()
-                .is_some_and(|lines| lines.start == line)
-                && other.depth == node.depth
-                && after.tag_of(other) == tag
-        })
+    let found: Vec<&OutlineNode> = starting_at
+        .get(&line)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|other| other.depth == node.depth && after.tag_of(other) == tag)
         .collect();
     match found.as_slice() {
         [only] => Some(only.id),
@@ -552,18 +555,24 @@ impl ListAppend {
         }
     }
 
-    /// 値を項目として行の列に書く。行の列は prepare に渡した原文の行の並びのままであること (書き直した行はあってよい)
+    /// 値を 1 つだけ書く
+    #[cfg(test)]
     pub(super) fn apply(self, plan: &mut LinePlan<'_>, value: &str) {
+        self.apply_all(plan, &[value]);
+    }
+
+    /// 値の並びを、1 つずつの項目として行の列に続けて書く。行の列は prepare に渡した原文の行の並びのままであること
+    /// (書き直した行はあってよい)
+    pub(super) fn apply_all(self, plan: &mut LinePlan<'_>, values: &[&str]) {
         for (index, line) in self.rewrites {
             plan.rewrite(index, line);
         }
         let mut lines = self.lines;
-        lines.push(format!(
-            "{}{}{}",
-            self.lead,
-            yaml_value(value),
-            self.carriage
-        ));
+        lines.extend(
+            values
+                .iter()
+                .map(|value| format!("{}{}{}", self.lead, yaml_value(value), self.carriage)),
+        );
         plan.insert(self.at, lines);
     }
 }
@@ -664,13 +673,14 @@ pub(super) fn removed_lines(
     path: &[PathStep],
     keep: usize,
 ) -> Option<RangeInclusive<u32>> {
-    let item = locator.block(path)?;
+    let item = locator.block_head(path)?;
     let (mut first, mut last) = (item.first_line, item.last_line);
     // 項目を入れている入れ物の道すじの長さ
     let mut depth = path.len().checked_sub(1)?;
     while depth > keep {
-        let container = locator.block(&path[..depth])?;
-        let (Some(key_line), true) = (container.key_line, container.items.len() <= 1) else {
+        let container = locator.block_head(&path[..depth])?;
+        let (Some(key_line), true) = (container.key_line, locator.item_count(&path[..depth]) <= 1)
+        else {
             break;
         };
         first = key_line;
@@ -684,18 +694,19 @@ pub(super) fn removed_lines(
 /// 項目を 1 行の値 1 つに書き直すときは値の範囲だけを書き直し (行末のコメントを残す)、そうでなければ項目の行を
 /// 「- 値」の行の並びにする。式 1 つのスカラは、キーの行と「- 値」の行の一覧にし、キーの行の後ろのコメントは最初の項目の行へ移す
 /// (複数行のスカラは block-scalar で断る。| や > の値は書き直しの側が一覧に書き直して操作をやり直す)。
-/// plan は text の行のままの列であること
+/// locator は text の位置の木、plan は text の行のままの列であること
 pub(super) fn rewrite_value(
     text: &str,
+    locator: &FrontmatterLocator,
     plan: &mut LinePlan<'_>,
     path: &[PathStep],
     values: &[String],
 ) -> Result<(), EditReason> {
-    let locator = editable(text, path)?;
+    check_editable(locator, path)?;
     let lines: Vec<&str> = text.split('\n').collect();
     let carriage = carriage_of(text);
     let place = Some(dotted_steps(path));
-    let block = match locator.block(path) {
+    let block = match locator.block_head(path) {
         Some(block) if block.shape == BlockShape::Scalar => block,
         _ => return Err(not_map(place)),
     };
@@ -703,17 +714,13 @@ pub(super) fn rewrite_value(
         Some((PathStep::Index(_), list)) => {
             let (first, last) = (block.first_line as usize, block.last_line as usize);
             if let [value] = values
-                && first == last
-                && let Some(position) = locator.value(path, None)
-                && position.line as usize == first + 1
-                && let Some(line) = lines.get(first)
-                && let Some(written) = with_value(line, &position, &yaml_value(value))
+                && let Some((at, written)) = rewritten_item(locator, &lines, path, &block, value)
             {
-                plan.rewrite(first, written);
+                plan.rewrite(at, written);
                 return Ok(());
             }
             let indent = locator
-                .block(list)
+                .block_head(list)
                 .and_then(|list| list.child_indent)
                 .unwrap_or(0) as usize;
             plan.remove(first, last + 1 - first);
@@ -721,7 +728,7 @@ pub(super) fn rewrite_value(
             Ok(())
         }
         Some((PathStep::Key(_), _)) => {
-            let (key_line, head, line_carriage) = scalar_key_line(&locator, &lines, path, &block)
+            let (key_line, head, line_carriage) = scalar_key_line(locator, &lines, path, &block)
                 .ok_or_else(|| block_scalar(place.clone()))?;
             let key_column = locator
                 .key(path)
@@ -753,6 +760,26 @@ pub(super) fn rewrite_value(
     }
 }
 
+/// 一覧の項目 (値が 1 行に収まるスカラ。block はその行の範囲) の値の範囲だけを value に書き直した、行の添字と字。
+/// 行末のコメントは残る。値が 1 行に収まらないか、複数行のスカラの記号で始まれば None
+pub(super) fn rewritten_item(
+    locator: &FrontmatterLocator,
+    lines: &[&str],
+    path: &[PathStep],
+    block: &FrontmatterBlock,
+    value: &str,
+) -> Option<(usize, String)> {
+    let first = block.first_line as usize;
+    if block.last_line as usize != first {
+        return None;
+    }
+    let position = locator
+        .value(path, None)
+        .filter(|position| position.line as usize == first + 1)?;
+    let written = with_value(lines.get(first)?, &position, &yaml_value(value))?;
+    Some((first, written))
+}
+
 /// 一覧の項目か、relations の式 1 つのスカラの組を消す。消して空になる一覧と写像のキーは、道すじの最初の keep 段を残して上へ順に消す。
 /// 道すじの長さが keep 以下の式 1 つのスカラはキーを残し、値の字だけを消して値のないキーにする (あとで項目を足す)。
 /// plan は text の行のままの列であること
@@ -762,20 +789,32 @@ pub(super) fn remove_value(
     path: &[PathStep],
     keep: usize,
 ) -> Result<(), EditReason> {
-    let locator = editable(text, path)?;
+    let locator = FrontmatterLocator::new(Some(text));
+    remove_value_in(text, &locator, plan, path, keep)
+}
+
+/// remove_value と同じ。locator は text の位置の木であること
+pub(super) fn remove_value_in(
+    text: &str,
+    locator: &FrontmatterLocator,
+    plan: &mut LinePlan<'_>,
+    path: &[PathStep],
+    keep: usize,
+) -> Result<(), EditReason> {
+    check_editable(locator, path)?;
     let lines: Vec<&str> = text.split('\n').collect();
     let place = Some(dotted_steps(path));
-    let Some(block) = locator.block(path) else {
+    let Some(block) = locator.block_head(path) else {
         return Err(not_map(place));
     };
     let single = matches!(path.last(), Some(PathStep::Key(_)));
     if single && path.len() <= keep {
-        let (key_line, head, line_carriage) = scalar_key_line(&locator, &lines, path, &block)
+        let (key_line, head, line_carriage) = scalar_key_line(locator, &lines, path, &block)
             .ok_or_else(|| block_scalar(place.clone()))?;
         plan.rewrite(key_line, format!("{head}{line_carriage}"));
         return Ok(());
     }
-    let Some(range) = removed_lines(&locator, path, keep) else {
+    let Some(range) = removed_lines(locator, path, keep) else {
         return Err(not_map(place));
     };
     // 式 1 つのスカラはキーの行から消す (値がキーの次の行から始まることがある)
@@ -894,6 +933,12 @@ fn direction_holds(
 // 書き換える道すじの frontmatter が YAML として読め、道すじの手前にフロー形式の写像か一覧がないこと。読めればその位置の木
 fn editable(text: &str, path: &[PathStep]) -> Result<FrontmatterLocator, EditReason> {
     let locator = FrontmatterLocator::new(Some(text));
+    check_editable(&locator, path)?;
+    Ok(locator)
+}
+
+// 位置の木を作ってあるときの editable
+fn check_editable(locator: &FrontmatterLocator, path: &[PathStep]) -> Result<(), EditReason> {
     if !locator.syntax_errors().is_empty() {
         return Err(refusal(
             EditReasonCode::FrontmatterInvalid,
@@ -901,18 +946,12 @@ fn editable(text: &str, path: &[PathStep]) -> Result<FrontmatterLocator, EditRea
             None,
         ));
     }
-    if locator.block(&[]).is_some_and(|whole| whole.flow) {
-        return Err(flow_style(None));
+    // いちばん手前の、フロー形式の写像か一覧
+    match (0..=path.len()).find(|&depth| locator.within_flow(&path[..depth])) {
+        None => Ok(()),
+        Some(0) => Err(flow_style(None)),
+        Some(depth) => Err(flow_style(Some(dotted_steps(&path[..depth])))),
     }
-    for depth in 1..=path.len() {
-        if locator
-            .block(&path[..depth])
-            .is_some_and(|block| block.flow)
-        {
-            return Err(flow_style(Some(dotted_steps(&path[..depth]))));
-        }
-    }
-    Ok(locator)
 }
 
 // 式 1 つのスカラのキーの行と、その行のキーと `:` まで、行末の \r。値が 1 行でなければ None

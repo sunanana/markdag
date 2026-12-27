@@ -28,7 +28,6 @@
 // 開くか、足すか、閉じるかの判断と、図とのやりとり (重ねる位置、選択、通知、フォーカス) は持ち主 (CommandHost) を通す
 import {
     editSource,
-    inspectNode,
     type Direction,
     type EditOp,
     type EditSelection,
@@ -39,6 +38,7 @@ import {
     type OverlayPlacement,
     type Rect,
 } from '../core';
+import { nodeFacts } from './facts';
 import type { KeyPlatform } from './keys';
 import { outlineTarget, type OutlineStep } from './navigation';
 import { drawnParts, keepDrawn, nodesSelection, sameSelection, selectedNodes, targetOf, type DrawnParts, type EditorSelection, type SelectCause } from './selection';
@@ -645,7 +645,7 @@ export class EditCommands {
         if (this.details !== null && !this.commitDetails('leave')) return;
         let facts: InspectNodeResult | null;
         try {
-            facts = inspectNode(this.host.source.source, target);
+            facts = nodeFacts(this.host.source, target);
         } catch {
             facts = null;
         }
@@ -760,7 +760,7 @@ export class EditCommands {
         if (nodes.length === 1) {
             let facts: InspectNodeResult | null;
             try {
-                facts = inspectNode(this.host.source.source, only);
+                facts = nodeFacts(this.host.source, only);
             } catch {
                 facts = null;
             }
@@ -980,7 +980,8 @@ export class EditCommands {
         });
     }
 
-    // 今の原文で見たノードの事実を引く関数 (同じ呼び出しの中では同じノードを引き直さない)。図と原文が合わないか、書き換えの入口が投げたら null
+    // 操作の始めの原文で見たノードの事実を引く関数。図と原文が合わないか、書き換えの入口が投げたら null。
+    // 投げたノードも同じ操作の中では引き直さない (あとの判定が違う答えを見ないように、この操作の間だけ別に覚える)
     private taskFactsOf(): (node: NodeTarget) => TaskFacts | null {
         const source = this.host.source.source;
         const known = new Map<number, TaskFacts | null>();
@@ -989,7 +990,7 @@ export class EditCommands {
             if (cached !== undefined) return cached;
             let facts: TaskFacts | null;
             try {
-                facts = inspectNode(source, node);
+                facts = nodeFacts(this.host.source, node, source);
             } catch {
                 facts = null;
             }
@@ -1067,7 +1068,7 @@ export class EditCommands {
     private openName(target: NodeTarget, fresh: boolean): boolean {
         let facts: InspectNodeResult | null;
         try {
-            facts = inspectNode(this.host.source.source, target);
+            facts = nodeFacts(this.host.source, target);
         } catch {
             facts = null;
         }
@@ -1201,7 +1202,7 @@ export class EditCommands {
     // リストの入れ物 (容器。原文に名前の行を持たないノード) か
     private isListContainer(node: OutlineNode): boolean {
         try {
-            return inspectNode(this.host.source.source, targetOf(node))?.kind === 'list';
+            return nodeFacts(this.host.source, targetOf(node))?.kind === 'list';
         } catch {
             return false;
         }

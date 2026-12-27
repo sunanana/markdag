@@ -12,6 +12,7 @@ use crate::layout::flextree::{FlexTree, Placed};
 use crate::layout::frames::{Frame, FrameBlocks, LABEL_HEIGHT, frame_padding};
 use crate::layout::layout::DepthPlan;
 use crate::layout::project::VisibleGraph;
+use crate::model::cycle_check::OrderedGraph;
 use crate::types::LayoutError;
 
 /// 配置の木の頂点。実のノード、箱 (blocks.blocks の添字)、仮の根 (箱の中の木の最上位が複数のとき。添字はその箱)、
@@ -209,25 +210,32 @@ pub fn placement_tree(
         None => Slot::Node(graph.root_id),
     };
 
-    // 横位置の制約のグラフ。0..n は graph.nodes の添字、n + i は箱 i の仮の点
-    let ids: Vec<u32> = graph.nodes.iter().map(|node| node.id).collect();
+    // 横位置の制約のグラフ。頂点は graph.nodes の添字で、そのあとに箱の仮の点が、要るときに加わる
     // 反復しない Map (A-008)
-    let index_of: HashMap<u32, usize> = ids.iter().enumerate().map(|(k, &id)| (id, k)).collect();
-    let size = ids.len();
-    let mut successors: Vec<Vec<usize>> = vec![Vec::new(); size + count];
-    for (target, sources) in predecessors {
-        let Some(&target) = index_of.get(target) else {
-            continue;
-        };
-        for source in sources {
-            if let Some(&source) = index_of.get(source) {
-                successors[source].push(target);
+    let index_of: HashMap<u32, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(k, node)| (node.id, k))
+        .collect();
+    let mut constraints = OrderedGraph::new();
+    if !candidates.is_empty() {
+        for _ in &graph.nodes {
+            constraints.add_vertex();
+        }
+        for (target, sources) in predecessors {
+            let Some(&target) = index_of.get(target) else {
+                continue;
+            };
+            for source in sources {
+                if let Some(&source) = index_of.get(source) {
+                    constraints.add_edge(source, target);
+                }
             }
         }
     }
-    let mut linked = vec![false; count];
-    let mut stamp = vec![0u32; size + count];
-    let mut generation = 0u32;
+    // 箱の仮の点。メンバーのどれからも線が入る。出る線は受け入れた出口だけなので、受け入れる前に置いてもほかの答えは変わらない
+    let mut points: Vec<Option<usize>> = vec![None; count];
 
     let mut exits: IndexMap<Slot, Exit> = IndexMap::new();
     let mut fallbacks: Vec<Slot> = Vec::new();
@@ -243,40 +251,17 @@ pub fn placement_tree(
         .filter_map(|id| index_of.get(&id).copied())
         .collect();
         let target = candidate.block;
-        let point = size + target;
-
-        generation += 1;
-        let mut stack: Vec<usize> = Vec::new();
-        for &start in &unit_roots {
-            if stamp[start] != generation {
-                stamp[start] = generation;
-                stack.push(start);
-            }
-        }
-        let mut cycle = false;
-        while let Some(at) = stack.pop() {
-            if at == point || (at < size && members[target].contains(&ids[at])) {
-                cycle = true;
-                break;
-            }
-            for &next in &successors[at] {
-                if stamp[next] != generation {
-                    stamp[next] = generation;
-                    stack.push(next);
-                }
-            }
-        }
-
+        let point = *points[target].get_or_insert_with(|| {
+            let inside = members[target].iter().filter_map(|id| index_of.get(id));
+            constraints.add_vertex_after(&inside.copied().collect::<Vec<usize>>())
+        });
+        let cycle = unit_roots
+            .iter()
+            .any(|&root| constraints.reaches(root, point));
         if !cycle {
-            if !linked[target] {
-                for id in &members[target] {
-                    if let Some(&member) = index_of.get(id) {
-                        successors[member].push(point);
-                    }
-                }
-                linked[target] = true;
+            for &root in &unit_roots {
+                constraints.add_edge(point, root);
             }
-            successors[point].extend(unit_roots.iter().copied());
             lists.attach(candidate.context, Slot::Block(target), candidate.unit);
             exits.insert(
                 candidate.unit,

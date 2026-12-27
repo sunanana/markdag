@@ -6,8 +6,9 @@
 // あるノードの集合を包む範囲は親子の鎖になって、そのうち添字の最も大きいものがいちばん内側になる。
 // 範囲ごとの配置 (layout_ranges) も置く。範囲を内側から解き、箱の中身を箱の座標で持ってから外の範囲の頂点として置く。
 // 箱の outline の式 (directed_outline) は、配置の箱の大きさと配置後の枠の両方で使う。
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::Hash;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
@@ -16,15 +17,21 @@ use serde::{Deserialize, Serialize};
 use crate::layout::aggregate::{JoinAggregate, PlacedAggregate};
 use crate::layout::anchored::{AnchoredPlaced, AnchoredSize, AnchoredTree};
 use crate::layout::frames::{
-    Frame, FrameBlocks, LABEL_HEIGHT, frame_outline, frame_padding, frame_spacing,
+    Frame, FrameBlocks, FrameSpacing, LABEL_HEIGHT, frame_outline, frame_padding, frame_spacing,
 };
 use crate::layout::headings::{Course, Headings, UnderHeading, curve_touches};
 use crate::layout::layout::{
     End, FlextreeParams, LayoutOptions, LayoutResult, PlacedEdge, PlacedNode, SpacingCall,
     bounds_of, edge_node, node_body, placed_edges, sibling_spacing, visible_node_getter,
 };
+use crate::layout::layout_tree::LargestAbove;
+use crate::layout::member_sets::Holders;
+use crate::layout::placed_lookup::PlacedLookup;
 use crate::layout::placement::{PlacementTree, Slot};
 use crate::layout::project::{VisibleEdgeKind, VisibleGraph, VisibleNode};
+use crate::layout::range_tables::RangeTables;
+use crate::layout::rect_index::{Extent, RectIndex};
+use crate::model::cycle_check::AcyclicEdges;
 use crate::types::{Direction, LayoutError, Rect};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +52,13 @@ pub struct RangeTree {
 }
 
 impl RangeTree {
+    // 範囲 range と、それを含む範囲 (内側から順)
+    pub(super) fn around(&self, range: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(range), |&at| {
+            self.ranges.get(at).and_then(|range| range.parent)
+        })
+    }
+
     /// ids を全部メンバーに含むいちばん内側の範囲。なければ 0 番 (図全体)
     pub fn innermost_containing(&self, frames: &[Frame], ids: &[u32]) -> usize {
         self.ranges
@@ -62,45 +76,21 @@ impl RangeTree {
 
     /// 2 つの範囲を含むいちばん内側の範囲 (親をたどった共通の範囲)
     pub fn common(&self, a: usize, b: usize) -> usize {
-        let chain = |from: usize| {
-            std::iter::successors(Some(from), |&at| {
-                self.ranges.get(at).and_then(|range| range.parent)
-            })
-        };
-        let around: Vec<usize> = chain(a).collect();
-        chain(b).find(|range| around.contains(range)).unwrap_or(0)
+        let around: Vec<usize> = self.around(a).collect();
+        self.around(b)
+            .find(|range| around.contains(range))
+            .unwrap_or(0)
     }
 
     /// 範囲 range の枠の outline が包む、内側の箱の枠 (frames の添字)。範囲の枠が見えない枠ならすぐ内側の範囲の枠を、
     /// 描く枠なら見えない範囲を飛ばしてその中の描く枠を返す (描く枠の入れ子の広げは描く枠だけで数える)
     pub fn nested_frames(&self, frames: &[Frame], range: usize) -> Vec<usize> {
-        let children = |at: usize| {
-            self.ranges
-                .iter()
-                .enumerate()
+        nested_frames_of(self, frames, range, |at| {
+            let ranges = self.ranges.iter().enumerate();
+            ranges
                 .filter(move |(_, child)| child.parent == Some(at))
-                .filter_map(|(index, child)| child.frame.map(|frame| (index, frame)))
-        };
-        let hidden_box = self
-            .ranges
-            .get(range)
-            .and_then(|own| own.frame)
-            .is_some_and(|frame| !frames[frame].drawn());
-        if hidden_box {
-            return children(range).map(|(_, frame)| frame).collect();
-        }
-        let mut found = Vec::new();
-        let mut queue: VecDeque<usize> = VecDeque::from([range]);
-        while let Some(at) = queue.pop_front() {
-            for (index, frame) in children(at) {
-                if frames[frame].drawn() {
-                    found.push(frame);
-                } else {
-                    queue.push_back(index);
-                }
-            }
-        }
-        found
+                .map(|(index, _)| index)
+        })
     }
 
     /// ノードのいちばん内側の範囲。range_of にないノードは 0 番 (図全体)
@@ -119,6 +109,38 @@ impl RangeTree {
             .iter()
             .position(|range| range.frame == Some(frame))
     }
+}
+
+// RangeTree::nested_frames の本体。inner_of は範囲のすぐ内側の範囲 (昇順) を引く
+pub(super) fn nested_frames_of<I: Iterator<Item = usize>>(
+    tree: &RangeTree,
+    frames: &[Frame],
+    range: usize,
+    inner_of: impl Fn(usize) -> I,
+) -> Vec<usize> {
+    let children = |at: usize| {
+        inner_of(at).filter_map(|index| tree.ranges[index].frame.map(|frame| (index, frame)))
+    };
+    let hidden_box = tree
+        .ranges
+        .get(range)
+        .and_then(|own| own.frame)
+        .is_some_and(|frame| !frames[frame].drawn());
+    if hidden_box {
+        return children(range).map(|(_, frame)| frame).collect();
+    }
+    let mut found = Vec::new();
+    let mut queue: VecDeque<usize> = VecDeque::from([range]);
+    while let Some(at) = queue.pop_front() {
+        for (index, frame) in children(at) {
+            if frames[frame].drawn() {
+                found.push(frame);
+            } else {
+                queue.push_back(index);
+            }
+        }
+    }
+    found
 }
 
 /// 範囲の木を作る。direction は図全体の値 (None なら LR)
@@ -165,47 +187,80 @@ pub fn direction_ranges(
         .filter(|&frame| !frames[frame].drawn())
         .collect();
     hidden.sort_by_key(|&frame| (std::cmp::Reverse(frames[frame].members.len()), frame));
-    for frame in hidden {
-        let members = &frames[frame].members;
-        let at = boxed
-            .iter()
-            .position(|&other| {
-                let inner = &frames[other].members;
-                inner.len() < members.len() && inner.iter().all(|id| members.contains(id))
-            })
-            .unwrap_or(boxed.len());
-        boxed.insert(at, frame);
+    // 見えない枠の中に入る枠は、最初のメンバーも見えない枠の中にいる。メンバーのない枠 (None) は、どの枠の中にも入る
+    let mut starting_at: HashMap<Option<u32>, Vec<usize>> = HashMap::new();
+    for (position, &frame) in boxed.iter().enumerate() {
+        let first = frames[frame].members.first().copied();
+        starting_at.entry(first).or_default().push(position);
     }
-    let mut tree = RangeTree {
-        ranges: vec![DirectionRange {
-            frame: None,
-            direction: direction.unwrap_or(Direction::Lr),
-            parent: None,
-        }],
-        range_of: IndexMap::new(),
+    let place_before = |own: &[u32]| -> usize {
+        let mut positions: Vec<usize> = own
+            .iter()
+            .copied()
+            .map(Some)
+            .chain([None])
+            .filter_map(|first| starting_at.get(&first))
+            .flatten()
+            .copied()
+            .collect();
+        positions.sort_unstable();
+        let members: HashSet<u32> = if positions.is_empty() {
+            HashSet::new()
+        } else {
+            own.iter().copied().collect()
+        };
+        positions
+            .into_iter()
+            .find(|&position| {
+                let inner = &frames[boxed[position]].members;
+                inner.len() < own.len() && inner.iter().all(|id| members.contains(id))
+            })
+            .unwrap_or(boxed.len())
     };
-    for frame in boxed {
+    // 差し込む位置はメンバーだけで決まるので、メンバーが同じ枠は 1 回だけ調べる
+    let mut place_of: HashMap<&[u32], usize> = HashMap::new();
+    // 描く枠の位置 → その前に差し込む見えない枠 (どの描く枠も含まないものは末尾)
+    let mut inserted: Vec<Vec<usize>> = vec![Vec::new(); boxed.len() + 1];
+    for frame in hidden {
+        let own = frames[frame].members.as_slice();
+        let at = *place_of.entry(own).or_insert_with(|| place_before(own));
+        inserted[at].push(frame);
+    }
+    let ordered = inserted
+        .into_iter()
+        .enumerate()
+        .flat_map(|(at, hidden)| hidden.into_iter().chain(boxed.get(at).copied()));
+    let mut ranges = vec![DirectionRange {
+        frame: None,
+        direction: direction.unwrap_or(Direction::Lr),
+        parent: None,
+    }];
+    // メンバーから、いままでに作った範囲を引く表
+    let mut holders = Holders::default();
+    for frame in ordered {
         // 自分より前 (外か無関係) の範囲のうち、メンバーを全部包む最後のもの。箱の集合は入れ子か交わらないので、それが親
-        let parent = tree.innermost_containing(frames, &frames[frame].members);
-        let outer = tree.ranges[parent].direction;
+        let members = &frames[frame].members;
+        let parent = holders.holding_all(members).next().unwrap_or(0);
+        let outer = ranges[parent].direction;
         // 親を含まずに兄弟だけを囲む箱 (根が 2 つ以上) も、書いた direction で並べる
         let direction = frames[frame].group.direction.unwrap_or(outer);
         // 見えない枠は外の範囲と違う向きのときだけ範囲にする
         if !frames[frame].drawn() && direction == outer {
             continue;
         }
-        tree.ranges.push(DirectionRange {
+        holders.add(ranges.len(), members);
+        ranges.push(DirectionRange {
             frame: Some(frame),
             direction,
             parent: Some(parent),
         });
     }
-    tree.range_of = graph
+    let range_of = graph
         .nodes
         .iter()
-        .map(|node| (node.id, tree.innermost_containing(frames, &[node.id])))
+        .map(|node| (node.id, holders.of(node.id).last().copied().unwrap_or(0)))
         .collect();
-    tree
+    RangeTree { ranges, range_of }
 }
 
 // ---- 範囲ごとの配置 ----
@@ -461,12 +516,20 @@ impl Items {
     }
 
     fn merge(&mut self, other: Items) {
-        self.rects.extend(other.rects);
-        self.gaps.extend(other.gaps);
-        self.planned.extend(other.planned);
-        self.sizes.extend(other.sizes);
-        self.outlines.extend(other.outlines);
-        self.points.extend(other.points);
+        // 箱を 1 つだけ持つ範囲が深く続いても、中身を段ごとに入れ直さない
+        fn take_in<K: Hash + Eq, V>(into: &mut IndexMap<K, V>, from: IndexMap<K, V>) {
+            if into.is_empty() {
+                *into = from;
+            } else {
+                into.extend(from);
+            }
+        }
+        take_in(&mut self.rects, other.rects);
+        take_in(&mut self.gaps, other.gaps);
+        take_in(&mut self.planned, other.planned);
+        take_in(&mut self.sizes, other.sizes);
+        take_in(&mut self.outlines, other.outlines);
+        take_in(&mut self.points, other.points);
     }
 }
 
@@ -491,7 +554,7 @@ struct Aligned {
 }
 
 // 兄弟の方向の軸 (0 は x、1 は y)
-fn along_axis(direction: Direction) -> usize {
+pub(super) fn along_axis(direction: Direction) -> usize {
     match direction {
         Direction::Lr => 1,
         Direction::Tb => 0,
@@ -523,15 +586,29 @@ type NodeGetter<'a> = Rc<dyn Fn(u32) -> Result<&'a VisibleNode, LayoutError> + '
 
 struct Solver<'a> {
     input: &'a RangeInput<'a>,
+    tables: &'a RangeTables<'a>,
     node_of: NodeGetter<'a>,
     // ranges の添字 → blocks の添字 (0 番は None)
     block_of_range: Vec<Option<usize>>,
     // blocks の添字 → ranges の添字
     range_of_block: Vec<usize>,
+    // (内側の範囲, 外の範囲) → 外の範囲のすぐ内側で、内側の範囲を含むもの。外の範囲の中になければ None
+    entered: RefCell<HashMap<(usize, usize), Option<usize>>>,
     rooms: Vec<Option<FrameRoom>>,
-    // 書いた順の relations の線 (graph.edges の添字)
-    relations: Vec<usize>,
-    loose: Vec<Frame>,
+    // ranges の添字 → 両端をどちらも含むいちばん内側の範囲がそれである relations の線 (graph.edges の添字、書いた順)。
+    // その範囲より外では両端が同じ頂点になり、内では片方が範囲の外になるので、制約になるのはこの範囲だけ
+    relations_of: Vec<Vec<usize>>,
+    // 箱にできなかった枠のぶんの、兄弟の間隔
+    loose_spacing: &'a FrameSpacing<'a>,
+    // 開閉の丸を描くノード。集約点を見出しから離すときにだけ使う
+    folds: OnceCell<HashSet<u32>>,
+    // 後戻りの単位 → placement.fallbacks の添字
+    fallbacks_of: HashMap<Slot, Vec<usize>>,
+    // 集約の組 (input.aggregates の添字、昇順) を、集約点を置く枠 (frames の添字) と行き先で引く表
+    aggregates_in: HashMap<usize, Vec<usize>>,
+    aggregates_to: HashMap<u32, Vec<usize>>,
+    // 集約の行き先 → 錨
+    anchor_of: HashMap<u32, u32>,
     solved: Vec<Option<SolvedBox>>,
     dropped: usize,
     spacing_calls: Vec<SpacingCall>,
@@ -559,13 +636,18 @@ pub fn layout_ranges(input: &RangeInput) -> Result<RangeLayout, LayoutError> {
         aggregates,
         ..
     } = *input;
+    let tables = RangeTables::new(ranges);
+    let mut block_of_frame: HashMap<usize, usize> = HashMap::new();
+    for (index, block) in blocks.blocks.iter().enumerate() {
+        block_of_frame.entry(block.frame).or_insert(index);
+    }
     let block_of_range: Vec<Option<usize>> = ranges
         .ranges
         .iter()
         .map(|range| {
             range
                 .frame
-                .and_then(|frame| blocks.blocks.iter().position(|block| block.frame == frame))
+                .and_then(|frame| block_of_frame.get(&frame).copied())
         })
         .collect();
     let mut range_of_block: Vec<usize> = vec![0; blocks.blocks.len()];
@@ -586,7 +668,7 @@ pub fn layout_ranges(input: &RangeInput) -> Result<RangeLayout, LayoutError> {
             Direction::Tb => entry.bottom = room,
         }
     }
-    entry_fan_rooms(frames, blocks, ranges, &mut rooms);
+    entry_fan_rooms(frames, blocks, &tables, &mut rooms);
     let mut relations: Vec<usize> = graph
         .edges
         .iter()
@@ -607,19 +689,55 @@ pub fn layout_ranges(input: &RangeInput) -> Result<RangeLayout, LayoutError> {
             .copied()
             .unwrap_or(usize::MAX)
     });
+    let mut relations_of: Vec<Vec<usize>> = vec![Vec::new(); ranges.ranges.len()];
+    for index in relations {
+        let edge = &graph.edges[index];
+        if let (Some(&source), Some(&target)) = (
+            ranges.range_of.get(&edge.source),
+            ranges.range_of.get(&edge.target),
+        ) {
+            relations_of[tables.common(source, target)].push(index);
+        }
+    }
     let loose: Vec<Frame> = blocks
         .loose
         .iter()
         .filter_map(|&index| frames.get(index).cloned())
         .collect();
+    let loose_spacing = frame_spacing(&loose, None);
+    let mut aggregates_in: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut aggregates_to: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (index, aggregate) in aggregates.iter().enumerate() {
+        if let Some(frame) = aggregate.frame {
+            aggregates_in.entry(frame).or_default().push(index);
+        }
+        aggregates_to
+            .entry(aggregate.target)
+            .or_default()
+            .push(index);
+    }
+    let mut fallbacks_of: HashMap<Slot, Vec<usize>> = HashMap::new();
+    for (place, &unit) in input.placement.fallbacks.iter().enumerate() {
+        fallbacks_of.entry(unit).or_default().push(place);
+    }
     let mut solver = Solver {
         input,
+        tables: &tables,
         node_of: Rc::new(visible_node_getter(graph)),
         block_of_range,
         range_of_block,
+        entered: RefCell::default(),
         rooms,
-        relations,
-        loose,
+        relations_of,
+        loose_spacing: &loose_spacing,
+        folds: OnceCell::new(),
+        fallbacks_of,
+        aggregates_in,
+        aggregates_to,
+        anchor_of: aggregates
+            .iter()
+            .filter_map(|aggregate| aggregate.anchor.map(|anchor| (aggregate.target, anchor)))
+            .collect(),
         solved: (0..blocks.blocks.len()).map(|_| None).collect(),
         dropped: 0,
         spacing_calls: Vec::new(),
@@ -642,17 +760,23 @@ impl Solver<'_> {
     // ノードを範囲 range の頂点に写す。range の外なら None
     fn vertex_in(&self, node: u32, range: usize) -> Option<Slot> {
         let ranges = &self.input.ranges;
-        let mut at = *ranges.range_of.get(&node)?;
+        let at = *ranges.range_of.get(&node)?;
         if at == range {
             return Some(Slot::Node(node));
         }
-        loop {
-            let parent = ranges.ranges[at].parent?;
-            if parent == range {
-                return self.block_of_range[at].map(Slot::Block);
+        // 同じ範囲のノードは同じ箱にいるので、範囲の木を外へたどるのは 1 度だけ
+        let mut entered = self.entered.borrow_mut();
+        let child = *entered.entry((at, range)).or_insert_with(|| {
+            let mut at = at;
+            loop {
+                let parent = ranges.ranges[at].parent?;
+                if parent == range {
+                    return Some(at);
+                }
+                at = parent;
             }
-            at = parent;
-        }
+        });
+        self.block_of_range[child?].map(Slot::Block)
     }
 
     fn solve_box(&mut self, range: usize) -> Result<(), LayoutError> {
@@ -663,12 +787,18 @@ impl Solver<'_> {
         // 集約点 (frame がこの枠の組)。深さの方向は集約点のいる範囲の向き、兄弟の方向は元の項目の入る点の中点。
         // 中と外の向きが同じ組の兄弟の方向は、配置を終えたあとで align_points が共通の親の線の点に替える
         let room = input.options.spacing_horizontal / 2.0;
-        for (index, aggregate) in input.aggregates.iter().enumerate() {
-            if aggregate.frame != Some(frame) {
-                continue;
-            }
-            let mut content = member_rects(&input.frames[frame], &items.rects);
+        let inside = self
+            .aggregates_in
+            .get(&frame)
+            .map_or(&[][..], Vec::as_slice);
+        let mut content = Vec::new();
+        if !inside.is_empty() {
+            content = member_rects(&input.frames[frame], &items.rects);
             content.extend(items.outlines.values().copied());
+        }
+        let content_end = [right_of(&content), bottom_of(&content)];
+        for &index in inside {
+            let aggregate = &input.aggregates[index];
             let direction = input.ranges.ranges[aggregate.point_range].direction;
             let lines: Vec<f64> = aggregate
                 .sources
@@ -679,13 +809,13 @@ impl Solver<'_> {
                 })
                 .collect();
             let point = match direction {
-                Direction::Lr => [right_of(&content) + room / 2.0, middle(&lines)],
-                Direction::Tb => [middle(&lines), bottom_of(&content) + room / 2.0],
+                Direction::Lr => [content_end[0] + room / 2.0, middle(&lines)],
+                Direction::Tb => [middle(&lines), content_end[1] + room / 2.0],
             };
             items.points.insert(index, point);
         }
-        let nested: Vec<(usize, Rect)> = input
-            .ranges
+        let nested: Vec<(usize, Rect)> = self
+            .tables
             .nested_frames(input.frames, range)
             .into_iter()
             .filter_map(|child| items.outlines.get(&child).map(|outline| (child, *outline)))
@@ -758,13 +888,7 @@ impl Solver<'_> {
         range: usize,
         direction: Direction,
     ) -> Vec<Aligned> {
-        let anchor_of: IndexMap<u32, u32> = self
-            .input
-            .aggregates
-            .iter()
-            .filter_map(|aggregate| aggregate.anchor.map(|anchor| (aggregate.target, anchor)))
-            .collect();
-        if anchor_of.is_empty() {
+        if self.anchor_of.is_empty() {
             return Vec::new();
         }
         let mut list = Vec::new();
@@ -775,7 +899,7 @@ impl Solver<'_> {
             let &[target] = self.roots_of(*slot).as_slice() else {
                 continue;
             };
-            let Some(&anchor) = anchor_of.get(&target) else {
+            let Some(&anchor) = self.anchor_of.get(&target) else {
                 continue;
             };
             let Some(anchor_slot) = self.vertex_in(anchor, range) else {
@@ -901,29 +1025,17 @@ impl Solver<'_> {
         };
 
         // 深さの制約
-        let mut successors: Vec<Vec<usize>> = children.clone();
-        let reaches = |successors: &[Vec<usize>], from: usize, to: usize| -> bool {
-            let mut seen = vec![false; count];
-            let mut stack = vec![from];
-            seen[from] = true;
-            while let Some(at) = stack.pop() {
-                if at == to {
-                    return true;
-                }
-                for &next in &successors[at] {
-                    if !seen[next] {
-                        seen[next] = true;
-                        stack.push(next);
-                    }
-                }
-            }
-            false
-        };
         let mut constraints: Vec<(usize, usize)> = Vec::new();
-        for unit in &placement.fallbacks {
-            let Some(&v) = index_of.get(unit) else {
-                continue;
-            };
+        let mut fallbacks: Vec<(usize, usize)> = Vec::new();
+        if !self.fallbacks_of.is_empty() {
+            for (index, slot) in slots.iter().enumerate() {
+                let places = self.fallbacks_of.get(slot).into_iter().flatten();
+                fallbacks.extend(places.map(|&place| (place, index)));
+            }
+            fallbacks.sort_unstable();
+        }
+        for (place, v) in fallbacks {
+            let unit = &placement.fallbacks[place];
             for root in self.roots_of(*unit) {
                 if let Some(&from) = graph.layout_parent.get(&root)
                     && let Some(slot) = self.vertex_in(from, range)
@@ -933,7 +1045,7 @@ impl Solver<'_> {
                 }
             }
         }
-        for &edge in &self.relations {
+        for &edge in &self.relations_of[range] {
             let edge = &graph.edges[edge];
             if let (Some(source), Some(target)) = (
                 self.vertex_in(edge.source, range),
@@ -943,16 +1055,14 @@ impl Solver<'_> {
                 constraints.push((u, v));
             }
         }
+        // 頂点は幅優先に並ぶので、木の線はどれも番号の小さいほうから大きいほうへ向く
+        let mut edges = AcyclicEdges::new(children.clone());
         for (u, v) in constraints {
-            if u == v {
-                continue;
-            }
-            if reaches(&successors, v, u) {
+            if u != v && !edges.add(u, v) {
                 self.dropped += 1;
-            } else {
-                successors[u].push(v);
             }
         }
+        let successors = edges.into_successors();
 
         // 最長経路 (取り出す順は添字の小さい順で、結果は順に依らない)
         let mut indegree = vec![0usize; count];
@@ -1026,12 +1136,14 @@ impl Solver<'_> {
                 continue;
             };
             let roots = self.roots_of(slots[child]);
-            let aggregate_point = input
-                .aggregates
+            // 行き先が根のどれかで、点がこの箱の中にある組のうち、最初の組の点
+            let aggregate_point = roots
                 .iter()
-                .enumerate()
-                .filter(|(_, aggregate)| roots.contains(&aggregate.target))
-                .find_map(|(k, _)| solved.items.points.get(&k).copied());
+                .filter_map(|root| self.aggregates_to.get(root))
+                .flatten()
+                .filter_map(|&k| Some((k, *solved.items.points.get(&k)?)))
+                .min_by_key(|&(k, _)| k)
+                .map(|(_, point)| point);
             let from_point = placement
                 .exits
                 .get(&slots[child])
@@ -1058,7 +1170,7 @@ impl Solver<'_> {
 
         // 兄弟の方向
         let calls: RefCell<Vec<SpacingCall>> = RefCell::new(Vec::new());
-        let loose_spacing = frame_spacing(&self.loose, None);
+        let loose_spacing = self.loose_spacing;
         let mut failure: Option<LayoutError> = None;
         let mut spacing_of = |a: u32, b: u32| -> f64 {
             let (a, b) = (slots[a as usize], slots[b as usize]);
@@ -1103,7 +1215,8 @@ impl Solver<'_> {
                 })
                 .collect()
         };
-        let tree_of = |skip: &[usize]| -> IndexMap<u32, Vec<u32>> {
+        // skipped が真の頂点を、親の子の並びから外した木
+        let tree_of = |skipped: &[bool]| -> IndexMap<u32, Vec<u32>> {
             children
                 .iter()
                 .enumerate()
@@ -1111,7 +1224,7 @@ impl Solver<'_> {
                     (
                         index as u32,
                         list.iter()
-                            .filter(|c| !skip.contains(c))
+                            .filter(|&&c| !skipped[c])
                             .map(|&c| c as u32)
                             .collect(),
                     )
@@ -1120,8 +1233,11 @@ impl Solver<'_> {
         };
         let mut placed: Option<Vec<AnchoredPlaced>> = None;
         if !free.is_empty() {
-            let skip: Vec<usize> = free.iter().map(|item| item.vertex).collect();
-            let tree_children = tree_of(&skip);
+            let mut skipped = vec![false; count];
+            for item in &free {
+                skipped[item.vertex] = true;
+            }
+            let tree_children = tree_of(&skipped);
             let sizes = sizes_of(&enter, &leave);
             let mut list = AnchoredTree::layout(0, &tree_children, &sizes, &mut spacing_of)?;
             // 頂点ごとの兄弟の方向の先頭の端と、属する部分木 (0 は外さなかった木、k は k 番目に置いた外した部分木)
@@ -1181,12 +1297,24 @@ impl Solver<'_> {
                         )
                     })
                     .collect();
-                spans.iter().enumerate().any(|(i, a)| {
-                    spans[i + 1..].iter().any(|b| {
-                        a.0 != b.0
-                            && a.2.min(b.2) - a.1.max(b.1) > -options.spacing_vertical + 0.5
-                            && a.4.min(b.4) - a.3.max(b.3) > 0.5
-                    })
+                let extent = |&(_, lead, end, start, last): &(usize, f64, f64, f64, f64)| {
+                    Extent::between([lead, end], [start, last])
+                };
+                let index = RectIndex::new(spans.iter().map(extent));
+                // 外した部分木のどれかが相手になるので、その頂点のまわりだけを調べる
+                let reach = options.spacing_vertical.abs() + 1.0;
+                spans.iter().filter(|a| a.0 != 0).any(|a| {
+                    let mut near = extent(a);
+                    near.across = [near.across[0] - reach, near.across[1] + reach];
+                    index
+                        .matching(|extent| extent.meets(&near))
+                        .into_iter()
+                        .map(|at| &spans[at])
+                        .any(|b| {
+                            a.0 != b.0
+                                && a.2.min(b.2) - a.1.max(b.1) > -options.spacing_vertical + 0.5
+                                && a.4.min(b.4) - a.3.max(b.3) > 0.5
+                        })
                 })
             };
             if pending.is_empty() && !overlaps() {
@@ -1198,7 +1326,7 @@ impl Solver<'_> {
         let placed = match placed {
             Some(placed) => placed,
             None => {
-                let tree_children = tree_of(&[]);
+                let tree_children = tree_of(&vec![false; count]);
                 let sizes = sizes_of(&enter, &leave);
                 AnchoredTree::layout(0, &tree_children, &sizes, &mut spacing_of)?
             }
@@ -1287,6 +1415,14 @@ impl Solver<'_> {
     // frame のない集約点。行き先の手前に、集約点から行き先への 1 本の向きで置く
     fn place_free_points(&self, items: &mut Items) {
         let input = self.input;
+        if input
+            .aggregates
+            .iter()
+            .all(|aggregate| aggregate.frame.is_some())
+        {
+            return;
+        }
+        let holders = Holders::of_blocks(input.frames, input.blocks);
         let joined: HashSet<u32> = input
             .graph
             .edges
@@ -1294,7 +1430,11 @@ impl Solver<'_> {
             .filter(|edge| edge.kind == VisibleEdgeKind::Join && !edge.excluded_from_layout)
             .map(|edge| edge.target)
             .collect();
-        let mut before: Vec<u32> = Vec::new();
+        // 行き先 → いままでに点を置いた組の数
+        let mut before: HashMap<u32, usize> = HashMap::new();
+        let furthest = LargestAbove::new(&input.graph.layout_parent);
+        // 置いた点の表。点を離す見出しが初めて出たときに作る
+        let mut points: Option<PointGrid> = None;
         for (index, aggregate) in input.aggregates.iter().enumerate() {
             if aggregate.frame.is_some() {
                 continue;
@@ -1305,22 +1445,19 @@ impl Solver<'_> {
             let outer = input.ranges.ranges[aggregate.point_range].direction;
             let half = spacing_depth(outer, input.options) / 2.0;
             // 行き先を含み元の項目を 1 つも含まない、箱にしたいちばん外の枠
-            let base = input
-                .blocks
-                .blocks
+            let base = holders
+                .of(aggregate.target)
                 .iter()
-                .map(|block| block.frame)
+                .copied()
                 .filter(|&frame| {
-                    let members = &input.frames[frame].members;
                     input.frames[frame].drawn()
-                        && members.contains(&aggregate.target)
-                        && !aggregate.sources.iter().any(|id| members.contains(id))
+                        && !aggregate.sources.iter().any(|&id| holders.holds(frame, id))
                 })
                 .min_by_key(|&frame| (std::cmp::Reverse(input.frames[frame].level), frame))
                 .and_then(|frame| items.outlines.get(&frame).copied());
-            let shift = before.iter().filter(|&&t| t == aggregate.target).count() as f64
-                * input.options.spacing_vertical;
-            before.push(aggregate.target);
+            let placed = before.entry(aggregate.target).or_insert(0);
+            let shift = *placed as f64 * input.options.spacing_vertical;
+            *placed += 1;
             let line = self.line_point(&target, aggregate.target, outer) + shift;
             let point = match outer {
                 Direction::Tb => [line, base.map_or(target.y, |outline| outline.y) - half],
@@ -1328,32 +1465,35 @@ impl Solver<'_> {
                     let edge = base.map_or(target.x, |outline| outline.x);
                     let near = [edge - half, line];
                     match self
-                        .joined_heading_left(items, &joined, aggregate, near)
+                        .joined_heading_left(items, &joined, &furthest, aggregate, near)
                         .filter(|left| *left < edge)
                     {
-                        Some(left) => self.apart_from_others(items, index, [left - half, line]),
+                        Some(left) => {
+                            let points =
+                                points.get_or_insert_with(|| PointGrid::new(&items.points));
+                            self.apart_from_others(points, index, [left - half, line])
+                        }
                         None => near,
                     }
                 }
             };
             items.points.insert(index, point);
+            if let Some(points) = &mut points {
+                points.add(index, point);
+            }
         }
     }
 
     // 見出しの手前に置く点が、元の項目の違う組の点と重なるなら、兄弟の方向へずらす。元の項目が同じ組とは 1 点を共有してよい
-    fn apart_from_others(&self, items: &Items, index: usize, point: [f64; 2]) -> [f64; 2] {
+    fn apart_from_others(&self, points: &PointGrid, index: usize, point: [f64; 2]) -> [f64; 2] {
         let input = self.input;
         let sources = &input.aggregates[index].sources;
-        let others: Vec<[f64; 2]> = items
-            .points
-            .iter()
-            .filter(|(other, _)| input.aggregates[**other].sources != *sources)
-            .map(|(_, other)| *other)
-            .collect();
         let step = input.options.spacing_vertical.max(POINT_GAP);
         let mut line = point[1];
-        while others.iter().any(|other| {
-            (other[0] - point[0]).abs() < POINT_GAP && (other[1] - line).abs() < POINT_GAP
+        while points.near([point[0], line]).any(|(other, at)| {
+            (at[0] - point[0]).abs() < POINT_GAP
+                && (at[1] - line).abs() < POINT_GAP
+                && input.aggregates[other].sources != *sources
         }) {
             line += step;
         }
@@ -1367,15 +1507,33 @@ impl Solver<'_> {
         &self,
         items: &Items,
         joined: &HashSet<u32>,
+        furthest: &LargestAbove,
         aggregate: &JoinAggregate,
         near: [f64; 2],
     ) -> Option<f64> {
         let graph = self.input.graph;
+        let sources: Vec<Rect> = aggregate
+            .sources
+            .iter()
+            .filter_map(|id| items.rects.get(id).copied())
+            .collect();
+        let ahead = right_of(&sources);
+        // 見出しの左の辺。点を置く間、矩形は動かない
+        let left_of_joined = |id: u32| {
+            let rect = joined.contains(&id).then(|| items.rects.get(&id));
+            rect.flatten().map_or(f64::NEG_INFINITY, |rect| rect.x)
+        };
+        // 上に、元の項目より先に並ぶ見出しが残っているか。閉路に入るノードは分からないので、残っているとみなす
+        let has_more = |id: u32| {
+            furthest
+                .of(id, left_of_joined)
+                .is_none_or(|left| left > ahead)
+        };
         let mut seen: HashSet<u32> = HashSet::from([aggregate.target]);
         let mut headings: Vec<(u32, Rect)> = Vec::new();
         let mut current = aggregate.target;
         while let Some(&parent) = graph.layout_parent.get(&current) {
-            if !seen.insert(parent) {
+            if !has_more(parent) || !seen.insert(parent) {
                 break;
             }
             if joined.contains(&parent)
@@ -1388,7 +1546,7 @@ impl Solver<'_> {
         if headings.is_empty() {
             return None;
         }
-        let folds = fold_owners(graph);
+        let folds = self.folds.get_or_init(|| fold_owners(graph));
         let starts: Vec<[f64; 2]> = aggregate
             .sources
             .iter()
@@ -1400,12 +1558,6 @@ impl Solver<'_> {
                 })
             })
             .collect();
-        let sources: Vec<Rect> = aggregate
-            .sources
-            .iter()
-            .filter_map(|id| items.rects.get(id).copied())
-            .collect();
-        let ahead = right_of(&sources);
         headings
             .into_iter()
             .filter(|(id, rect)| {
@@ -1448,7 +1600,7 @@ impl Solver<'_> {
         let input = self.input;
         let aggregate = &input.aggregates[index];
         let inner = input.ranges.ranges[aggregate.point_range].direction;
-        if aggregate_outer(input.ranges, aggregate) != inner {
+        if outer_direction(self.tables, aggregate) != inner {
             return;
         }
         let (Some(parent), Some([low, high]), Some(point)) = (
@@ -1498,7 +1650,7 @@ impl Solver<'_> {
         let turning = placed
             .iter()
             .flat_map(|(_, indexes)| indexes)
-            .any(|&index| aggregate_outer(input.ranges, &input.aggregates[index]) != inner);
+            .any(|&index| outer_direction(self.tables, &input.aggregates[index]) != inner);
         let last = placed.len().saturating_sub(1) as f64;
         let step = if turning {
             POINT_GAP.min(POINT_DEPTH_SPAN / last)
@@ -1622,6 +1774,41 @@ impl Solver<'_> {
 
 // 同じ枠に並ぶ集約点の間隔 (丸の直径 6 より広く、丸が触れ合わない)
 const POINT_GAP: f64 = 8.0;
+
+// 集約点を、場所の升目で引く表。升の大きさは POINT_GAP の 2 倍なので、POINT_GAP より近い点は隣の升までにいる
+struct PointGrid(HashMap<[i64; 2], Vec<(usize, [f64; 2])>>);
+
+impl PointGrid {
+    fn new(points: &IndexMap<usize, [f64; 2]>) -> Self {
+        let mut grid = PointGrid(HashMap::new());
+        for (&index, &point) in points {
+            grid.add(index, point);
+        }
+        grid
+    }
+
+    fn add(&mut self, index: usize, point: [f64; 2]) {
+        self.0
+            .entry(Self::cell(point))
+            .or_default()
+            .push((index, point));
+    }
+
+    fn cell(point: [f64; 2]) -> [i64; 2] {
+        point.map(|at| (at / (POINT_GAP * 2.0)).floor() as i64)
+    }
+
+    // point のまわりの升の点。POINT_GAP より近い点を全部含む
+    fn near(&self, point: [f64; 2]) -> impl Iterator<Item = (usize, [f64; 2])> + '_ {
+        let [column, row] = Self::cell(point);
+        let around = |at: i64| at.saturating_sub(1)..=at.saturating_add(1);
+        around(column)
+            .flat_map(move |column| around(row).map(move |row| [column, row]))
+            .filter_map(|cell| self.0.get(&cell))
+            .flatten()
+            .copied()
+    }
+}
 // 集約点を深さの方向へずらす幅の上限。枠の外の通り道も同じ幅だけ枠の辺へ寄せるので、上から下の gutter 20 のうち、
 // 枠の辺から 8 を残す
 const POINT_DEPTH_SPAN: f64 = 12.0;
@@ -1767,30 +1954,26 @@ fn goes_up(
     Ok(bottom(&to) < from.y)
 }
 
-// 同じ配置上の親を持つ、配置されたほかのノード
-fn siblings_of(input: &EdgeInput, id: u32) -> impl Iterator<Item = (u32, Rect)> {
-    let parent = input.graph.layout_parent.get(&id);
-    parent
-        .and_then(|parent| input.children_of.get(parent))
-        .into_iter()
-        .flatten()
-        .filter(move |&&other| other != id)
-        .filter_map(|&other| input.nodes.get(&other).map(|placed| (other, placed.rect)))
-}
-
 // 兄弟の右の外を回る線の相手になるノードなら、自分と上の兄弟の列の [いちばん上の辺の y, いちばん右の辺の x]。
 // 左から右の範囲にいて、同じ配置上の親の兄弟が真上にいる (下の辺が自分の上の辺より上で、横の範囲が重なる) ノード
-fn upper_siblings_column(input: &EdgeInput, id: u32) -> Result<Option<[f64; 2]>, LayoutError> {
+fn upper_siblings_column(lookup: &PlacedLookup, id: u32) -> Result<Option<[f64; 2]>, LayoutError> {
+    let input = lookup.input;
     if input.ranges.direction_of(id) != Direction::Lr {
         return Ok(None);
     }
     let (rect, _) = underline_of(input, id)?;
-    Ok(siblings_of(input, id)
-        .filter(|(_, upper)| {
+    let above = Extent {
+        across: Extent::of(&rect).across,
+        down: [f64::NEG_INFINITY, rect.y + SIBLING_TOL],
+    };
+    Ok(lookup
+        .siblings_near(id, &above)
+        .into_iter()
+        .filter(|upper| {
             bottom(upper) <= rect.y + SIBLING_TOL
                 && right(upper).min(right(&rect)) - upper.x.max(rect.x) > 0.0
         })
-        .map(|(_, upper)| [upper.y, right(&upper).max(right(&rect))])
+        .map(|upper| [upper.y, right(&upper).max(right(&rect))])
         .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]))
 }
 
@@ -1847,10 +2030,11 @@ pub(super) struct Siblings {
 // 配置上の親と向きだけで見ると、つないだ別の枠の兄弟も数えてしまうので、範囲が同じか、その内側であることも見る。
 // 内側の範囲の兄弟は、枠ごと (ラベルの行を含む) で並びを見る
 fn siblings_between(
-    input: &EdgeInput,
+    lookup: &PlacedLookup,
     id: u32,
     [low, high]: [f64; 2],
 ) -> Result<Siblings, LayoutError> {
+    let input = lookup.input;
     let mut found = Siblings::default();
     if input.ranges.direction_of(id) != Direction::Tb {
         return Ok(found);
@@ -1862,7 +2046,7 @@ fn siblings_between(
             && body.x >= low - SIBLING_TOL
             && right(body) <= high + SIBLING_TOL
     };
-    for (other, beside) in siblings_of(input, id) {
+    for (other, beside) in lookup.siblings_in(id, range) {
         let Some(path) = path_within(input.ranges, other, range) else {
             continue;
         };
@@ -1872,7 +2056,7 @@ fn siblings_between(
             }
             continue;
         };
-        let members = blocking_with(input, other, range);
+        let members = blocking_with(lookup, other, range);
         let outline = input.ranges.ranges[inner]
             .frame
             .and_then(|frame| input.outlines.get(frame).copied().flatten());
@@ -1907,20 +2091,15 @@ fn path_within(ranges: &RangeTree, id: u32, range: usize) -> Option<Vec<usize>> 
 
 /// range の中で、ノードと一緒に横の並びをふさぐノード: range より内側に左から右の範囲があれば、
 /// いちばん外のその範囲のノード全部。なければそのノードだけ
-pub(super) fn blocking_with(input: &EdgeInput, id: u32, range: usize) -> Vec<u32> {
-    let ranges = input.ranges;
+pub(super) fn blocking_with(lookup: &PlacedLookup, id: u32, range: usize) -> Vec<u32> {
+    let ranges = lookup.input.ranges;
     let sideways = path_within(ranges, id, range).and_then(|path| {
         path.into_iter()
             .rev()
             .find(|&inner| ranges.ranges[inner].direction == Direction::Lr)
     });
     match sideways {
-        Some(inner) => input
-            .nodes
-            .keys()
-            .copied()
-            .filter(|&other| ranges.common(ranges.innermost_of(other), inner) == inner)
-            .collect(),
+        Some(inner) => lookup.nodes_in(inner).to_vec(),
         None => vec![id],
     }
 }
@@ -1985,10 +2164,10 @@ pub fn edges_under_siblings(
         let [source_id, target_id] = [placed.edge.source, placed.edge.target];
         let from = drawn_end(input, source_id, placed.source);
         let to = drawn_end(input, target_id, placed.target);
-        let source = siblings_between(input, source_id, between)?;
+        let source = siblings_between(&headings.lookup, source_id, between)?;
         let source = headings.row_beside(source_id, source, [from, to], ahead);
         let start = headings.gate(source_id, &source, from, ahead, to[0]);
-        let target = siblings_between(input, target_id, between)?;
+        let target = siblings_between(&headings.lookup, target_id, between)?;
         let target = headings.row_beside(target_id, target, [to, start], -ahead);
         let (before, after) = if back {
             (&target, &source)
@@ -2033,7 +2212,7 @@ fn headings_under_trunk(
     placed: &PlacedEdge,
     siblings: &[u32],
 ) -> Vec<UnderHeading> {
-    let across = aggregate_outer(input.ranges, aggregate) == Direction::Lr;
+    let across = outer_direction(&headings.lookup.ranges, aggregate) == Direction::Lr;
     let Some(points) = placed.points.as_ref().filter(|_| across) else {
         return Vec::new();
     };
@@ -2061,7 +2240,7 @@ fn siblings_under_trunk(
     aggregate: &JoinAggregate,
     placed: &PlacedEdge,
 ) -> Result<Vec<u32>, LayoutError> {
-    let across = aggregate_outer(input.ranges, aggregate) == Direction::Lr;
+    let across = outer_direction(&headings.lookup.ranges, aggregate) == Direction::Lr;
     let Some(points) = placed.points.as_ref().filter(|_| across) else {
         return Ok(Vec::new());
     };
@@ -2081,7 +2260,7 @@ fn siblings_before(
 ) -> Result<Vec<u32>, LayoutError> {
     let entry = entry_point(input, target, Direction::Lr)?;
     let end = drawn_end(input, target, entry);
-    let siblings = siblings_between(input, target, [start[0], entry[0]])?;
+    let siblings = siblings_between(&headings.lookup, target, [start[0], entry[0]])?;
     Ok(headings.row_beside(target, siblings, [end, start], -1.0))
 }
 
@@ -2089,19 +2268,20 @@ fn siblings_before(
 const ENTRY_FAN_GAP: f64 = 2.4;
 
 // 親を含まずに兄弟だけを囲む箱 (根が 2 つ以上) で、外と違う向きの範囲になったもの。blocks の添字と範囲の向き
-fn sibling_blocks(blocks: &FrameBlocks, ranges: &RangeTree) -> Vec<(usize, Direction)> {
+fn sibling_blocks(blocks: &FrameBlocks, tables: &RangeTables) -> Vec<(usize, Direction)> {
+    let ranges = &tables.tree.ranges;
     let mut found = Vec::new();
     for (index, block) in blocks.blocks.iter().enumerate() {
         if block.roots.len() < 2 || block.parent.is_none() {
             continue;
         }
-        let Some(range) = ranges.range_of_frame(block.frame) else {
+        let Some(range) = tables.range_of_frame(block.frame) else {
             continue;
         };
-        let range = &ranges.ranges[range];
+        let range = &ranges[range];
         let outer = range
             .parent
-            .map_or(range.direction, |parent| ranges.ranges[parent].direction);
+            .map_or(range.direction, |parent| ranges[parent].direction);
         if range.direction != outer {
             found.push((index, range.direction));
         }
@@ -2129,10 +2309,10 @@ fn fan_padding(frame: &Frame, inner: Direction) -> f64 {
 fn entry_fan_rooms(
     frames: &[Frame],
     blocks: &FrameBlocks,
-    ranges: &RangeTree,
+    tables: &RangeTables,
     rooms: &mut [Option<FrameRoom>],
 ) {
-    for (index, inner) in sibling_blocks(blocks, ranges) {
+    for (index, inner) in sibling_blocks(blocks, tables) {
         let block = &blocks.blocks[index];
         let frame = &frames[block.frame];
         let band = fan_band(frame, inner, block.roots.len());
@@ -2155,9 +2335,12 @@ fn entry_fan_rooms(
 // 枠の向きと直角の方向には、入口からの道のり (入口から角を経て入る点まで) が短い根ほどメンバーの側に、帯の中央を挟んで間隔ずつずらす。
 // 上から下の箱は入口から根の上を横に渡って根の上の辺の中央へ下りる。左から右の箱は入口から根の左を縦に下りて根の左の辺 (下の辺の高さ) へ入る。
 // 出る点から入口までは外の向きの曲線で描く (描く側が決める)
-fn sibling_entry_routes(input: &EdgeInput) -> Result<HashMap<u32, [[f64; 2]; 3]>, LayoutError> {
+fn sibling_entry_routes(
+    input: &EdgeInput,
+    tables: &RangeTables,
+) -> Result<HashMap<u32, [[f64; 2]; 3]>, LayoutError> {
     let mut routes = HashMap::new();
-    for (index, inner) in sibling_blocks(input.blocks, input.ranges) {
+    for (index, inner) in sibling_blocks(input.blocks, tables) {
         let block = &input.blocks.blocks[index];
         let frame = &input.frames[block.frame];
         let rects: Vec<Rect> = frame
@@ -2214,31 +2397,27 @@ fn sibling_entry_routes(input: &EdgeInput) -> Result<HashMap<u32, [[f64; 2]; 3]>
 /// 集約点から行き先への 1 本の向き (PlacedAggregate.outer)。frame があれば frame の範囲と行き先を含むいちばん内側の範囲の向き、
 /// なければ集約点のいる範囲の向き
 pub fn aggregate_outer(ranges: &RangeTree, aggregate: &JoinAggregate) -> Direction {
-    let inner = ranges.ranges[aggregate.point_range].direction;
+    outer_direction(&RangeTables::new(ranges), aggregate)
+}
+
+fn outer_direction(tables: &RangeTables, aggregate: &JoinAggregate) -> Direction {
+    let ranges = &tables.tree.ranges;
+    let inner = ranges[aggregate.point_range].direction;
     let Some(frame) = aggregate.frame else {
         return inner;
     };
-    let frame_range = ranges
+    let frame_range = tables
         .range_of_frame(frame)
         .unwrap_or(aggregate.point_range);
-    let target_range = ranges.innermost_of(aggregate.target);
-    ranges.ranges[ranges.common(frame_range, target_range)].direction
+    let target_range = tables.tree.innermost_of(aggregate.target);
+    ranges[tables.common(frame_range, target_range)].direction
 }
 
 // 同じ枠の同じ側に並ぶ集約点のうち、いちばん枠の辺の側にある点から、この組の点までの深さの差 (点が 1 つなら 0)
-fn point_depth_shift(input: &EdgeInput, aggregate: &JoinAggregate, point: [f64; 2]) -> f64 {
-    let ranges = &input.ranges.ranges;
-    let axis = along_axis(ranges[aggregate.point_range].direction);
-    input
-        .aggregates
-        .iter()
-        .zip(input.points)
-        .filter(|(other, _)| {
-            other.frame == aggregate.frame
-                && along_axis(ranges[other.point_range].direction) == axis
-        })
-        .map(|(_, other)| other[1 - axis] - point[1 - axis])
-        .fold(0.0, f64::max)
+fn point_depth_shift(lookup: &PlacedLookup, aggregate: &JoinAggregate, point: [f64; 2]) -> f64 {
+    let direction = lookup.input.ranges.ranges[aggregate.point_range].direction;
+    let axis = along_axis(direction);
+    (lookup.deepest_point(aggregate.frame, axis) - point[1 - axis]).max(0.0)
 }
 
 // 向きが変わらない集約 (枠がないか、枠の中と外の向きが同じ) の経路。行き先の兄弟が間にいなければ直線の 2 点、
@@ -2252,7 +2431,7 @@ fn straight_route(
 ) -> Result<Vec<[f64; 2]>, LayoutError> {
     let entry = entry_point(input, target, outer)?;
     Ok(match outer {
-        Direction::Tb => match upper_siblings_column(input, target)? {
+        Direction::Tb => match upper_siblings_column(&headings.lookup, target)? {
             Some([top, edge]) if point[1] <= top => {
                 let end = underline_right_end(input, target)?;
                 let x = edge + SIBLING_CLEARANCE;
@@ -2312,13 +2491,13 @@ fn aggregate_route(
     let Some(outline) = outline.filter(|_| inner != outer) else {
         return straight_route(input, headings, aggregate.target, point, outer);
     };
-    let gutter =
-        spacing_depth(outer, input.options) / 2.0 - point_depth_shift(input, aggregate, point);
+    let gutter = spacing_depth(outer, input.options) / 2.0
+        - point_depth_shift(&headings.lookup, aggregate, point);
     Ok(match outer {
         // 枠の中は左から右、外は上から下: 枠の下へ出て、行き先の中央の x まで横に渡り、上から入る
         Direction::Tb => {
             let y = bottom(&outline) + gutter;
-            match upper_siblings_column(input, aggregate.target)? {
+            match upper_siblings_column(&headings.lookup, aggregate.target)? {
                 Some([top, edge]) if y <= top => {
                     let end = underline_right_end(input, aggregate.target)?;
                     let x = edge + SIBLING_CLEARANCE;
@@ -2361,8 +2540,9 @@ pub fn directed_edges(
 ) -> Result<(Vec<PlacedEdge>, Vec<PlacedAggregate>), LayoutError> {
     let ranges = input.ranges;
     let folds = fold_owners(input.graph);
-    let sibling_routes = sibling_entry_routes(input)?;
     let headings = Headings::new(input, &folds);
+    let tables = &headings.lookup.ranges;
+    let sibling_routes = sibling_entry_routes(input, tables)?;
     let mut placed_aggregates: Vec<PlacedAggregate> = Vec::with_capacity(input.aggregates.len());
     let mut member_of: HashMap<usize, usize> = HashMap::new();
     for (index, aggregate) in input.aggregates.iter().enumerate() {
@@ -2372,7 +2552,7 @@ pub fn directed_edges(
             .copied()
             .unwrap_or([f64::NAN, f64::NAN]);
         let inner = ranges.ranges[aggregate.point_range].direction;
-        let outer = aggregate_outer(ranges, aggregate);
+        let outer = outer_direction(tables, aggregate);
         let route = aggregate_route(input, &headings, aggregate, point, inner, outer)?;
         for &edge in &aggregate.edges {
             member_of.insert(edge, index);
@@ -2413,7 +2593,7 @@ pub fn directed_edges(
                     aggregate: Some(a),
                 });
             }
-            let common = ranges.common(
+            let common = tables.common(
                 ranges.innermost_of(edge.source),
                 ranges.innermost_of(edge.target),
             );
@@ -2438,7 +2618,7 @@ pub fn directed_edges(
             // (上の兄弟の列の上の辺より、もう一方の端が上にあるときだけ)。後ろへ戻る線は左右を入れ替えた端 (下線の左の端から右の端へ)
             let (source, target) = if goes_up(input, edge.source, edge.target, direction)? {
                 let target_point = exit_point(input, &folds, edge.target, direction)?;
-                let source_point = match upper_siblings_column(input, edge.source)? {
+                let source_point = match upper_siblings_column(&headings.lookup, edge.source)? {
                     Some([top, _]) if target_point[1] <= top => {
                         underline_right_end(input, edge.source)?
                     }
@@ -2452,8 +2632,12 @@ pub fn directed_edges(
                 )
             } else {
                 let source_point = exit_point(input, &folds, edge.source, direction)?;
-                let target_point = match upper_siblings_column(input, edge.target)? {
-                    Some([top, _]) if direction == Direction::Tb && source_point[1] <= top => {
+                let upper = match direction {
+                    Direction::Tb => upper_siblings_column(&headings.lookup, edge.target)?,
+                    Direction::Lr => None,
+                };
+                let target_point = match upper {
+                    Some([top, _]) if source_point[1] <= top => {
                         underline_right_end(input, edge.target)?
                     }
                     _ => entry_point(input, edge.target, direction)?,

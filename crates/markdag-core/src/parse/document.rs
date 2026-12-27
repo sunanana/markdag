@@ -39,7 +39,7 @@ fn js_whitespace_class() -> String {
 }
 
 // 規則 1 章 (A-021): 定数の正規表現は LazyLock と expect。規則 2.4: [\s\S] は (?s:.)、\d は [0-9]
-static FRONTMATTER: LazyLock<Regex> =
+pub(super) static FRONTMATTER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^---\r?\n(?s:.)*?\n---\r?\n").expect("固定の正規表現"));
 static HEADING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"^#{{1,6}}[ \t]+[^{}]", js_whitespace_class())).expect("固定の正規表現")
@@ -187,13 +187,24 @@ fn tag_values(raw: &str) -> Vec<String> {
 /// 原文: mergeTags
 /// 同じキーを 1 行に 2 回書いたら、値をつなげて 1 つにする (書かれた順。位置は最初のもの)
 pub(crate) fn merge_tags(tags: Vec<NodeTag>) -> Vec<NodeTag> {
-    let mut merged: Vec<NodeTag> = Vec::new();
-    for tag in tags {
+    if tags.len() < 2 {
+        return tags;
+    }
+    // キーごとの、まとめたあとの添字。初めてのキーは、いまの末尾の次に入る
+    let mut places: HashMap<&str, usize> = HashMap::with_capacity(tags.len());
+    let targets: Vec<usize> = tags
+        .iter()
+        .map(|tag| {
+            let next = places.len();
+            *places.entry(tag.key.as_str()).or_insert(next)
+        })
+        .collect();
+    let mut merged: Vec<NodeTag> = Vec::with_capacity(places.len());
+    for (tag, target) in tags.into_iter().zip(targets) {
         // 規則 2.3 (台帳の mergeTags の行): 最初の同じ key に extend、なければ写しを push
-        if let Some(known) = merged.iter_mut().find(|item| item.key == tag.key) {
-            known.values.extend(tag.values);
-        } else {
-            merged.push(tag);
+        match merged.get_mut(target) {
+            Some(known) => known.values.extend(tag.values),
+            None => merged.push(tag),
         }
     }
     merged
@@ -266,47 +277,32 @@ pub(super) fn strip_annotations(source: &str) -> StripAnnotationsResult {
         let mut annotation = LineAnnotation::default();
         // 改行が CRLF の文書では、行の終わりに \r が残る。末尾の照合の邪魔になるので外しておき、最後に戻す
         let carriage = if line.ends_with('\r') { "\r" } else { "" };
-        let mut rest = line.strip_suffix('\r').unwrap_or(line);
-        while let Some(captures) = TRAILING_TOKEN.captures(rest) {
-            let (Some(whole), Some(token_match)) = (captures.get(0), captures.get(1)) else {
-                // TODO(port): Rust 側の不到達 (一致すれば 0 番と 1 番の組は必ずある)
-                break;
-            };
-            let token = token_match.as_str();
-            let sigil = token.chars().next();
-            let name = without_first_char(token)
-                .split(':')
-                .next()
-                .unwrap_or_default();
-            // 数字だけの名前 (Issue #123、%50 など) は印にしない (" で囲んだキー `#"123"` は name が " で始まるので印)。$id は 1 つまで
-            if sigil != Some('$') && DIGITS_ONLY.is_match(name) {
-                break;
-            }
-            if sigil == Some('$') && annotation.ref_id.is_some() {
-                break;
-            }
-            // 末尾から順に取るので、先頭に足して書かれた順にそろえる
-            match sigil {
-                Some('%') => annotation
-                    .groups
-                    .insert(0, without_first_char(token).to_string()),
+        let content = line.strip_suffix('\r').unwrap_or(line);
+        let marks = trailing_marks(content);
+        // 桁を数え終えた所 (バイト) と、そこまでの字数。印は書かれた順に並ぶので、続きだけを数える
+        let (mut counted, mut chars) = (0, 0);
+        for mark in &marks {
+            let token = js_slice(content, mark.token.start, mark.token.end);
+            let name = without_first_char(token);
+            match token.chars().next() {
+                Some('%') => annotation.groups.push(name.to_string()),
                 Some('#') => {
-                    // 診断が本文の行を指せるよう、印の位置を残す (行は 1 始まり、桁は文字数で数える)。
-                    // `match.index + match[0].indexOf(token)` は 1 番の組の開始 (前の [ \t]+ は印の字を含まない)。
-                    // 規則 2.2: 添字は rest の中のバイト、桁と長さはコードポイント
-                    let start = token_match.start();
-                    let column = js_slice(rest, 0, start).chars().count() + 1;
+                    // 診断が本文の行を指せるよう、印の位置を残す (行は 1 始まり、桁は文字数で数える)
+                    chars += js_slice(content, counted, mark.token.start).chars().count();
+                    counted = mark.token.start;
                     let at = SourcePosition {
                         line: to_u32(index + 1),
-                        column: to_u32(column),
+                        column: to_u32(chars + 1),
                         length: to_u32(token.chars().count()),
                     };
-                    annotation.tags.insert(0, parse_tag(token, at));
+                    annotation.tags.push(parse_tag(token, at));
                 }
-                _ => annotation.ref_id = Some(without_first_char(token).to_string()),
+                _ => annotation.ref_id = Some(name.to_string()),
             }
-            rest = js_slice(rest, 0, whole.start());
         }
+        let rest = marks
+            .first()
+            .map_or(content, |mark| js_slice(content, 0, mark.start));
         annotation.tags = merge_tags(std::mem::take(&mut annotation.tags));
         if !annotation.groups.is_empty()
             || !annotation.tags.is_empty()
@@ -333,41 +329,29 @@ pub(crate) fn is_mark_line(line: &str) -> bool {
     HEADING.is_match(line) || LIST_ITEM.is_match(line)
 }
 
-/// strip_annotations と同じ正規表現と止め方 (数字だけの名前で止まる、$id は 1 つまで) で、行の末尾から取れる印を文書の順に返す。
-/// 書き換えの層が、1 行目の本文と印の並びを分けるのと、名前が印に化けるかを見るのに使う。
+/// 行の末尾から取れる印を、文書の順に返す。数字だけの名前 (Issue #123、%50 など。" で囲んだキー `#"123"` は印) と、
+/// 2 つ目の $id の所で止まる。strip_annotations が印を読むのと、書き換えの層が、1 行目の本文と印の並びを分けるのと、
+/// 名前が印に化けるかを見るのに使う。
 /// 印を読む行か (is_mark_line) と markdag キーの有無は見ない。行は行末の \r を除いたもの
 pub(crate) fn trailing_marks(line: &str) -> Vec<TrailingMark> {
     let mut marks: Vec<TrailingMark> = Vec::new();
     let mut has_ref_id = false;
     let mut rest = line;
-    while let Some(captures) = TRAILING_TOKEN.captures(rest) {
-        let (Some(whole), Some(token_match)) = (captures.get(0), captures.get(1)) else {
-            break;
-        };
-        let token = token_match.as_str();
-        let sigil = token.chars().next();
+    while let Some(mark) = crate::parse::last_mark::last_mark(rest, &TRAILING_TOKEN) {
+        let token = js_slice(rest, mark.token.start, mark.token.end);
+        let is_ref_id = token.starts_with('$');
         let name = without_first_char(token)
             .split(':')
             .next()
             .unwrap_or_default();
-        if sigil != Some('$') && DIGITS_ONLY.is_match(name) {
+        if !is_ref_id && DIGITS_ONLY.is_match(name) || is_ref_id && has_ref_id {
             break;
         }
-        if sigil == Some('$') {
-            if has_ref_id {
-                break;
-            }
-            has_ref_id = true;
-        }
-        marks.insert(
-            0,
-            TrailingMark {
-                start: whole.start(),
-                token: token_match.range(),
-            },
-        );
-        rest = js_slice(rest, 0, whole.start());
+        has_ref_id |= is_ref_id;
+        rest = js_slice(rest, 0, mark.start);
+        marks.push(mark);
     }
+    marks.reverse();
     marks
 }
 
@@ -431,20 +415,8 @@ pub(crate) fn counted_lines(source: &str) -> Vec<&str> {
 }
 
 /// 原文: parseDocument の 272-277 (probe の frontmatter と extracted の判定)。前半と後半で分けて写すために切り出した
-/// frontmatter は「キー: 値」の形でない文書もある (一覧や文字列だけ)。形が違うことの診断は model 層が出すので、
-/// ここでは抽出をしない判断にだけ使う。markdag の指定はすべて markdag キーの下にあるので、そのキーの有無で決まる
 pub(super) fn probe_frontmatter(source: &str) -> ProbeFrontmatterResult {
-    // 規則 2.1: `probe.frontmatter ?? {}`。読めなかった文書と、YAML が空 (null) の文書は空の写像
-    let frontmatter = match read_frontmatter(source).map(|info| info.value) {
-        None | Some(JsValue::Null | JsValue::Undefined) => JsValue::Object(IndexMap::new()),
-        Some(value) => value,
-    };
-    // 規則 2.1: `'markdag' in frontmatter` は写像のキーの有無 (値が null でも「ある」)
-    let extracted = matches!(&frontmatter, JsValue::Object(map) if map.contains_key("markdag"));
-    ProbeFrontmatterResult {
-        frontmatter,
-        extracted,
-    }
+    crate::parse::document_head::read_head(source).probe
 }
 
 // ---- YAML の読み取り (eemeli/yaml の parse。frontmatter の読み取りと parse_yaml が呼ぶ) ----
@@ -496,7 +468,7 @@ enum YamlFrame {
     Map {
         anchor: usize,
         entries: IndexMap<String, JsValue>,
-        keys: Vec<JsValue>,
+        keys: crate::model::scalar_keys::ScalarKeys,
         weights: Vec<AliasWeight>,
         key: Option<JsValue>,
         key_text: Option<String>,
@@ -673,7 +645,7 @@ fn read_yaml_events(input: &SaphyrInput) -> Result<YamlRead, YamlParseError> {
                 reader.stack.push(YamlFrame::Map {
                     anchor,
                     entries: IndexMap::new(),
-                    keys: Vec::new(),
+                    keys: Default::default(),
                     weights: Vec::new(),
                     key: None,
                     key_text: None,
@@ -888,15 +860,8 @@ impl YamlReader {
                     None => {
                         // 重複キーは eemeli/yaml の mapIncludes (`a.value === b.value`。スカラの節どうしだけ) で調べる。frontmatter の位置の木と同じ判定
                         // 規則 2.5 の YAML の読み込みの失敗 (1) (A-083): 解決後の値の === で、`1` と `"1"` は重複にしない
-                        if scalar
-                            && keys
-                                .iter()
-                                .any(|other| crate::model::util::js_strict_equals(other, &value))
-                        {
+                        if scalar && !keys.insert(&value) {
                             return Err(YamlParseError::DuplicateKey);
-                        }
-                        if scalar {
-                            keys.push(value.clone());
                         }
                         *key = Some(value);
                         *key_text = text;
@@ -2484,10 +2449,14 @@ fn collect_block_facts(node: &OutlineTree, facts: &mut BlockFacts) {
 fn parse_with_icon_marks(original: &str) -> (ParsedDocument, Vec<IconMark>, BlockFacts) {
     // 行と桁は変えないので、このあとの行番号は原文のものとしてそのまま使える
     let source = normalize_task_marks(original);
-    let ProbeFrontmatterResult {
-        frontmatter,
-        extracted,
-    } = probe_frontmatter(&source);
+    let crate::parse::document_head::DocumentHead {
+        probe: ProbeFrontmatterResult {
+            frontmatter,
+            extracted,
+        },
+        offset,
+        lines: frontmatter_lines,
+    } = crate::parse::document_head::read_head(&source);
 
     let StripAnnotationsResult { text, annotations } = if extracted {
         strip_annotations(&source)
@@ -2499,17 +2468,13 @@ fn parse_with_icon_marks(original: &str) -> (ParsedDocument, Vec<IconMark>, Bloc
     };
     // frontmatter を切り取った残りを本文としてツリーを組む。ノードの行の範囲には frontmatter の行数を足すので、原文の行の番号のまま
     // 注釈とタスクの記号を引ける。YAML として読めない frontmatter は切り取らず、本文として読む
-    let read = read_frontmatter(&text);
-    let (body, frontmatter_lines) = match &read {
-        Some(info) => (js_slice(&text, info.offset, text.len()), info.lines),
-        None => (text.as_str(), 0),
-    };
+    let body = js_slice(&text, offset, text.len());
     let arena = Arena::new();
     let outline = build_outline(
         &arena,
         body,
         frontmatter_lines,
-        read.as_ref().map(|info| &info.value),
+        Some(&frontmatter),
         extracted,
     );
 

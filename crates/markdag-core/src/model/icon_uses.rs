@@ -3,6 +3,7 @@
 // markdag.icons の表にない alias と、使えない書き方を診断の元 (IconIssue) にする。
 // alias が指す実体 (SVG) の解決と描画はここでは行わない (文書が使う ref の一覧 document_icon_defs までを受け持つ)。
 // 型と形の誤り (文字列でない、alias の名前の形でない) はスキーマが知らせるので、ここでは黙って使わないだけにする。
+use std::cell::OnceCell;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
@@ -11,7 +12,8 @@ use regex::Regex;
 use crate::model::icons::{
     ALIAS_NAME, ALIAS_PATTERN, IconIssue, classify_icon_ref, lowercase_alias_hint,
 };
-use crate::model::util::{JsValue, closest, js_path_join};
+use crate::model::nearest::Candidates;
+use crate::model::util::{JsValue, js_path_join};
 use crate::parse::{ICON_ATTRIBUTE, ICON_CLASS, IconMark};
 use crate::types::{
     Diagnostic, GraphModel, GroupDef, IconDef, IconKind, IconTable, OutlineNode, PathStep,
@@ -44,15 +46,23 @@ fn warning(message: String, hint: String, path: SourcePath, at_key: bool) -> Ico
     }
 }
 
+// 表の alias の並び。表にない alias が初めて出たときに作る
+type NearAliases = OnceCell<Candidates>;
+
 // 表の alias のうち、表にない alias に近いもの (書いた順で最初の候補)
-fn similar_alias(alias: &str, table: &IconTable) -> Option<String> {
-    let names: Vec<&str> = table.aliases.keys().map(String::as_str).collect();
-    closest(alias, &names)
+fn similar_alias(alias: &str, table: &IconTable, near: &NearAliases) -> Option<String> {
+    near.get_or_init(|| table.aliases.keys().collect())
+        .closest(alias)
 }
 
 // 表にない alias。本文の :alias: の icon-unknown と同じく、似た alias があれば「もしかして」を出す
-fn unknown_alias(alias: &str, path: SourcePath, table: &IconTable) -> IconIssue {
-    let hint = match similar_alias(alias, table) {
+fn unknown_alias(
+    alias: &str,
+    path: SourcePath,
+    table: &IconTable,
+    near: &NearAliases,
+) -> IconIssue {
+    let hint = match similar_alias(alias, table, near) {
         Some(similar) => format!(
             "もしかして「{similar}」ですか。定義しなければ、ロゴなしで書いたとおりの文字を出します"
         ),
@@ -125,6 +135,7 @@ pub(crate) fn attach_tag_icons(
     check_unknown: bool,
 ) -> Vec<IconIssue> {
     let mut issues: Vec<IconIssue> = Vec::new();
+    let near = NearAliases::new();
     for (key_name, raw) in raw_keys {
         let JsValue::Object(def) = raw else {
             continue;
@@ -143,7 +154,7 @@ pub(crate) fn attach_tag_icons(
                 issues.push(tag_alias_issue(alias, path));
             } else {
                 if check_unknown && !table.aliases.contains_key(alias) {
-                    issues.push(unknown_alias(alias, path, table));
+                    issues.push(unknown_alias(alias, path, table, &near));
                 }
                 target.icon = Some(alias.clone());
             }
@@ -152,6 +163,7 @@ pub(crate) fn attach_tag_icons(
             continue;
         };
         let allowed = enum_values(target);
+        let near_values = OnceCell::new();
         let mut icons_path = key_path.clone();
         icons_path.push(PathStep::Key("icons".to_string()));
         for (value, alias) in entries {
@@ -172,7 +184,9 @@ pub(crate) fn attach_tag_icons(
             if let Some(allowed) = &allowed
                 && !allowed.contains(value)
             {
-                let hint = match closest(value, allowed) {
+                let near_values =
+                    near_values.get_or_init(|| allowed.iter().collect::<Candidates>());
+                let hint = match near_values.closest(value) {
                     Some(similar) => format!("もしかして「{similar}」"),
                     None => format!("values にある値 ({}) を書きます", allowed.join(", ")),
                 };
@@ -187,7 +201,7 @@ pub(crate) fn attach_tag_icons(
                 ));
             }
             if check_unknown && !table.aliases.contains_key(alias) {
-                issues.push(unknown_alias(alias, path, table));
+                issues.push(unknown_alias(alias, path, table, &near));
             }
             target.icons.insert(value.clone(), alias.clone());
         }
@@ -204,6 +218,7 @@ pub(crate) fn attach_group_icons(
     check_unknown: bool,
 ) -> Vec<IconIssue> {
     let mut issues: Vec<IconIssue> = Vec::new();
+    let near = NearAliases::new();
     for (id, raw) in groups_raw {
         let JsValue::Object(def) = raw else {
             continue;
@@ -225,7 +240,7 @@ pub(crate) fn attach_group_icons(
         let label = label_of(&path);
         if ALIAS_NAME.is_match(text) {
             if check_unknown && !table.aliases.contains_key(text) {
-                issues.push(unknown_alias(text, path, table));
+                issues.push(unknown_alias(text, path, table, &near));
             }
             group.icon = Some(text.clone());
             continue;
@@ -335,11 +350,12 @@ pub fn document_icon_defs(nodes: &[OutlineNode], model: &GraphModel) -> Vec<Icon
 /// 本文の :alias: の印のうち表にないもの。似た alias があれば「もしかして」を出す。
 /// 位置は印そのもの (原文の `:alias:` 全体) を指す
 pub(crate) fn unknown_body_marks(marks: Vec<IconMark>, table: &IconTable) -> Vec<Diagnostic> {
+    let near = NearAliases::new();
     marks
         .into_iter()
         .filter(|mark| !table.aliases.contains_key(&mark.alias))
         .map(|mark| {
-            let hint = match similar_alias(&mark.alias, table) {
+            let hint = match similar_alias(&mark.alias, table, &near) {
                 Some(similar) => format!(
                     "もしかして「:{similar}:」ですか。定義しなければ、書いたとおりの文字で表示します"
                 ),

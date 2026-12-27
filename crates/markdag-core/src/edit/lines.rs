@@ -204,6 +204,13 @@ impl<'a> LinePlan<'a> {
         self.lines.drain(start..end);
     }
 
+    /// 印 (行の列と同じ並び) が真の行を、まとめて外す
+    pub(super) fn remove_marked(&mut self, removed: &[bool]) {
+        let mut marks = removed.iter();
+        self.lines
+            .retain(|_| !marks.next().copied().unwrap_or(false));
+    }
+
     /// at 番目の行を書き直す。原文の行は出どころを保ち、原文と同じ字に戻れば原文のまま残す行として扱う
     pub(super) fn rewrite(&mut self, at: usize, text: String) {
         let Some(line) = self.lines.get_mut(at) else {
@@ -345,13 +352,7 @@ pub(super) fn cut_lines<'a>(original: &'a [&'a str], cut: &[bool]) -> LinePlan<'
     }
     collapse_blank_runs(original, &mut removed);
     let mut plan = LinePlan::new(original);
-    plan.lines = plan
-        .lines
-        .into_iter()
-        .zip(&removed)
-        .filter(|(_, removed)| !**removed)
-        .map(|(line, _)| line)
-        .collect();
+    plan.remove_marked(&removed);
     if removed.last() == Some(&true)
         && let Some(at) = plan.len().checked_sub(1)
         && let Some(line) = plan.line(at)

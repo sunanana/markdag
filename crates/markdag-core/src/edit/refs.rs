@@ -11,14 +11,16 @@
 // 解析し直して、本文の形が変わらず、frontmatter が書いたとおりの値に読まれ、書いた参照がねらいのノードを指すことを確かめる。
 // 式の読み方と解決には解析の読み方 (式の区切り、参照の読み方、解決) をそのまま使い、書き換えの側で写しを作らない。
 // 数えるのは markdag キーのある原文 (markdag: を足す操作では足したあとの原文。足す前は行末の印が名前に入るため)。
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use indexmap::IndexMap;
 
 use super::blocks::{ParsedSource, display_name};
-use super::frontmatter::{ListAppend, remove_value, rewrite_value};
+use super::frontmatter::ListAppend;
 use super::headings::{AtxHeading, atx_heading};
 use super::lines::{LinePlan, split_carriage};
+use super::value_edits::{Applied, ValueChange, ValueEdit};
 use super::verify::{Correspondence, Expectation, keeps_structure};
 use super::{STRUCTURE_CHANGED, reason as fixed_reason};
 use crate::model::locator::FrontmatterLocator;
@@ -42,12 +44,12 @@ pub(super) enum Reference {
     },
 }
 
-/// ノードを指す参照の書き方。決まらず、$n も書けなければ断る理由
+/// ノードを指す参照の書き方。決まらず、$n も書けなければ断る理由。resolver は read のノードの解決
 pub(super) fn reference_of(
     read: &ParsedSource<'_>,
     node: &OutlineNode,
+    resolver: &mut Resolver<'_>,
 ) -> Result<Reference, EditReason> {
-    let mut resolver = Resolver::new(&read.parsed.nodes);
     let mut candidates: Vec<String> = Vec::new();
     if let Some(ref_id) = &node.ref_id {
         candidates.push(format!("${ref_id}"));
@@ -65,7 +67,7 @@ pub(super) fn reference_of(
     }
     if let Some(found) = candidates
         .into_iter()
-        .find(|candidate| reads_back(&mut resolver, candidate, node.id))
+        .find(|candidate| reads_back(resolver, candidate, node.id))
     {
         return Ok(Reference::Written(found));
     }
@@ -108,14 +110,36 @@ pub(super) fn reference_of(
     }
 }
 
-/// 使われていない最小の $n の番号の id (n1、n2、…)。返した id は used に入れる
-pub(super) fn free_marker(used: &mut Vec<String>) -> String {
-    let id = (1u32..)
-        .map(|number| format!("n{number}"))
-        .find(|id| !used.contains(id))
-        .unwrap_or_default();
-    used.push(id.clone());
-    id
+// $n の番号の採り方。使われていない最小の番号を順に採る。採った番号より小さい番号に空きは残らないので、次はその先から調べる
+#[derive(Default)]
+struct MarkerNumbers {
+    used: HashSet<u32>,
+    next: u32,
+}
+
+impl MarkerNumbers {
+    // ref_ids は使われている $id (`$` を除いた字)
+    fn new<'r>(ref_ids: impl Iterator<Item = &'r str>) -> Self {
+        // n01 のように数字の書き方が違うものは、番号の印ではない
+        let number_of = |ref_id: &str| {
+            let digits = ref_id.strip_prefix('n')?;
+            let number: u32 = digits.parse().ok()?;
+            (number.to_string() == digits).then_some(number)
+        };
+        MarkerNumbers {
+            used: ref_ids.filter_map(number_of).collect(),
+            next: 1,
+        }
+    }
+
+    fn take(&mut self) -> String {
+        while self.used.contains(&self.next) {
+            self.next += 1;
+        }
+        let id = format!("n{}", self.next);
+        self.next += 1;
+        id
+    }
 }
 
 /// 1 行目の末尾 (印の並びの末尾) に、空白 1 つと $id を足した行。行末の \r は残す
@@ -192,10 +216,7 @@ fn selector_points_at(resolver: &mut Resolver<'_>, raw: &str, id: u32) -> bool {
     let Ok(selector) = resolver.parse_selector(raw) else {
         return false;
     };
-    selector.scope == SelectorScope::SelfScope
-        && resolver
-            .resolve_ref(&selector.ref_text)
-            .is_ok_and(|found| found == id)
+    selector.scope == SelectorScope::SelfScope && resolves_to(resolver, &selector.ref_text, id)
 }
 
 // 名前のある祖先のうち、いちばん近いもの
@@ -224,7 +245,7 @@ pub(super) struct Follow {
     /// 名前を変えたノード (書き換える前の id)。そのノードに一致した区間を新しい名前で書き直す
     pub(super) renamed: Option<u32>,
     /// 消したノードと配下 (書き換える前の id)。relations の項のうち、これを指す項を外す
-    pub(super) removed: Vec<u32>,
+    pub(super) removed: HashSet<u32>,
 }
 
 /// 本文の書き換えの前の原文と、書き換える前のノードから書き換えたあとのノードへの対応 (参照の守りと追随に使う)
@@ -293,7 +314,6 @@ pub(super) fn rewrite_references<'a>(
     }
 
     // 行に当てる: 本文の行の末尾の $n、frontmatter の後ろの値から順に書き直しと削除、最後に一覧の末尾への書き足し。
-    // frontmatter の書き換えは 1 つずつ当て、そのたびに位置の木を作り直す
     let mut combined = LinePlan::new(&after.lines);
     // 印を読まない見出しは ATX の見出しに書き直して $n を足す (下線の行を外すと後ろの行がずれるので、後ろの行から当てる)
     let mut given: Vec<&(u32, u32, String)> = planner.markers.given.iter().collect();
@@ -319,48 +339,55 @@ pub(super) fn rewrite_references<'a>(
             }
         }
     }
-    let mut text = combined.text();
+    let text = combined.text();
     let mut notes: Vec<EditNote> = edits.iter().filter_map(|edit| edit.note.clone()).collect();
-    edits.sort_by_cached_key(|edit| std::cmp::Reverse(edit.position(&planner.after_text)));
-    let moved_any = edits.iter().any(|edit| edit.moved.is_some());
-    for edit in &edits {
-        let keep = match (moved_any, edit.site.place) {
-            // depends に移す項目があれば、空になる depends のキーと relations のキーを残す (移した項目を同じ所に足す)
-            (true, Place::Relation(RelationKind::Depends)) => 3,
-            (true, _) => 2,
-            (false, _) => 1,
-        };
-        let next = {
-            let lines: Vec<&str> = text.split('\n').collect();
-            let mut step = LinePlan::new(&lines);
-            match &edit.outcome {
-                Outcome::Replace(values) => {
-                    rewrite_value(&text, &mut step, &edit.site.path, values)?
-                }
-                Outcome::Remove => remove_value(&text, &mut step, &edit.site.path, keep)?,
-            }
-            combined = combined.then(&step);
-            step.text()
-        };
-        text = next;
+    let locator = (!edits.is_empty()).then(|| FrontmatterLocator::new(Some(&planner.after_text)));
+    if let Some(locator) = &locator {
+        edits.sort_by_cached_key(|edit| std::cmp::Reverse(edit.position(locator)));
     }
+    let moved_any = edits.iter().any(|edit| edit.moved.is_some());
+    let value_edits: Vec<ValueEdit<'_>> = edits
+        .iter()
+        .map(|edit| {
+            let keep = match (moved_any, edit.site.place) {
+                // depends に移す項目があれば、空になる depends のキーと relations のキーを残す (移した項目を同じ所に足す)
+                (true, Place::Relation(RelationKind::Depends)) => 3,
+                (true, _) => 2,
+                (false, _) => 1,
+            };
+            ValueEdit {
+                path: &edit.site.path,
+                change: match &edit.outcome {
+                    Outcome::Replace(values) => ValueChange::Replace(values),
+                    Outcome::Remove => ValueChange::Remove { keep },
+                },
+            }
+        })
+        .collect();
+    // 本文に $n を足していなければ、並べるのに使った位置の木がそのまま今の原文のもの
+    let locator = locator.filter(|_| planner.markers.given.is_empty());
+    let mut applied = Applied {
+        plan: combined,
+        text,
+    }
+    .with_values(locator, &value_edits)?;
     let mut appended: Vec<(RelationKind, String)> = edits
         .iter()
         .filter_map(|edit| edit.moved.clone())
         .map(|moved| (RelationKind::Depends, moved))
         .collect();
     appended.extend(drawn.clone());
-    for (kind, value) in &appended {
-        let next = {
-            let append = ListAppend::prepare(&text, &relation_path(*kind))?;
-            let lines: Vec<&str> = text.split('\n').collect();
-            let mut step = LinePlan::new(&lines);
-            append.apply(&mut step, value);
-            combined = combined.then(&step);
-            step.text()
+    for together in appended.chunk_by(|(kind, _), (next, _)| kind == next) {
+        let Some((kind, _)) = together.first() else {
+            continue;
         };
-        text = next;
+        let values: Vec<&str> = together.iter().map(|(_, value)| value.as_str()).collect();
+        applied = applied.with_appended(&relation_path(*kind), &values)?;
     }
+    let Applied {
+        plan: combined,
+        text,
+    } = applied;
 
     // 書いたあとの確かめ: 本文の形が変わらず、$n が印として読まれ、frontmatter が書いたとおりの値に読まれ、書いた参照がねらいのノードを指す
     let splices = combined.splices();
@@ -517,10 +544,9 @@ struct SiteEdit {
 
 impl SiteEdit {
     // 書き換える値の frontmatter の中の行 (後ろから当てる順を決める)
-    fn position(&self, text: &str) -> u32 {
-        let locator = FrontmatterLocator::new(Some(text));
+    fn position(&self, locator: &FrontmatterLocator) -> u32 {
         locator
-            .block(&self.site.path)
+            .block_head(&self.site.path)
             .map_or(0, |block| block.key_line.unwrap_or(block.first_line))
     }
 }
@@ -538,8 +564,10 @@ struct Term {
 // $n を足すノード (本文を書き換えたあとの原文の id)、その 1 行目の行、足す $id。headings は $n を足す前に ATX の見出しに書き直す見出し
 #[derive(Default)]
 struct Markers {
-    used: Vec<String>,
+    numbers: MarkerNumbers,
     given: Vec<(u32, u32, String)>,
+    // ノード → given の添字
+    given_at: HashMap<u32, usize>,
     headings: Vec<AtxHeading>,
 }
 
@@ -557,20 +585,18 @@ struct Planner<'p> {
 
 impl<'p> Planner<'p> {
     fn new(after: &'p ParsedSource<'p>) -> Self {
-        let used = after
+        let ref_ids = after
             .parsed
             .nodes
             .iter()
-            .filter_map(|node| node.ref_id.clone())
-            .collect();
+            .filter_map(|node| node.ref_id.as_deref());
         Planner {
             after,
             after_text: after.lines.join("\n"),
             resolver: Resolver::new(&after.parsed.nodes),
             markers: Markers {
-                used,
-                given: Vec::new(),
-                headings: Vec::new(),
+                numbers: MarkerNumbers::new(ref_ids),
+                ..Markers::default()
             },
             rewritten: 0,
             written: Vec::new(),
@@ -585,16 +611,20 @@ impl<'p> Planner<'p> {
                 STRUCTURE_CHANGED,
             ));
         };
-        match reference_of(self.after, node)? {
+        match reference_of(self.after, node, &mut self.resolver)? {
             Reference::Written(text) => Ok(text),
             Reference::Marker { line, heading } => {
-                if let Some((_, _, ref_id)) =
-                    self.markers.given.iter().find(|(given, _, _)| *given == id)
+                let markers = &mut self.markers;
+                if let Some((_, _, ref_id)) = markers
+                    .given_at
+                    .get(&id)
+                    .and_then(|&index| markers.given.get(index))
                 {
                     return Ok(format!("${ref_id}"));
                 }
-                let ref_id = free_marker(&mut self.markers.used);
-                self.markers.given.push((id, line, ref_id.clone()));
+                let ref_id = markers.numbers.take();
+                markers.given_at.insert(id, markers.given.len());
+                markers.given.push((id, line, ref_id.clone()));
                 self.markers.headings.extend(heading);
                 Ok(format!("${ref_id}"))
             }
@@ -800,8 +830,8 @@ impl<'p> Planner<'p> {
 // 参照 (範囲の記号を除いたもの) がそのノードに解決するか
 fn resolves_to(resolver: &mut Resolver<'_>, ref_text: &str, id: u32) -> bool {
     resolver
-        .resolve_ref(ref_text)
-        .is_ok_and(|found| found == id)
+        .find_path(ref_text)
+        .is_some_and(|path| path.last() == Some(&id))
 }
 
 // 参照に範囲の記号を付けた項 (X/*、X/**、(X))
@@ -907,7 +937,7 @@ fn stages_of(site: &Site, resolver: &mut Resolver<'_>) -> Option<Vec<Vec<Term>>>
                 let selector = resolver.parse_selector(raw).ok();
                 let matched = selector
                     .as_ref()
-                    .and_then(|selector| resolver.resolve_path(&selector.ref_text).ok());
+                    .and_then(|selector| resolver.find_path(&selector.ref_text));
                 Term {
                     range: start..start + trimmed.len(),
                     selector: selector.map(|selector| (selector.scope, selector.ref_text)),
@@ -974,14 +1004,17 @@ fn expected_lists(
     appended: &[(RelationKind, String)],
 ) -> IndexMap<Vec<String>, Vec<JsValue>> {
     let mut lists = reference_lists(frontmatter);
+    // 一覧と添字 → 書き直し
+    let mut outcomes: HashMap<(&[String], usize), &Outcome> = HashMap::with_capacity(edits.len());
+    for edit in edits {
+        outcomes
+            .entry((&edit.site.list, edit.site.index))
+            .or_insert(&edit.outcome);
+    }
     for (list, items) in &mut lists {
         let mut rebuilt = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
-            let outcome = edits
-                .iter()
-                .find(|edit| &edit.site.list == list && edit.site.index == index)
-                .map(|edit| &edit.outcome);
-            match outcome {
+            match outcomes.get(&(list.as_slice(), index)) {
                 Some(Outcome::Replace(values)) => {
                     rebuilt.extend(values.iter().cloned().map(JsValue::String));
                 }
@@ -1018,6 +1051,34 @@ fn steps(names: &[&str]) -> Vec<PathStep> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 使われている $id の一覧から 1 つ採り、一覧に足す
+    fn free_marker(used: &mut Vec<String>) -> String {
+        let id = MarkerNumbers::new(used.iter().map(String::as_str)).take();
+        used.push(id.clone());
+        id
+    }
+
+    // 1 つずつ数え直して採ったものと、続けて採ったものが同じ
+    #[test]
+    fn edit_refs_marker_numbers_continue_from_the_last_one() {
+        let written = [
+            "n2",
+            "n3",
+            "n01",
+            "n",
+            "n+4",
+            "n0",
+            "n4294967296",
+            "x5",
+            "n7",
+        ];
+        let mut numbers = MarkerNumbers::new(written.into_iter());
+        let mut used: Vec<String> = written.into_iter().map(str::to_string).collect();
+        let taken: Vec<String> = (0..6).map(|_| numbers.take()).collect();
+        assert_eq!(taken, ["n1", "n4", "n5", "n6", "n8", "n9"]);
+        assert!(taken.iter().all(|id| *id == free_marker(&mut used)));
+    }
 
     #[test]
     fn edit_refs_free_marker_takes_the_smallest_unused_number() {

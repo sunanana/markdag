@@ -60,7 +60,6 @@
 // (図の片付けは、大きさの監視が予約した描き直しを止めないため)
 import {
     connectSearchHost,
-    inspectNode,
     render,
     type ClosedMatch,
     type Diagnostic,
@@ -84,6 +83,7 @@ import {
     type ViewTransform,
 } from '../core';
 import { EditCommands, isDropCandidate } from './commands';
+import { nodeFacts } from './facts';
 import { carriedFolds } from './folds';
 import { commandForKey, isComposingKey, type KeyCommand, type KeyPlatform } from './keys';
 import { initialLegendOpen, legendContent, sameLegendDisplay } from './legend';
@@ -567,7 +567,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     function plusKinds(): PlusHandleKind[] {
         const node = singleNode();
         if (node === null) return [];
-        const facts = inspectNode(source.source, node);
+        const facts = nodeFacts(source, node);
         if (facts === null) return [];
         const root = view.getDocument()?.parsed.nodes.find((item) => item.id === node.id)?.parent === null;
         const kinds: PlusHandleKind[] = [];
@@ -1036,7 +1036,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     }
 
     // ノードの原文の事実。同じ原文のあいだは控えを使う (帯とチェックは、選択と描き直しとポインタの移動のたびに引くため)。
-    // 図と原文が合わないノードと、書き換えの入口が投げたときは null
+    // 図と原文が合わないノードと、書き換えの入口が投げたときは null。投げたことも同じ原文のあいだは控える (共有の控えは投げたことを残さないので、別に持つ)
     function factsOf(node: NodeTarget): InspectNodeResult | null {
         const current = source.source;
         if (factsSource !== current) {
@@ -1048,7 +1048,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         if (cached !== undefined) return cached;
         let facts: InspectNodeResult | null;
         try {
-            facts = inspectNode(current, node);
+            facts = nodeFacts(source, node, current);
         } catch {
             facts = null;
         }

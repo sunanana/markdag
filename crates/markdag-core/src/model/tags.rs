@@ -2,12 +2,16 @@
 // タグの型と検査 (linter)。frontmatter の markdag.types (名前付きの型) と markdag.tags.keys (キーごとの定義) を、
 // キーごとに「基底の型 + 重ねた制約」の平らな形に解決し、本文のタグをそれに当てて診断の元 (issue) を出す。
 // 入力は JSON で表せる値だけにし、frontmatter の中の位置は呼び出し側が path から引く。
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::model::nearest::Candidates;
+use crate::model::reference_index::ReferenceIndex;
 use crate::model::util::{
     JS_WHITESPACE, JsValue, closest, js_date_parts, js_date_utc, js_max, js_min, js_number,
     js_number_of_group, js_number_to_string, js_path_join, js_regexp_u, js_slice, js_to_string,
@@ -375,8 +379,56 @@ pub fn format_tag(tag: &NodeTag) -> String {
 // 原文で export しない interface なので private の struct にし、境界に出ないので Serialize / Deserialize は付けない (規則 2.6、A-077)
 struct NamedType {
     def: IndexMap<String, JsValue>,
-    path: Option<SourcePath>,
-    label: String,
+    place: Place,
+}
+
+// 型の指定を解決した結果と、そのときに出した知らせ
+type Resolved = (Vec<TagValueType>, Vec<TagIssue>);
+
+// 名前付きの型と、型の指定を解決するあいだに使い回すもの
+struct NamedTypes<'n> {
+    named: &'n IndexMap<String, NamedType>,
+    refs_unresolved: bool,
+    // 近い名前を探す型の名前の並び。ない型を指したときに初めて作る
+    near: OnceCell<Candidates>,
+    // 2 か所以上から指される型。1 か所からだけの型は、結果を写さずに指した側へ渡す
+    shared: HashSet<&'n str>,
+    // 解決した型。shared のうち、どこから指しても同じになるものだけ
+    resolved: RefCell<HashMap<&'n str, Resolved>>,
+}
+
+// 型の指定に書かれた名前の並び。指定がなければ None
+fn names_of(spec: Option<&JsValue>) -> Option<&[JsValue]> {
+    // 台帳: undefined と null をここでは同じに扱う
+    match spec {
+        None | Some(JsValue::Undefined) | Some(JsValue::Null) => None,
+        Some(JsValue::Array(items)) => Some(items),
+        Some(other) => Some(std::slice::from_ref(other)),
+    }
+}
+
+// specs (キーの型の指定) からたどれる名前付きの型のうち、2 か所以上から指されるもの
+fn shared_types<'n>(
+    specs: impl Iterator<Item = Option<&'n JsValue>>,
+    named: &'n IndexMap<String, NamedType>,
+) -> HashSet<&'n str> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut shared: HashSet<&str> = HashSet::new();
+    let mut pending: Vec<&JsValue> = specs.filter_map(names_of).flatten().collect();
+    while let Some(name) = pending.pop() {
+        let JsValue::String(name) = name else {
+            continue;
+        };
+        let Some(found) = named.get(name) else {
+            continue;
+        };
+        if seen.insert(name) {
+            pending.extend(names_of(found.def.get("type")).into_iter().flatten());
+        } else {
+            shared.insert(name);
+        }
+    }
+    shared
 }
 
 // 原文の Place。定義の置き場所 1 つ (名前付きの型か、キーのインラインの定義)
@@ -483,13 +535,25 @@ pub fn resolve_tag_keys(
                 name.clone(),
                 NamedType {
                     def: def.clone(),
-                    path,
-                    label,
+                    place: Place { path, label },
                 },
             );
         }
     }
 
+    let types = NamedTypes {
+        named: &named,
+        refs_unresolved,
+        near: OnceCell::new(),
+        shared: shared_types(
+            raw_keys.values().map(|raw| match raw {
+                JsValue::Object(def) => def.get("type"),
+                _ => None,
+            }),
+            &named,
+        ),
+        resolved: RefCell::default(),
+    };
     let mut keys: Vec<TagKeyDef> = Vec::new();
     // 台帳: rawKeys は JsValue::Object を書かれた順に (決定 8。数字だけのキーも書かれた位置)
     for (key, raw) in raw_keys {
@@ -505,10 +569,9 @@ pub fn resolve_tag_keys(
         };
         let resolved = resolve_spec(
             def.get("type"),
-            &[],
+            &mut Vec::new(),
             &place,
-            &named,
-            refs_unresolved,
+            &types,
             &mut issues,
         );
         // 台帳: filter の中の warn は filter の評価の順 (alternatives の順) で issues に入る
@@ -557,22 +620,17 @@ pub fn resolve_tag_keys(
 
 // 原文: resolveTagKeys の中の resolveSpec
 // 型の指定 (名前 1 つか一覧) を、基底の型と制約の一覧に解決する。chain は自分に戻る参照を見つけるため
-// 規則 2.6 (A-040): applyConstraints と互いに呼び合い issues を書き換える閉包なので、捕まえていた named、refsUnresolved、issues を引数にした関数にした
-fn resolve_spec(
+// 規則 2.6 (A-040): applyConstraints と互いに呼び合い issues を書き換える閉包なので、捕まえていた named と refsUnresolved (types)、issues を引数にした関数にした
+fn resolve_spec<'n>(
     spec: Option<&JsValue>,
-    chain: &[String],
+    chain: &mut Vec<&'n str>,
     place: &Place,
-    named: &IndexMap<String, NamedType>,
-    refs_unresolved: bool,
+    types: &NamedTypes<'n>,
     issues: &mut Vec<TagIssue>,
 ) -> Vec<TagValueType> {
-    // 台帳: def.get("type") が None か Null なら ["string"] (undefined と null をここでは同じに扱う)
+    // 台帳: def.get("type") が None か Null なら ["string"]
     let default_names = [JsValue::String("string".to_string())];
-    let names: &[JsValue] = match spec {
-        None | Some(JsValue::Undefined) | Some(JsValue::Null) => &default_names,
-        Some(JsValue::Array(items)) => items,
-        Some(other) => std::slice::from_ref(other),
-    };
+    let names = names_of(spec).unwrap_or(&default_names);
     let mut alternatives: Vec<TagValueType> = Vec::new();
     for raw_name in names {
         let JsValue::String(name) = raw_name else {
@@ -599,18 +657,18 @@ fn resolve_spec(
             });
             continue;
         }
-        if refs_unresolved {
+        if types.refs_unresolved {
             continue;
         }
-        let Some(found) = named.get(name) else {
+        let Some((name, found)) = types.named.get_key_value(name) else {
             // 台帳: 候補の並びは PRIMITIVES の順 + named の挿入順 (closest は同点なら先勝ち)
-            let candidates: Vec<&str> = PRIMITIVES
-                .iter()
-                .map(|primitive| primitive.as_str())
-                .chain(named.keys().map(String::as_str))
-                .collect();
-            let near = closest(name, &candidates);
-            let hint = match near {
+            let near = types.near.get_or_init(|| {
+                let primitives = PRIMITIVES.iter().map(|primitive| primitive.as_str());
+                primitives
+                    .chain(types.named.keys().map(String::as_str))
+                    .collect()
+            });
+            let hint = match near.closest(name) {
                 None => format!(
                     "組み込みの型は {} です",
                     PRIMITIVES
@@ -633,12 +691,8 @@ fn resolve_spec(
             );
             continue;
         };
-        if chain.contains(name) {
-            let cycle: Vec<&str> = chain
-                .iter()
-                .map(String::as_str)
-                .chain([name.as_str()])
-                .collect();
+        if chain.contains(&name.as_str()) {
+            let cycle: Vec<&str> = chain.iter().copied().chain([name.as_str()]).collect();
             warn(
                 issues,
                 "type-cycle",
@@ -648,27 +702,34 @@ fn resolve_spec(
                     cycle.join(" → ")
                 ),
                 Some("型の type には、自分より基底の型を書きます".to_string()),
-                found.path.as_ref().map(|path| with_step(path, "type")),
+                found
+                    .place
+                    .path
+                    .as_ref()
+                    .map(|path| with_step(path, "type")),
             );
             continue;
         }
-        // 台帳: chain は Vec<String> を clone して伸ばす。警告は再帰の深さ優先で issues に push
-        let mut next_chain = chain.to_vec();
-        next_chain.push(name.clone());
-        // 原文は found (NamedType) をそのまま Place として渡す
-        let found_place = Place {
-            path: found.path.clone(),
-            label: found.label.clone(),
-        };
-        let base = resolve_spec(
-            found.def.get("type"),
-            &next_chain,
-            &found_place,
-            named,
-            refs_unresolved,
-            issues,
-        );
-        alternatives.extend(apply_constraints(&found.def, base, &found_place, issues));
+        // 台帳: chain は、たどる間だけ伸ばす。警告は再帰の深さ優先で issues に push
+        if let Some((resolved, reported)) = types.resolved.borrow().get(name.as_str()) {
+            alternatives.extend_from_slice(resolved);
+            issues.extend_from_slice(reported);
+            continue;
+        }
+        let known = issues.len();
+        chain.push(name);
+        let base = resolve_spec(found.def.get("type"), chain, &found.place, types, issues);
+        chain.pop();
+        let resolved = apply_constraints(&found.def, base, &found.place, issues);
+        // 自分に戻る参照の知らせは、どの型からたどり始めたかで変わる
+        let reported = &issues[known..];
+        if types.shared.contains(name.as_str())
+            && reported.iter().all(|issue| issue.code != "type-cycle")
+        {
+            let mut types = types.resolved.borrow_mut();
+            types.insert(name, (resolved.clone(), reported.to_vec()));
+        }
+        alternatives.extend(resolved);
     }
     alternatives
 }
@@ -868,21 +929,113 @@ struct Rejection {
     hint: Option<String>,
 }
 
-// 原文: reject
-// 値が 1 つの形に合わない理由。合えば None
-fn reject(value_type: &TagValueType, value: &str, nodes: &[OutlineNode]) -> Option<Rejection> {
-    let primitive = value_type.primitive;
-    if primitive == Primitive::Enum {
-        let values = value_type.values.clone().unwrap_or_default();
-        if values.iter().any(|item| item == value) {
-            return None;
-        }
-        let near = closest(value, &values);
-        return Some(Rejection {
-            reason: format!("{} のどれかで書きます", values.join(" / ")),
-            hint: near.map(|near| format!("もしかして「{near}」")),
-        });
+// ノードを指す値の検査に使う索引。渡されていなければ、そういう値が初めて出たときに作る
+struct NodeRefs<'a, 'n> {
+    nodes: &'n [OutlineNode],
+    given: Option<&'a ReferenceIndex<'n>>,
+    own: OnceCell<ReferenceIndex<'n>>,
+}
+
+impl<'n> NodeRefs<'_, 'n> {
+    fn index(&self) -> &ReferenceIndex<'n> {
+        self.given
+            .unwrap_or_else(|| self.own.get_or_init(|| ReferenceIndex::new(self.nodes)))
     }
+}
+
+// 値が enum の一覧に入るかを答える。長い一覧を何度も端から見たあとは、集合で引く
+#[derive(Default)]
+struct KnownValues<'a> {
+    // これまでに見た値の数
+    looked: Cell<usize>,
+    set: OnceCell<HashSet<&'a str>>,
+}
+
+impl<'a> KnownValues<'a> {
+    // values には、どの呼び出しでも同じ一覧を渡す
+    fn has(&self, values: &'a [String], value: &str) -> bool {
+        if let Some(set) = self.set.get() {
+            return set.contains(value);
+        }
+        let found = values.iter().position(|item| item == value);
+        let looked = self.looked.get() + found.unwrap_or(values.len());
+        self.looked.set(looked);
+        // 集合を作る手間は、一覧を何度か見る手間と同じくらい。短い一覧は、いつも端から見るほうが速い
+        if values.len() > 16 && looked > values.len() * 8 {
+            self.set
+                .get_or_init(|| values.iter().map(String::as_str).collect());
+        }
+        found.is_some()
+    }
+}
+
+// 値が 1 つの形に合わないと分かった所。候補の全部を見て作る理由は、どの形にも合わないと決まるまで文にしない
+enum Mismatch {
+    // enum の値の一覧にない
+    Value,
+    // 指すノードが 1 つでない。中身はノードの数
+    Nodes(usize),
+    Form(Rejection),
+}
+
+// 値が 1 つの形に合わない所。合えば None
+fn mismatch<'a>(
+    value_type: &'a TagValueType,
+    value: &str,
+    known: &KnownValues<'a>,
+    refs: &NodeRefs,
+) -> Option<Mismatch> {
+    match value_type.primitive {
+        Primitive::Enum => {
+            let values = value_type.values.as_deref().unwrap_or_default();
+            (!known.has(values, value)).then_some(Mismatch::Value)
+        }
+        Primitive::NodeId if well_formed(Primitive::NodeId, value) => {
+            // 規則 2.2: s.slice(a, b) は js_slice (台帳 81: 先頭の $ は ASCII 1 バイト)
+            match refs.index().count_ref_id(js_slice(value, 1, value.len())) {
+                1 => None,
+                found => Some(Mismatch::Nodes(found)),
+            }
+        }
+        _ => reject(value_type, value).map(Mismatch::Form),
+    }
+}
+
+impl Mismatch {
+    // value_type、value、refs は、mismatch に渡したもの
+    fn rejection(self, value_type: &TagValueType, value: &str, refs: &NodeRefs) -> Rejection {
+        match self {
+            Mismatch::Value => {
+                let values = value_type.values.as_deref().unwrap_or_default();
+                Rejection {
+                    reason: format!("{} のどれかで書きます", values.join(" / ")),
+                    hint: closest(value, values).map(|near| format!("もしかして「{near}」")),
+                }
+            }
+            Mismatch::Nodes(0) => Rejection {
+                reason: format!("{value} を持つノードがありません"),
+                hint: Some(match refs.index().closest_ref_id(value) {
+                    None => "行末に $名前 を付けたノードを指します".to_string(),
+                    Some(near) => format!("もしかして「{near}」"),
+                }),
+            },
+            Mismatch::Nodes(found) => Rejection {
+                // 規則 2.1: 数の文字列化は js_number_to_string。規則 2.1 (A-042): 個数は usize
+                reason: format!(
+                    "{value} を持つノードが {} 個あります",
+                    js_number_to_string(found as f64)
+                ),
+                hint: Some("同じ $id を 2 つ以上のノードに書かないようにします".to_string()),
+            },
+            Mismatch::Form(rejection) => rejection,
+        }
+    }
+}
+
+// 原文: reject (enum と、形の合う nodeId は、mismatch と Mismatch::rejection に分けた)
+// 値が 1 つの形に合わない理由。合えば None
+fn reject(value_type: &TagValueType, value: &str) -> Option<Rejection> {
+    let primitive = value_type.primitive;
     if primitive == Primitive::String {
         for pattern in value_type.patterns.iter().flatten() {
             // 台帳: 利用者の pattern は regress (new RegExp(pattern, 'u').test は find が Some か)
@@ -926,40 +1079,6 @@ fn reject(value_type: &TagValueType, value: &str, nodes: &[OutlineNode]) -> Opti
         return Some(Rejection {
             reason: format!("{}で書きます", forms(primitive)),
             hint: None,
-        });
-    }
-    if primitive == Primitive::NodeId {
-        // 規則 2.2: s.slice(a, b) は js_slice (台帳 81: 先頭の $ は ASCII 1 バイト)
-        let ref_id = js_slice(value, 1, value.len());
-        // 台帳: found は collect してから len
-        let found: Vec<&OutlineNode> = nodes
-            .iter()
-            .filter(|node| node.ref_id.as_deref() == Some(ref_id))
-            .collect();
-        if found.len() == 1 {
-            return None;
-        }
-        if found.is_empty() {
-            let candidates: Vec<String> = nodes
-                .iter()
-                .filter_map(|node| node.ref_id.as_ref().map(|ref_id| format!("${ref_id}")))
-                .collect();
-            let near = closest(value, &candidates);
-            return Some(Rejection {
-                reason: format!("{value} を持つノードがありません"),
-                hint: Some(match near {
-                    None => "行末に $名前 を付けたノードを指します".to_string(),
-                    Some(near) => format!("もしかして「{near}」"),
-                }),
-            });
-        }
-        return Some(Rejection {
-            // 規則 2.1: 数の文字列化は js_number_to_string。規則 2.1 (A-042): 個数は usize
-            reason: format!(
-                "{value} を持つノードが {} 個あります",
-                js_number_to_string(found.len() as f64)
-            ),
-            hint: Some("同じ $id を 2 つ以上のノードに書かないようにします".to_string()),
         });
     }
     let position = ordinal(primitive, &NumberOrString::String(value.to_string()));
@@ -1016,11 +1135,22 @@ pub fn lint_tags(
     keys: &[TagKeyDef],
     options: &TagLintOptions,
 ) -> Vec<TagIssue> {
+    lint_tags_with(nodes, keys, options, None)
+}
+
+/// lint_tags の本体。index は、呼ぶ側がもう持っていれば渡す、nodes の索引
+pub(crate) fn lint_tags_with<'n>(
+    nodes: &'n [OutlineNode],
+    keys: &[TagKeyDef],
+    options: &TagLintOptions,
+    index: Option<&ReferenceIndex<'n>>,
+) -> Vec<TagIssue> {
     let mut issues: Vec<TagIssue> = Vec::new();
     // 台帳: byKey は IndexMap (同じ key が 2 度あれば後勝ちで位置は先)
-    let mut by_key: IndexMap<&str, &TagKeyDef> = IndexMap::new();
+    // 定義には、その形ごとの、値の一覧の答え方を添える (値のあるタグが初めて出たときに作る)
+    let mut by_key: IndexMap<&str, (&TagKeyDef, OnceCell<Vec<KnownValues>>)> = IndexMap::new();
     for def in keys {
-        by_key.insert(def.key.as_str(), def);
+        by_key.insert(def.key.as_str(), (def, OnceCell::new()));
     }
     // 規則 4 章 (A-079): union の部分集合から元の union への変換は types.rs の From
     let severity = Severity::from(options.severity);
@@ -1040,19 +1170,24 @@ pub fn lint_tags(
     // 連結は最初の \u0000 で一意に分かれる (値が \u0000 を含んでもよい)。" で囲んだキー (2026-10-04 に足した) と lint_tags を直接呼んだときの
     // キーは \u0000 を含みうるので、原文の連結は別のキーと値の組を同じと見うるが、組では区別する (台帳 79 行の文面の直しは A-076)
     let mut seen: IndexMap<(String, String), Vec<Entry>> = IndexMap::new();
+    let refs = NodeRefs {
+        nodes,
+        given: index,
+        own: OnceCell::new(),
+    };
+    let near_keys = OnceCell::new();
 
     for node in nodes {
         for tag in &node.tags {
             let name = format!("{}の {}", node_label(node), format_tag(tag));
-            let Some(def) = by_key.get(tag.key.as_str()) else {
+            let Some((def, known)) = by_key.get(tag.key.as_str()) else {
                 if options.unknown_key == TagLintUnknownKey::Deny {
                     // 台帳: closest(tag.key, [...byKey.keys()])
-                    let candidates: Vec<&str> = by_key.keys().copied().collect();
-                    let near = closest(&tag.key, &candidates);
+                    let near_keys = near_keys.get_or_init(|| by_key.keys().collect::<Candidates>());
                     report(
                         "tag-unknown-key",
                         format!("{name} は、markdag.tags.keys に定義のないキーです"),
-                        Some(match near {
+                        Some(match near_keys.closest(&tag.key) {
                             None => "keys に定義するか、unknownKey を allow にします".to_string(),
                             Some(near) => format!("もしかして「{near}」"),
                         }),
@@ -1106,17 +1241,27 @@ pub fn lint_tags(
                     &tag.at,
                 );
             }
+            let known = known.get_or_init(|| {
+                let known = def.alternatives.iter().map(|_| KnownValues::default());
+                known.collect()
+            });
             for value in &tag.values {
-                // 台帳: rejections は Vec<Option<Rejection>> を集めてから every / find
-                let rejections: Vec<Option<Rejection>> = def
+                // どれか 1 つの形に合えば None
+                let mismatches: Option<Vec<Mismatch>> = def
                     .alternatives
                     .iter()
-                    .map(|value_type| reject(value_type, value, nodes))
+                    .zip(known)
+                    .map(|(value_type, known)| mismatch(value_type, value, known, &refs))
                     .collect();
-                if rejections.iter().all(Option::is_some) {
-                    // 原文の `single = alternatives.length === 1 && first` (first は every を通ったので必ず Rejection)
-                    let message = match (def.alternatives.len(), rejections.first()) {
-                        (1, Some(Some(first))) => format!("{name}: {}", first.reason),
+                if let Some(mismatches) = mismatches {
+                    let rejections: Vec<Rejection> = def
+                        .alternatives
+                        .iter()
+                        .zip(mismatches)
+                        .map(|(value_type, mismatch)| mismatch.rejection(value_type, value, &refs))
+                        .collect();
+                    let message = match rejections.as_slice() {
+                        [only] => format!("{name}: {}", only.reason),
                         _ => format!(
                             "{name} の「{value}」は {} のどれにも合いません",
                             def.alternatives
@@ -1128,15 +1273,9 @@ pub fn lint_tags(
                     };
                     // 台帳: r?.hint は Some で hint が Some かつ空でない (truthy)。規則 2.1 の真偽の位置の Option<String>
                     let hint = rejections
-                        .iter()
-                        .flatten()
-                        .find(|rejection| {
-                            rejection
-                                .hint
-                                .as_deref()
-                                .is_some_and(|hint| !hint.is_empty())
-                        })
-                        .and_then(|rejection| rejection.hint.clone());
+                        .into_iter()
+                        .filter_map(|rejection| rejection.hint)
+                        .find(|hint| !hint.is_empty());
                     report("tag-type", message, hint, &tag.at);
                 }
                 if def.unique {
@@ -1154,17 +1293,19 @@ pub fn lint_tags(
         if entries.len() < 2 {
             continue;
         }
+        // 規則 2.1: 数の文字列化は js_number_to_string
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|entry| format!("{} 行目", js_number_to_string(f64::from(entry.tag.at.line))))
+            .collect();
         for (index, entry) in entries.iter().enumerate() {
             let Entry { node, tag } = entry;
             // 規則 2.3、2.6: other !== entry は entries の中の位置の比較 (台帳: (node, tag) の組では比べない)
-            let others: Vec<String> = entries
+            let others: Vec<&str> = lines
                 .iter()
                 .enumerate()
                 .filter(|(other_index, _)| *other_index != index)
-                // 規則 2.1: 数の文字列化は js_number_to_string
-                .map(|(_, other)| {
-                    format!("{} 行目", js_number_to_string(f64::from(other.tag.at.line)))
-                })
+                .map(|(_, line)| line.as_str())
                 .collect();
             report(
                 "tag-unique",
@@ -1921,6 +2062,221 @@ mod tests {
             r##"{"sources":[],"keys":{},"tagKeys":[{"key":"k","alternatives":[{"primitive":"integer"}],"multiple":false,"unique":false,"description":null},{"key":"j","alternatives":[{"primitive":"integer"}],"multiple":false,"unique":false,"description":null},{"key":"k","alternatives":[{"primitive":"boolean"}],"multiple":false,"unique":false,"description":null}],"nodes":[["root",null,[]],["A",null,[["k",2,"1"],["kk",2]]]],"options":{"severity":"warning","unknownKey":"deny"}}"##,
             r##"[{"severity":"warning","code":"tag-type","message":"「A」の #k:1: true か false のどちらかで書きます","hint":null,"path":null,"at":{"line":2,"column":1,"length":1}},{"severity":"warning","code":"tag-unknown-key","message":"「A」の #kk は、markdag.tags.keys に定義のないキーです","hint":"もしかして「k」","path":null,"at":{"line":2,"column":1,"length":1}}]"##,
         );
+    }
+
+    // 次の乱数を limit 未満で返す
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, limit: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) as usize) % limit
+        }
+
+        // 型の指定。名前付きの型、組み込みの型、ない型、文字列でないもの、並び、指定なし
+        fn spec(&mut self, types: usize) -> JsValue {
+            let name = |random: &mut Random| match random.below(12) {
+                0 => JsValue::String("string".to_string()),
+                1 => JsValue::String("enum".to_string()),
+                2 => JsValue::String("number".to_string()),
+                3 => JsValue::String("t".to_string()),
+                4 => JsValue::Number(5.0),
+                _ => JsValue::String(format!("t{}", random.below(types))),
+            };
+            match self.below(5) {
+                0 => JsValue::Array((0..self.below(4)).map(|_| name(self)).collect()),
+                1 => JsValue::Null,
+                _ => name(self),
+            }
+        }
+    }
+
+    // 型の結果を使い回しても、キーごとに根までたどる方法と、結果と知らせの順が同じになる。1 か所からだけ指される型は覚えない
+    #[test]
+    fn tags_sharing_types_is_the_same_as_resolving_each_time() {
+        let mut random = Random(20_261_227);
+        let (mut remembered, mut passed, mut cycles) = (0, 0, 0);
+        for _ in 0..3_000 {
+            let types = 1 + random.below(8);
+            let named: IndexMap<String, NamedType> = (0..types)
+                .map(|index| {
+                    let mut def = IndexMap::from([("type".to_string(), random.spec(types))]);
+                    if random.below(2) == 0 {
+                        let values = ["a", "b"].map(|value| JsValue::String(value.to_string()));
+                        def.insert("values".to_string(), JsValue::Array(values.to_vec()));
+                    }
+                    if random.below(3) == 0 {
+                        def.insert("min".to_string(), JsValue::Number(2.0));
+                    }
+                    let place = Place {
+                        path: (random.below(4) > 0).then(|| with_step(&[], &format!("t{index}"))),
+                        label: format!("t{index}"),
+                    };
+                    (format!("t{index}"), NamedType { def, place })
+                })
+                .collect();
+            let specs: Vec<JsValue> = (0..1 + random.below(4))
+                .map(|_| random.spec(types))
+                .collect();
+            let resolve = |shared: HashSet<&'_ str>| {
+                let types = NamedTypes {
+                    named: &named,
+                    refs_unresolved: false,
+                    near: OnceCell::new(),
+                    shared,
+                    resolved: RefCell::default(),
+                };
+                let mut issues = Vec::new();
+                let place = Place {
+                    path: Some(Vec::new()),
+                    label: "k".to_string(),
+                };
+                let found: Vec<Vec<TagValueType>> = specs
+                    .iter()
+                    .map(|spec| {
+                        resolve_spec(Some(spec), &mut Vec::new(), &place, &types, &mut issues)
+                    })
+                    .collect();
+                let kept = types.resolved.borrow().len();
+                (found, issues, kept)
+            };
+            let shared = shared_types(specs.iter().map(Some), &named);
+            let used = shared.len();
+            let (found, issues, kept) = resolve(shared);
+            let (expected, expected_issues, _) = resolve(HashSet::new());
+            assert_eq!(found, expected, "{specs:?}");
+            assert_eq!(issues, expected_issues, "{specs:?}");
+            assert!(kept <= used);
+            remembered += usize::from(kept > 0);
+            passed += usize::from(used == 0 && found.iter().any(|found| !found.is_empty()));
+            cycles += usize::from(issues.iter().any(|issue| issue.code == "type-cycle"));
+        }
+        assert!(
+            remembered > 300 && passed > 300 && cycles > 300,
+            "{remembered} {passed} {cycles}"
+        );
+    }
+
+    // 1 本の鎖は、どの型も 1 か所からだけ指されるので、長い値の一覧を段ごとに写して持たない
+    #[test]
+    fn tags_a_single_chain_of_types_keeps_nothing() {
+        let named: IndexMap<String, NamedType> = (0..50)
+            .map(|index: usize| {
+                let base = index.checked_sub(1).map(|base| format!("t{base}"));
+                let base = JsValue::String(base.unwrap_or_else(|| "enum".to_string()));
+                let place = Place {
+                    path: None,
+                    label: String::new(),
+                };
+                let def = IndexMap::from([("type".to_string(), base)]);
+                (format!("t{index}"), NamedType { def, place })
+            })
+            .collect();
+        let tail = JsValue::String("t49".to_string());
+        assert!(shared_types([Some(&tail)].into_iter(), &named).is_empty());
+        let twice = [Some(&tail), Some(&tail)].into_iter();
+        assert_eq!(shared_types(twice, &named), HashSet::from(["t49"]));
+    }
+
+    // 1 つの定義に多くのタグを続けて当てても、1 つずつ別に当てたときと同じ知らせになる
+    #[test]
+    fn tags_checking_together_is_the_same_as_one_by_one() {
+        let mut random = Random(20_261_229);
+        let options = TagLintOptions {
+            severity: TagLintSeverity::Warning,
+            unknown_key: TagLintUnknownKey::Allow,
+        };
+        let form = |primitive, values: Option<Vec<String>>| TagValueType {
+            primitive,
+            values,
+            patterns: None,
+            min_length: None,
+            max_length: None,
+            min: None,
+            max: None,
+        };
+        let (mut refused, mut accepted) = (0, 0);
+        for _ in 0..200 {
+            // 集合で引くようになる長さと、ならない長さ。同じ値を 2 度書いたものも混ぜる
+            let longest = [3, 40][random.below(2)];
+            let values: Vec<String> = (0..1 + random.below(longest))
+                .map(|_| format!("v{}", random.below(longest)))
+                .collect();
+            let alternatives: Vec<TagValueType> = (0..1 + random.below(3))
+                .map(|_| match random.below(4) {
+                    0 => form(Primitive::Integer, None),
+                    1 => form(Primitive::NodeId, None),
+                    _ => form(Primitive::Enum, Some(values.clone())),
+                })
+                .collect();
+            let keys = [TagKeyDef {
+                key: "k".to_string(),
+                alternatives,
+                multiple: false,
+                unique: false,
+                description: None,
+                icon: None,
+                icons: IndexMap::new(),
+            }];
+            let nodes: Vec<OutlineNode> = (0..60_u32)
+                .map(|index| {
+                    // 一覧の先頭、途中、末尾の値と、ない値。1 つ、いくつか、どれも指さない $id
+                    let value = match random.below(6) {
+                        0 => values[0].clone(),
+                        1 => values[values.len() - 1].clone(),
+                        2 => values[random.below(values.len())].clone(),
+                        3 => format!("$r{}", random.below(8)),
+                        4 => format!("{index}"),
+                        _ => format!("w{}", random.below(longest)),
+                    };
+                    OutlineNode {
+                        id: index + 1,
+                        parent: None,
+                        depth: 1,
+                        html: String::new(),
+                        ref_text: "n".to_string(),
+                        ref_id: (random.below(4) == 0).then(|| format!("r{}", random.below(8))),
+                        groups: Vec::new(),
+                        tags: vec![NodeTag {
+                            key: "k".to_string(),
+                            values: vec![value],
+                            at: SourcePosition {
+                                line: index + 1,
+                                column: 1,
+                                length: 1,
+                            },
+                        }],
+                        milestone: false,
+                        fold_hint: 0.0,
+                        lines: None,
+                        task: None,
+                        details: None,
+                    }
+                })
+                .collect();
+            let together = lint_tags(&nodes, &keys, &options);
+            let index = ReferenceIndex::new(&nodes);
+            let given = lint_tags_with(&nodes, &keys, &options, Some(&index));
+            let one_by_one: Vec<TagIssue> = (0..nodes.len())
+                .flat_map(|only| {
+                    let mut nodes = nodes.clone();
+                    for (at, node) in nodes.iter_mut().enumerate() {
+                        if at != only {
+                            node.tags.clear();
+                        }
+                    }
+                    lint_tags(&nodes, &keys, &options)
+                })
+                .collect();
+            assert_eq!(together, one_by_one, "{keys:?}");
+            assert_eq!(given, one_by_one, "{keys:?}");
+            refused += together.len();
+            accepted += nodes.len() - together.len();
+        }
+        assert!(refused > 2_000 && accepted > 2_000, "{refused} {accepted}");
     }
 
     fn suggestions(items: Vec<TagKeySuggestion>) -> serde_json::Value {

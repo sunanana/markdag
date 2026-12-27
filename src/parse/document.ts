@@ -1,7 +1,8 @@
 // parse 層の包み。Markdown をノードの木にする解析は Rust (wasm の parse_document) が行い、ここは境界の結果を公開の形に直す:
 // 数式とコードの印 (features) を外部のスタイルシートの URL (styleUrls) に直して欄を消し、ページに KaTeX と highlight.js があれば
 // 印の要素に飾り (組版と色付け) を当てる。wasm を init する前に呼ぶと WasmNotReadyError を投げる。
-import { callJson, callJsonKeeping, markUndefined, replaceMarks, reviveMarks } from '../wasm/boundary';
+import { callJson, callJsonKeeping, markUndefined, parseMarked, replaceMarks } from '../wasm/boundary';
+import { type DecorationKind, decorationOf, rememberDecorations, startDecorating } from './decoration-memo';
 import type { TaskState } from './task';
 
 export { DEFAULT_TASK_CYCLE, isTaskMark, nextTaskMark, TASK_MARKS, TASK_STATES, taskMarkOf, taskStateOf, toggleTask } from './task';
@@ -117,15 +118,19 @@ function decorateHtml(html: string, katex: KatexLike | null, hljs: HljsLike | nu
     let result = html;
     if (katex !== null) {
         result = result.replace(MATH_MARK, (_whole, tag: string, kind: string, tex: string) => {
-            const rendered = katex.renderToString(unescapeHtml(tex), { displayMode: kind === 'mdag-math-block', throwOnError: false });
+            const [source, displayMode] = [unescapeHtml(tex), kind === 'mdag-math-block'];
+            const rendered = decorationOf('math', katex, null, kind, source, () => katex.renderToString(source, { displayMode, throwOnError: false }));
             return `<${tag} class="${kind}">${rendered}</${tag}>`;
         });
     }
     if (hljs !== null) {
         result = result.replace(CODE_MARK, (whole, language: string, code: string) => {
             const name = unescapeHtml(language);
-            if (!hljs.getLanguage(name)) return whole;
-            return `<code class="language-${language}">${hljs.highlight(unescapeHtml(code), { language: name, ignoreIllegals: true }).value}</code>`;
+            const definition = hljs.getLanguage(name);
+            if (!definition) return whole;
+            const source = unescapeHtml(code);
+            const highlighted = decorationOf('code', hljs, definition, name, source, () => hljs.highlight(source, { language: name, ignoreIllegals: true }).value);
+            return `<code class="language-${language}">${highlighted}</code>`;
         });
     }
     return result;
@@ -136,6 +141,7 @@ export function decorateParsed(raw: RawParsedDocument): ParsedDocument {
     const { features, ...rest } = raw;
     const katex = features.math ? globalOf<KatexLike>('katex', 'renderToString') : null;
     const hljs = features.code ? globalOf<HljsLike>('hljs', 'highlight') : null;
+    startDecorating();
     const nodes =
         katex === null && hljs === null
             ? rest.nodes
@@ -145,7 +151,13 @@ export function decorateParsed(raw: RawParsedDocument): ParsedDocument {
                   details: node.details === null ? null : decorateHtml(node.details, katex, hljs),
               }));
     // 欄は nodes、frontmatter、extracted、taskIcons、styleUrls の順に並べる
-    return { nodes, frontmatter: rest.frontmatter, extracted: rest.extracted, taskIcons: rest.taskIcons, styleUrls: styleUrlsOf(features) };
+    const parsed = { nodes, frontmatter: rest.frontmatter, extracted: rest.extracted, taskIcons: rest.taskIcons, styleUrls: styleUrlsOf(features) };
+    const libraries: ReadonlyArray<[DecorationKind, object | null]> = [
+        ['math', katex],
+        ['code', hljs],
+    ];
+    rememberDecorations(parsed, libraries.filter(([kind]) => features[kind]));
+    return parsed;
 }
 
 // 解析の結果の frontmatter と、Rust が書いたときの JSON の文字 (YAML に書かれた順のキー。A-215 (4))。
@@ -163,7 +175,7 @@ export function writtenFrontmatterOf(frontmatter: unknown): string | null {
     const raw = writtenFrontmatter.get(frontmatter);
     if (raw === undefined) return null;
     const canonical = (value: unknown): string => JSON.stringify(markUndefined(value), replaceMarks);
-    return canonical(frontmatter) === canonical(JSON.parse(raw, reviveMarks)) ? raw : null;
+    return canonical(frontmatter) === canonical(parseMarked(raw)) ? raw : null;
 }
 
 export function parseDocument(source: string): ParsedDocument {

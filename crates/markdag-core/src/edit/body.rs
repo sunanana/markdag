@@ -10,6 +10,8 @@
 // 消すときと切り出すときは外す前に当てる)。末尾に足すときも、原文の番号がずれたリストは全体を図の番号にそろえる。
 // 本文を書き換えたあと、frontmatter の参照の追随 (名前の変更、削除) と守り (読み方が変わって
 // 指せなくなった参照の書き直し) を当てる (書き方は参照の書き直しの側が決める)。
+use std::collections::HashSet;
+
 use super::blocks::{BOM, ParsedSource, is_titled_root, start_line, title_label};
 use super::frontmatter::{markdag_notes, with_title, yaml_value};
 use super::lines::{LinePlan, carriage_of, cut_lines};
@@ -612,14 +614,19 @@ pub(super) fn delete_nodes(source: &str, targets: &[NodeTarget]) -> EditSourceRe
     }
     nodes.sort_by_key(|node| node.id);
     nodes.dedup_by_key(|node| node.id);
+    // 選んだノードと、その配下 (先行順なので、親の印が先に決まる)。relations の項のうち、これを指す項を外す
+    let selected_ids: HashSet<u32> = nodes.iter().map(|node| node.id).collect();
+    let mut gone: HashSet<u32> = HashSet::with_capacity(nodes.len());
+    for node in &before.parsed.nodes {
+        let under = node.parent.is_some_and(|parent| gone.contains(&parent));
+        if under || selected_ids.contains(&node.id) {
+            gone.insert(node.id);
+        }
+    }
     // 配下に含まれるノードは、上のノードのブロックと一緒に消える
     let removed: Vec<&OutlineNode> = nodes
         .iter()
-        .filter(|node| {
-            !nodes
-                .iter()
-                .any(|other| other.id != node.id && before.is_within(node, other.id))
-        })
+        .filter(|node| node.parent.is_none_or(|parent| !gone.contains(&parent)))
         .copied()
         .collect();
     let Some(cut) = block_flags(&before, &removed) else {
@@ -646,14 +653,6 @@ pub(super) fn delete_nodes(source: &str, targets: &[NodeTarget]) -> EditSourceRe
     else {
         return refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED);
     };
-    // 消したノードと配下。relations の項のうち、これを指す項を外す
-    let gone: Vec<u32> = before
-        .parsed
-        .nodes
-        .iter()
-        .filter(|node| removed.iter().any(|top| before.is_within(node, top.id)))
-        .map(|node| node.id)
-        .collect();
     let edit = BodyEdit {
         plan,
         text,

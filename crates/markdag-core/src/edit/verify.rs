@@ -8,6 +8,7 @@
 // (段落を割り込めない項目、下線の見出しになる行、触らない項目を取り込むか手放す容器など) をここで止める。
 // 確かめを通れば、書き換える前のノードから書き換えたあとのノードへの対応を返す (選び直しと、参照の追随が使う)。
 // 選ぶノードは、書き換えたあとの原文を解析し直した id と refText で返す (id は書き換えでずれるため)。
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 
@@ -132,6 +133,48 @@ pub(super) fn map_line(splices: &[LineSplice], line: u32) -> Option<u32> {
     u32::try_from(i64::from(line) + shift).ok()
 }
 
+// 差し替えの列で行をいくつも写すときの表 (1 行ずつの答えは map_line と同じ)。列は start の昇順で重ならないので、
+// 行の入りうる差し替えは、start がその行以前の最後のものだけ
+struct LineMap<'s> {
+    splices: &'s [LineSplice],
+    // 差し替えごとの、それより前の差し替えでずれた行数。末尾は全部の差し替えのあとのずれ
+    shifts: Vec<i64>,
+}
+
+impl<'s> LineMap<'s> {
+    fn new(splices: &'s [LineSplice]) -> LineMap<'s> {
+        let mut shifts = Vec::with_capacity(splices.len() + 1);
+        let mut shift = 0;
+        shifts.push(shift);
+        for splice in splices {
+            shift += splice.lines.len() as i64 - i64::from(splice.delete_count);
+            shifts.push(shift);
+        }
+        LineMap { splices, shifts }
+    }
+
+    fn get(&self, line: u32) -> Option<u32> {
+        let after = self.splices.partition_point(|splice| splice.start <= line);
+        let shifted = |index: usize| {
+            let shift = self.shifts.get(index).copied().unwrap_or(0);
+            u32::try_from(i64::from(line) + shift).ok()
+        };
+        let last = after.checked_sub(1).and_then(|index| {
+            let splice = self.splices.get(index)?;
+            Some((index, line - splice.start, splice))
+        });
+        match last {
+            Some((index, offset, splice)) if offset < splice.delete_count => {
+                if offset as usize >= splice.lines.len() {
+                    return None;
+                }
+                shifted(index)
+            }
+            _ => shifted(after),
+        }
+    }
+}
+
 /// 書き換えたあとの原文が、操作のねらいどおりの形に読まれるか。読まれれば、書き換える前と後のノードの対応
 pub(super) fn keeps_structure(
     before: &ParsedSource<'_>,
@@ -163,9 +206,10 @@ pub(super) fn keeps_structure(
         });
     }
     // 書き換える前の側で比べないノード: 消したノードと配下 (先行順なので親が先に決まる)
+    let removed: HashSet<u32> = expectation.removed.iter().copied().collect();
     let mut skipped = vec![false; old_nodes.len()];
     for (index, node) in old_nodes.iter().enumerate() {
-        skipped[index] = expectation.removed.contains(&node.id)
+        skipped[index] = removed.contains(&node.id)
             || node
                 .parent
                 .and_then(|parent| skipped.get((parent as usize).checked_sub(1)?).copied())
@@ -212,10 +256,11 @@ pub(super) fn keeps_structure(
         ids,
         placed: placed.map(|(_, node)| node.id),
     };
+    let line_map = LineMap::new(splices);
     let kept_ok = old_kept.iter().zip(&new_kept).all(|(old, new)| {
         correspondence.same_parent(old.parent, new.parent)
             && before.tag_of(old) == after.tag_of(new)
-            && kept_start_line(before, old, &skipped).and_then(|line| map_line(splices, line))
+            && kept_start_line(before, old, &skipped).and_then(|line| line_map.get(line))
                 == new_start_line(after, new, written.as_ref())
             && if expectation.renamed == Some(old.id) {
                 same_marks(old, new)
@@ -399,5 +444,38 @@ mod selection_tests {
         assert_eq!(name(&read, 5).as_deref(), Some("1. c"));
         // どのノードも始まらない行
         assert_eq!(name(&read, 1), None);
+    }
+
+    // 差し替えの列は、start の昇順で重ならない。行を足すだけの差し替えのすぐあとに、同じ行から始まる差し替えが続くこともある
+    #[test]
+    fn edit_line_map_answers_the_same_as_mapping_one_line_at_a_time() {
+        let mut state: u64 = 7;
+        let mut below = |limit: u32| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 33) as u32) % limit
+        };
+        for _ in 0..2_000 {
+            let mut splices: Vec<LineSplice> = Vec::new();
+            let mut start = below(3);
+            for _ in 0..below(6) {
+                let delete_count = below(4);
+                splices.push(LineSplice {
+                    start,
+                    delete_count,
+                    lines: (0..below(4)).map(|line| line.to_string()).collect(),
+                });
+                start += delete_count + below(3);
+            }
+            let map = LineMap::new(&splices);
+            for line in 0..start + 4 {
+                assert_eq!(
+                    map.get(line),
+                    map_line(&splices, line),
+                    "{line}: {splices:?}"
+                );
+            }
+        }
     }
 }

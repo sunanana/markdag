@@ -125,12 +125,25 @@ impl AnchoredTree {
     }
 }
 
-// 閉路の確かめと誤りの文面は flextree の配置と同じ (同じ入力で同じ LayoutError を返す)
+// 閉路の確かめと誤りの文面は flextree の配置と同じ (同じ入力で同じ LayoutError を返す)。
+// 見るのは根から届く頂点だけ (大きな木の小さな枝を、枝ごとに配置することがある)
 fn check_acyclic(root: u32, children: &IndexMap<u32, Vec<u32>>) -> Result<(), LayoutError> {
-    let ids: HashSet<u32> = std::iter::once(root)
-        .chain(children.keys().copied())
-        .chain(children.values().flatten().copied())
-        .collect();
+    let mut ids: HashSet<u32> = HashSet::from([root]);
+    let mut pending = vec![root];
+    let mut branches_only = true;
+    while let Some(id) = pending.pop() {
+        for &child in children.get(&id).into_iter().flatten() {
+            if ids.insert(child) {
+                pending.push(child);
+            } else {
+                branches_only = false;
+            }
+        }
+    }
+    if branches_only {
+        return Ok(());
+    }
+    // 2 か所から届く頂点がある。閉路がなければ、届く頂点の数より深くはならない
     let mut level = vec![root];
     for _ in 0..ids.len() {
         level = level

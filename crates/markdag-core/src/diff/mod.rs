@@ -12,6 +12,8 @@ mod shape;
 pub mod types;
 pub mod visible;
 
+use std::sync::Arc;
+
 use indexmap::{IndexMap, IndexSet};
 
 use self::nodes::compare_nodes;
@@ -236,7 +238,7 @@ impl<'i> Reading<'i> {
         });
         let (names, bodies) = entries.unzip();
         ComparedDocument {
-            parsed: self.read.parsed,
+            parsed: Arc::unwrap_or_clone(self.read.parsed),
             model: self.model,
             names,
             bodies,

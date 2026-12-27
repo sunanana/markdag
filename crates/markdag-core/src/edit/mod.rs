@@ -19,6 +19,7 @@ mod groups;
 mod headings;
 mod lines;
 mod names;
+mod reading_memo;
 mod refs;
 mod relations;
 mod renumber;
@@ -26,6 +27,7 @@ mod restyle;
 mod shape;
 mod tags;
 mod tasks;
+mod value_edits;
 mod verify;
 
 use crate::types::{
@@ -34,6 +36,7 @@ use crate::types::{
 
 /// 原文に操作を当てる。書き換えたら行の差し替えの列と選び直すもの、そうでなければ変えない理由か断る理由
 pub fn edit_source(source: &str, op: &EditOp) -> EditSourceResult {
+    let _remembering = reading_memo::remember();
     let Some((aligned, text)) = lines::aligned_line_endings(source) else {
         return restyling(source, op);
     };

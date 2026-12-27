@@ -6,6 +6,8 @@
 // 足すときは足したあとの原文に当て、消すか外へ移すときは外す前の原文に (外すノードを数えずに) 当てる。外してから振り直すと、
 // 外したあとの原文が別の形に読まれることがあるため (入れ子の番号付きのリストの先頭を外すと、2. から始まる続きは段落を割り込めない)。
 // 番号の字の書き直しと、桁が増えたときの子の字下げは行頭の形の側が受け持つ。書き換えたあとの確かめと参照の追随は呼ぶ側
+use std::collections::{BTreeSet, HashSet};
+
 use super::blocks::{ParsedSource, start_line};
 use super::lines::LinePlan;
 use super::shape::{Indentation, renumbered_lines, same_number_list, written_number};
@@ -25,7 +27,8 @@ pub(super) fn renumbered_lists(
     before: &ParsedSource<'_>,
     parents: impl IntoIterator<Item = u32>,
 ) -> Vec<Renumbering> {
-    let mut lists: Vec<Renumbering> = parents
+    let parents: BTreeSet<u32> = parents.into_iter().collect();
+    parents
         .into_iter()
         .filter_map(|parent| {
             let node = before.node(parent)?;
@@ -37,10 +40,7 @@ pub(super) fn renumbered_lists(
                 .and_then(|first| before.list_number(first));
             Some(Renumbering { parent, start })
         })
-        .collect();
-    lists.sort_unstable_by_key(|list| list.parent);
-    lists.dedup_by_key(|list| list.parent);
-    lists
+        .collect()
 }
 
 /// read の lists の項目の番号を書き直した行の列と、書き直したあとの原文。skipped (このあと外すノード) は数えない。
@@ -51,6 +51,7 @@ pub(super) fn renumber_lines<'a>(
     lists: &[Renumbering],
     skipped: &[u32],
 ) -> Option<(LinePlan<'a>, String)> {
+    let skipped: HashSet<u32> = skipped.iter().copied().collect();
     let mut plan = LinePlan::new(&read.lines);
     let mut text: Option<String> = None;
     for &list in lists {
@@ -63,7 +64,7 @@ pub(super) fn renumber_lines<'a>(
                 }
                 None => read,
             };
-            let Some(stage) = renumbering(current, list, skipped) else {
+            let Some(stage) = renumbering(current, list, &skipped) else {
                 continue;
             };
             plan = plan.then(&stage);
@@ -99,7 +100,7 @@ fn children<'r>(
 fn renumbering<'r>(
     read: &'r ParsedSource<'_>,
     list: Renumbering,
-    skipped: &[u32],
+    skipped: &HashSet<u32>,
 ) -> Option<LinePlan<'r>> {
     let parent = read.node(list.parent)?;
     let children: Vec<&OutlineNode> = children(read, parent).collect();
@@ -114,9 +115,8 @@ fn renumbering<'r>(
             .zip(0..)
             .all(|(number, index)| *number == Some(first + index))
     });
-    let indentation = Indentation::of(read);
-    let mut plan = LinePlan::new(&read.lines);
-    let mut changed = false;
+    // 番号の変わる項目: (項目, 1 行目の行, ねらいの番号)
+    let mut wrong: Vec<(&OutlineNode, u32, u64)> = Vec::new();
     let mut position: u64 = 0;
     for (child, counted) in children.iter().zip(&counted) {
         if skipped.contains(&child.id) {
@@ -133,9 +133,18 @@ fn renumbering<'r>(
             Some(start) if one_list => start + index,
             _ => counted,
         };
-        if wanted == written {
-            continue;
+        if wanted != written {
+            wrong.push((child, at, wanted));
         }
+    }
+    // 字下げの書き方は文書の全部の項目から決まるので、書き直す項目があるときだけ求める
+    if wrong.is_empty() {
+        return None;
+    }
+    let indentation = Indentation::of(read);
+    let mut plan = LinePlan::new(&read.lines);
+    let mut changed = false;
+    for (child, at, wanted) in wrong {
         let Some(lines) = renumbered_lines(read, child, wanted, &indentation) else {
             continue;
         };

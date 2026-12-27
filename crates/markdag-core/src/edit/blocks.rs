@@ -5,20 +5,18 @@
 // 末尾の印)、行末の \r に分ける。ノードが占める行 (ブロック) の範囲と、最後の子、配下を引き、詳細 (項目の直下の引用と、見出しのすぐ下の
 // 引用。どちらも怠惰な続きの行を含む) の行と原文と、読むだけの問い合わせ (inspect_node) の答えもここで組む。
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
 use super::headings::atx_heading;
 use super::lines::{is_blank, split_carriage};
 use super::names::{input_label, normalize_label};
+use super::reading_memo::{self, Reading};
 use super::tasks::can_toggle;
 use crate::model::model::{ModelOptions, build_model};
 use crate::model::util::JsValue;
-use crate::parse::{
-    BlockTag, DetailSource, ParseWithBlockTagsResult, is_mark_line, parse_with_block_tags,
-    trailing_marks,
-};
+use crate::parse::{BlockTag, DetailSource, is_mark_line, trailing_marks};
 use crate::types::{
     GraphModel, InspectNodeResult, NodeKind, NodeTarget, OutlineNode, ParsedDocument,
 };
@@ -50,11 +48,11 @@ pub(super) const BOM: char = '\u{FEFF}';
 /// 解析し直した原文。行 (split('\n')) と解析の結果と、ノードごとの要素の種類と番号付きの項目の数えた番号 (nodes と同じ順)
 pub(crate) struct ParsedSource<'s> {
     pub(super) lines: Vec<&'s str>,
-    pub(crate) parsed: ParsedDocument,
-    tags: Vec<Option<BlockTag>>,
-    list_numbers: Vec<Option<u64>>,
-    lists: Vec<Option<u32>>,
-    quotes: Vec<Option<DetailSource>>,
+    pub(crate) parsed: Arc<ParsedDocument>,
+    tags: Arc<Vec<Option<BlockTag>>>,
+    list_numbers: Arc<Vec<Option<u64>>>,
+    lists: Arc<Vec<Option<u32>>>,
+    quotes: Arc<Vec<Option<DetailSource>>>,
 }
 
 /// ノードの 1 行目を分けたもの。lead、body、rest、carriage をつなげると行に戻る
@@ -83,13 +81,13 @@ pub(super) struct FirstLine<'s> {
 
 impl<'s> ParsedSource<'s> {
     pub(crate) fn read(source: &'s str) -> Self {
-        let ParseWithBlockTagsResult {
+        let Reading {
             parsed,
             tags,
             list_numbers,
             lists,
             quotes,
-        } = parse_with_block_tags(source);
+        } = reading_memo::read(source);
         ParsedSource {
             lines: source.split('\n').collect(),
             parsed,
@@ -196,16 +194,19 @@ impl<'s> ParsedSource<'s> {
             .take_while(move |other| other.depth > node.depth)
     }
 
+    /// node とその祖先 (node から根へ)
+    pub(super) fn around<'n>(
+        &'n self,
+        node: &'n OutlineNode,
+    ) -> impl Iterator<Item = &'n OutlineNode> {
+        std::iter::successors(Some(node), |visited| {
+            visited.parent.and_then(|parent| self.node(parent))
+        })
+    }
+
     /// node が ancestor そのものか、その配下か
     pub(super) fn is_within(&self, node: &OutlineNode, ancestor: u32) -> bool {
-        let mut current = Some(node);
-        while let Some(visited) = current {
-            if visited.id == ancestor {
-                return true;
-            }
-            current = visited.parent.and_then(|parent| self.node(parent));
-        }
-        false
+        self.around(node).any(|visited| visited.id == ancestor)
     }
 
     /// 番号付きのリストの項目か (1 行目の印が番号)

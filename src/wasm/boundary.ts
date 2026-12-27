@@ -263,6 +263,16 @@ export function reviveMarks(_key: string, value: unknown): unknown {
     return value;
 }
 
+// 印のキー (MARK_KEYS)。文字列の中の " は \" と書かれるので、キーにだけ一致する。
+// 文字列の値がたまたま同じ並びを含んでも、reviver を通すだけで戻る値は同じ
+const MARK_IN_JSON = /"\$(?:number|object|undefined)":/;
+
+// Rust が書いた JSON の文字を値にする。印を戻す所はすべてこの関数を通す。
+// reviver は値の 1 つずつに呼ばれて重いので、印が 1 つもない結果 (ふつうの文書) には渡さない
+export function parseMarked(text: string): unknown {
+    return MARK_IN_JSON.test(text) ? JSON.parse(text, reviveMarks) : JSON.parse(text);
+}
+
 type Envelope = { ok: unknown } | { error: { code: string; message: string } };
 
 // Rust が書いた JSON の文字をそのまま送り返す値 (A-215 (4))。JSON.parse は整数に見えるキーを先頭へ並べ直すので、
@@ -318,7 +328,7 @@ export function callJson<T>(name: JsonFunction, input: unknown): T {
 // 欄の名前は、それより前の値の中にキーとして出てこないものに限る (文字列の中の " は \" になっているので、キーとしてだけ一致する)
 export function callJsonKeeping<T>(name: JsonFunction, input: unknown, field: string | null): { value: T; raw: string | null } {
     const text = callJsonText(name, stringifyInput(input));
-    const envelope = JSON.parse(text, reviveMarks) as Envelope;
+    const envelope = parseMarked(text) as Envelope;
     if ('error' in envelope) throw new MarkdagError(name, envelope.error.code, envelope.error.message);
     let raw: string | null = null;
     if (field !== null) {

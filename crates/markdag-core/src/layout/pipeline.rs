@@ -6,9 +6,11 @@
 // 入り込みが 0 の回で止め、0 にならなければ入り込み、面積、早さの順で一番よい回を採る (Q4-b)。
 // 箱にした枠の余白は箱の大きさに入っているので、ExtraSpacing (between) に渡すのは loose の枠だけ (二重にしない)。
 // layoutOverride (利用者の関数) の経路と、折りたたみの状態 (initialFold、visibleIds) は JS の view に残る (DESIGN (d))。
-use std::collections::{HashMap, HashSet};
+use std::cell::OnceCell;
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::aggregate::{
@@ -20,16 +22,21 @@ use crate::layout::frames::{
     frame_outline, frame_padding, frame_spacing, hidden_frames,
 };
 use crate::layout::layout::{
-    ExtraSpacing, LAYOUT_DEFAULTS, LayoutOptions, LayoutResult, PlacedEdge, SpacingCall,
-    check_layout_options, layout_children_of, layout_graph, layout_graph_framed,
+    ExtraSpacing, LAYOUT_DEFAULTS, LayoutOptions, LayoutResult, PlacedEdge, PlacedNode,
+    SpacingCall, check_layout_options, layout_children_of, layout_graph, layout_graph_framed,
     layout_predecessors,
 };
+use crate::layout::layout_tree::SubtreeSpans;
+use crate::layout::member_sets::{Holders, SetRelations};
+use crate::layout::nearby_frames::NearbyFrames;
 use crate::layout::placement::placement_tree;
 use crate::layout::project::{VisibleEdgeKind, VisibleGraph, project};
+use crate::layout::range_tables::RangeTables;
 use crate::layout::ranges::{
     DirectionRange, EdgeInput, EdgeUnderSiblings, FrameRoom, RangeInput, RangeLayout, RangeTree,
     box_outline, directed_edges, direction_ranges, edges_under_siblings, layout_ranges,
 };
+use crate::layout::rect_index::{Extent, LARGEST_EXACT, RectIndex};
 use crate::types::{Direction, GroupDef, LayoutError, LayoutInput, Rect};
 
 /// 原文: view.ts の MAX_LAYOUT_PASSES (審判の harness も同じ値)。枠のある文書で配置を繰り返す上限
@@ -171,7 +178,7 @@ pub fn layout_document_with_counts(
             }),
         )?;
         let counts = FrameBoxCounts { boxed: 0, loose: 0 };
-        return Ok((finish(graph, frames, result, 1, &[]), counts));
+        return Ok((finish(graph, frames, result, 1, None), counts));
     }
 
     let blocks = frame_blocks(&graph, &frames, &children_of);
@@ -189,6 +196,8 @@ pub fn layout_document_with_counts(
     let mut results: Vec<LayoutResult> = Vec::new();
     let mut scores: Vec<(usize, f64)> = Vec::new();
     let mut previous: Option<IndexMap<u32, Rect>> = None;
+    // 入り込みの数は、次の回へ進むかと、どの回を採るかを決めるためだけに使う。1 回で終わると決まっていれば数えない
+    let shared = (!loose.is_empty() && max_passes > 1).then(|| SharedMembers::new(&frames));
     for _ in 0..max_passes {
         // 1 回目は前回の矩形がないので、loose の枠の余白は frame_clearance のぶんだけ見込む (旧の流れの 1 回目と同じ)
         let spacing = frame_spacing(&loose, previous.as_ref());
@@ -202,19 +211,20 @@ pub fn layout_document_with_counts(
             &blocks,
         )?;
         let rects = rects_of(&result);
-        // 箱の枠は段 1〜4 の形で 0 の見込みだが、数えから外さない (B-9)
-        let intruders = label_row_intruders(&frames, &rects, &result);
+        // 箱の枠は段 1〜4 の形で 0 の見込みだが、数えるときは外さない (B-9)
+        let intruders = shared
+            .as_ref()
+            .map_or(0, |shared| label_row_intruders(shared, &rects, &result));
         scores.push((intruders, result.bounds.width * result.bounds.height));
         results.push(result);
-        if intruders == 0 || loose.is_empty() {
+        if intruders == 0 {
             break;
         }
         previous = Some(rects);
     }
     let pass = adopted_pass(&scores);
     let result = results.swap_remove(pass - 1);
-    let targets = partly_shared_loose(&frames, &blocks);
-    Ok((finish(graph, frames, result, pass, &targets), counts))
+    Ok((finish(graph, frames, result, pass, Some(&blocks)), counts))
 }
 
 /// 書いた direction が配置で使われない理由
@@ -265,6 +275,11 @@ fn unused_directions(
         }
     }
     // c. 範囲 S の親 R が同じメンバーの枠で、S の向きは S のグループに書いた向き
+    let directed: HashSet<&str> = groups
+        .iter()
+        .filter(|group| group.direction.is_some())
+        .map(|group| group.id.as_str())
+        .collect();
     for range in ranges.ranges.iter().skip(1) {
         let (Some(inner), Some(parent)) = (range.frame, range.parent) else {
             continue;
@@ -274,10 +289,10 @@ fn unused_directions(
         };
         let (inner, outer) = (&frames[inner], &frames[outer]);
         let written = inner.group.direction == Some(range.direction);
-        let written_outer = groups
-            .iter()
-            .any(|group| group.id == outer.group.id && group.direction.is_some());
-        if written && written_outer && same_members(&inner.members, &outer.members) {
+        if written
+            && directed.contains(outer.group.id.as_str())
+            && same_members(&inner.members, &outer.members)
+        {
             found
                 .entry(outer.group.id.clone())
                 .or_insert(UnusedDirection::HiddenByInner {
@@ -285,20 +300,18 @@ fn unused_directions(
                 });
         }
     }
+    // 同じキーのグループが 2 つあっても 1 件
+    let mut listed: HashSet<&str> = HashSet::new();
     let mut entries: Vec<UnusedDirectionEntry> = groups
         .iter()
+        .filter(|group| listed.insert(&group.id))
         .filter_map(|group| {
             found.get(&group.id).map(|reason| UnusedDirectionEntry {
                 group: Some(group.id.clone()),
                 reason: reason.clone(),
             })
         })
-        .fold(Vec::new(), |mut entries, entry| {
-            if !entries.contains(&entry) {
-                entries.push(entry);
-            }
-            entries
-        });
+        .collect();
     // d. ルートのいる範囲が図全体でなく、図全体と違う向き
     if let Some(diagram) = direction {
         let range = &ranges.ranges[ranges.innermost_of(settled.graph.root_id)];
@@ -338,7 +351,10 @@ fn effective_directions(frames: &[Frame], ranges: &RangeTree) -> HashSet<String>
         while let Some(parent) = outer
             && members_of(parent).is_some_and(|members| same_members(members, &frame.members))
         {
-            hidden.insert(parent);
+            // もう隠れていれば、その外の同じメンバーの範囲もたどり終えている
+            if !hidden.insert(parent) {
+                break;
+            }
             outer = ranges.ranges[parent].parent;
         }
     }
@@ -357,7 +373,11 @@ fn effective_directions(frames: &[Frame], ranges: &RangeTree) -> HashSet<String>
 
 // メンバーの集合が同じか (並びは問わない)
 fn same_members(a: &[u32], b: &[u32]) -> bool {
-    a.len() == b.len() && a.iter().all(|id| b.contains(id))
+    if a.len() != b.len() {
+        return false;
+    }
+    let b: HashSet<u32> = b.iter().copied().collect();
+    a.iter().all(|id| b.contains(id))
 }
 
 /// 原文なし。配置の入力から、書いた direction の使われ方を求める (モデルの段の診断の入口)。
@@ -403,7 +423,17 @@ fn settle_aggregates(
         let (boxes, first_loose) =
             directed_boxes(&placed, groups, groups_of, &children_of, direction);
         let candidates = aggregates.len();
-        aggregates.retain(|aggregate| !target_is_behind(&placed, &boxes, aggregate));
+        if candidates > 0 {
+            let holders = Holders::of_blocks(&boxes.frames, &boxes.blocks);
+            let behind = BehindBoxes {
+                graph: &placed,
+                children_of: &children_of,
+                boxes: &boxes,
+                holders: &holders,
+                spans: OnceCell::new(),
+            };
+            aggregates.retain(|aggregate| !behind.holds_target_of(aggregate));
+        }
         if aggregates.len() == candidates {
             assign_anchors(&placed, &mut aggregates, &stayed);
             return SettledAggregates {
@@ -417,34 +447,59 @@ fn settle_aggregates(
     }
 }
 
-// 行き先が元の項目より前に置かれると決まっている組か。行き先を含み元の項目を含まない箱のメンバーが、
+// 行き先が元の項目より前に置かれると決まっている組を見つける。行き先を含み元の項目を含まない箱のメンバーが、
 // その元の項目の配置上の祖先にいるとき、元の項目は箱を出た先に並ぶ。集約点は元の項目の先に置くので、
 // そこからの 1 本は箱と行き先を通り越して戻ることになる。こういう組は集約せず、線を 1 本ずつ描く
-fn target_is_behind(
-    graph: &VisibleGraph,
-    boxes: &DirectedBoxes,
-    aggregate: &JoinAggregate,
-) -> bool {
-    let holding: Vec<HashSet<u32>> = boxes
-        .blocks
-        .blocks
-        .iter()
-        .map(|block| &boxes.frames[block.frame].members)
-        .filter(|members| members.contains(&aggregate.target))
-        .map(|members| members.iter().copied().collect())
-        .collect();
-    if holding.is_empty() {
-        return false;
+struct BehindBoxes<'a> {
+    graph: &'a VisibleGraph,
+    children_of: &'a IndexMap<u32, Vec<u32>>,
+    boxes: &'a DirectedBoxes,
+    // 箱にした枠を引く表
+    holders: &'a Holders,
+    // 初めて要るときに作る
+    spans: OnceCell<Option<SpansOfBoxes>>,
+}
+
+struct SpansOfBoxes {
+    of_nodes: SubtreeSpans,
+    // 箱にした枠 (frames の添字) → メンバーの配下を合わせた範囲
+    around: HashMap<usize, [usize; 2]>,
+}
+
+impl BehindBoxes<'_> {
+    fn spans(&self) -> Option<&SpansOfBoxes> {
+        let spans = self.spans.get_or_init(|| {
+            let of_nodes = SubtreeSpans::new(self.graph, self.children_of)?;
+            let blocks = self.boxes.blocks.blocks.iter();
+            let around = blocks
+                .map(|block| {
+                    let members = &self.boxes.frames[block.frame].members;
+                    (block.frame, of_nodes.around(members))
+                })
+                .collect();
+            Some(SpansOfBoxes { of_nodes, around })
+        });
+        spans.as_ref()
     }
-    aggregate.sources.iter().any(|source| {
-        let outside: Vec<&HashSet<u32>> = holding
-            .iter()
-            .filter(|members| !members.contains(source))
-            .collect();
-        !outside.is_empty()
-            && layout_ancestors(graph, *source)
-                .any(|id| outside.iter().any(|members| members.contains(&id)))
-    })
+
+    fn holds_target_of(&self, aggregate: &JoinAggregate) -> bool {
+        self.holders.of(aggregate.target).iter().any(|&frame| {
+            let outside = |source: &&u32| !self.holders.holds(frame, **source);
+            let mut sources = aggregate.sources.iter().filter(outside).peekable();
+            if sources.peek().is_none() {
+                return false;
+            }
+            match self.spans() {
+                // 箱のメンバーはどれも箱の根の配下にいて、根は隣り合う。箱の外で根の配下にいるものだけが、メンバーを祖先に持つ
+                Some(SpansOfBoxes { of_nodes, around }) => {
+                    sources.any(|&source| of_nodes.is_inside(source, around[&frame]))
+                }
+                None => sources.any(|&source| {
+                    layout_ancestors(self.graph, source).any(|id| self.holders.holds(frame, id))
+                }),
+            }
+        })
+    }
 }
 
 // 配置上の祖先 (自身を除く、親から順)。壊れた入力の閉路でも終わるよう、ノードの数までで止める
@@ -458,13 +513,13 @@ fn layout_ancestors(graph: &VisibleGraph, id: u32) -> impl Iterator<Item = u32> 
 // 集約の行き先の配置上の親を共通の親に替える。替えると行き先をメンバーに含む描く枠のどれかが箱でなくなる行き先は
 // 替えずに残し、その集合を返す。枠はメンバーと配置上の親子だけで決まり direction に依らないので、
 // groups は direction を外す前でも後でもよい
-fn place_aggregate_targets(
+pub(super) fn place_aggregate_targets(
     graph: &mut VisibleGraph,
     aggregates: &[JoinAggregate],
     groups: &[GroupDef],
     groups_of: &IndexMap<u32, Vec<String>>,
 ) -> HashSet<u32> {
-    if !groups.iter().any(|group| group.boundary) {
+    if aggregates.is_empty() || !groups.iter().any(|group| group.boundary) {
         return place_after_common_parent_unless(graph, aggregates, |_, _, _| false);
     }
     let drawn: HashSet<&str> = groups
@@ -480,43 +535,39 @@ fn place_aggregate_targets(
             .any(|group| drawn.contains(group.as_str()) && of(b).contains(group))
     };
     let mut order = ChildOrder::new(graph);
-    // いまの付け替えまで入れた graph の、箱にした描く枠。要るまで作らない
-    let mut boxed: Option<Vec<Frame>> = None;
+    // 替える先の親が図にいないと、替えたあとの行き先はルートから届かない
+    let all_reached = aggregates
+        .iter()
+        .all(|aggregate| order.place(aggregate.common_parent).is_some());
+    // 枠が変わりうる付け替えが初めて出たときに作る
+    let mut near: Option<NearbyFrames> = None;
     place_after_common_parent_unless(graph, aggregates, |before, target, parent| {
         let Some(&from) = before.layout_parent.get(&target) else {
             return false;
         };
-        if order.keeps_frames(target, from, parent, share) {
+        // 枠の表を持っていれば、同じ決まりも含めて表で決める
+        let has_tables = near.as_ref().is_some_and(NearbyFrames::has_tables);
+        if !has_tables && order.keeps_frames(target, from, parent, share) {
             order.move_child(target, from, parent);
             return false;
         }
-        let current = boxed
-            .take()
-            .unwrap_or_else(|| boxed_frames(before, groups, groups_of, &order.children_of));
-        let mut after = before.clone();
-        after.layout_parent.insert(target, parent);
-        order.move_child(target, from, parent);
-        let moved = boxed_frames(&after, groups, groups_of, &order.children_of);
-        let kept: Vec<&str> = groups_holding(&moved, target).collect();
-        let breaks = groups_holding(&current, target).any(|group| !kept.contains(&group));
-        if breaks {
-            order.move_child(target, parent, from);
-        }
-        boxed = Some(if breaks { current } else { moved });
-        breaks
+        near.get_or_insert_with(|| {
+            NearbyFrames::new(before, groups, groups_of, &order, all_reached)
+        })
+        .move_unless_broken(before, &mut order, target, [from, parent])
     })
 }
 
 // 行き先を付け替えていく途中の、配置上の子の並び。付け替えのたびに全部のノードから作り直さない
-struct ChildOrder {
+pub(super) struct ChildOrder {
     // ノード → (graph.nodes の添字, Markdown の親)
     places: HashMap<u32, (usize, Option<u32>)>,
     // いまの付け替えまで入れた layout_children_of と同じ値
-    children_of: IndexMap<u32, Vec<u32>>,
+    pub(super) children_of: IndexMap<u32, Vec<u32>>,
 }
 
 impl ChildOrder {
-    fn new(graph: &VisibleGraph) -> Self {
+    pub(super) fn new(graph: &VisibleGraph) -> Self {
         ChildOrder {
             places: graph
                 .nodes
@@ -528,12 +579,21 @@ impl ChildOrder {
         }
     }
 
-    fn children(&self, parent: u32) -> &[u32] {
+    // graph.nodes の添字
+    pub(super) fn place(&self, id: u32) -> Option<usize> {
+        self.places.get(&id).map(|&(index, _)| index)
+    }
+
+    pub(super) fn tree_parent(&self, id: u32) -> Option<u32> {
+        self.places.get(&id).and_then(|&(_, parent)| parent)
+    }
+
+    pub(super) fn children(&self, parent: u32) -> &[u32] {
         self.children_of.get(&parent).map_or(&[], Vec::as_slice)
     }
 
     // parent の子の並びの中で id のいる (いなければ入る) 位置。Markdown の子が先、付け替えた子があとで、どちらも文書の順
-    fn position(&self, parent: u32, id: u32) -> usize {
+    pub(super) fn position(&self, parent: u32, id: u32) -> usize {
         let key = |id: u32| {
             self.places
                 .get(&id)
@@ -544,7 +604,7 @@ impl ChildOrder {
     }
 
     // parent の子の並びで id の前と後ろに並ぶ子
-    fn neighbours(&self, parent: u32, id: u32) -> [Option<u32>; 2] {
+    pub(super) fn neighbours(&self, parent: u32, id: u32) -> [Option<u32>; 2] {
         let list = self.children(parent);
         let position = self.position(parent, id);
         let next = position + usize::from(list.get(position) == Some(&id));
@@ -554,7 +614,7 @@ impl ChildOrder {
         ]
     }
 
-    fn move_child(&mut self, id: u32, from: u32, to: u32) {
+    pub(super) fn move_child(&mut self, id: u32, from: u32, to: u32) {
         if let Some(list) = self.children_of.get_mut(&from) {
             list.retain(|&child| child != id);
         }
@@ -568,7 +628,13 @@ impl ChildOrder {
     // 替えて切れたりつながったりする組 (id と親、id と両隣、id を抜いた跡と入れた所の両隣どうし) に同じグループの
     // メンバーの組がなければ、まとまりは変わらない。id のいる枠の根は前も後も id だけか、前も後も隣り合わず、
     // ほかの枠の根の隣り合い方も変わらない
-    fn keeps_frames(&self, id: u32, from: u32, to: u32, share: impl Fn(u32, u32) -> bool) -> bool {
+    pub(super) fn keeps_frames(
+        &self,
+        id: u32,
+        from: u32,
+        to: u32,
+        share: impl Fn(u32, u32) -> bool,
+    ) -> bool {
         [from, to].into_iter().all(|parent| {
             let [previous, next] = self.neighbours(parent, id);
             !share(id, parent)
@@ -581,30 +647,6 @@ impl ChildOrder {
                     .is_some_and(|(previous, next)| share(previous, next))
         })
     }
-}
-
-// 描く枠のうち、箱にできる枠
-fn boxed_frames(
-    graph: &VisibleGraph,
-    groups: &[GroupDef],
-    groups_of: &IndexMap<u32, Vec<String>>,
-    children_of: &IndexMap<u32, Vec<u32>>,
-) -> Vec<Frame> {
-    let frames = compute_frames_directed(graph, groups, groups_of, children_of);
-    let blocks = frame_blocks(graph, &frames, children_of);
-    blocks
-        .blocks
-        .iter()
-        .map(|block| frames[block.frame].clone())
-        .collect()
-}
-
-// 枠のうち、id をメンバーに含むもののグループ
-fn groups_holding(frames: &[Frame], id: u32) -> impl Iterator<Item = &str> {
-    frames
-        .iter()
-        .filter(move |frame| frame.members.contains(&id))
-        .map(|frame| frame.group.id.as_str())
 }
 
 // 配置に渡すグループ。親を含まずに兄弟だけを囲むまとまり (根が 2 つ以上) だけのグループで、書いた向きが外の範囲
@@ -631,15 +673,23 @@ fn layout_groups(
         .cloned()
         .collect();
     frames.extend(hidden_frames(graph, groups, groups_of, children_of));
-    let same: Vec<&str> = groups
+    let mut frames_of: HashMap<&str, Vec<&Frame>> = HashMap::new();
+    for frame in &frames {
+        frames_of
+            .entry(frame.group.id.as_str())
+            .or_default()
+            .push(frame);
+    }
+    let same: HashSet<&str> = groups
         .iter()
         .filter(|group| {
             let Some(written) = group.direction else {
                 return false;
             };
-            let parents: Option<Vec<u32>> = frames
-                .iter()
-                .filter(|frame| frame.group.id == group.id)
+            let parents: Option<Vec<u32>> = frames_of
+                .get(group.id.as_str())
+                .into_iter()
+                .flatten()
                 .map(|frame| siblings_parent(graph, &frame.members))
                 .collect();
             parents.is_some_and(|parents| {
@@ -660,7 +710,7 @@ fn layout_groups(
             .map(|group| GroupDef {
                 direction: group
                     .direction
-                    .filter(|_| !same.contains(&group.id.as_str())),
+                    .filter(|_| !same.contains(group.id.as_str())),
                 ..group.clone()
             })
             .collect(),
@@ -669,10 +719,11 @@ fn layout_groups(
 
 // まとまりの根が 2 つ以上で、どれも同じ配置上の親の下にいるとき、その親 (親を含まずに兄弟だけを囲むまとまり)
 fn siblings_parent(graph: &VisibleGraph, members: &[u32]) -> Option<u32> {
+    let inside: HashSet<u32> = members.iter().copied().collect();
     let roots: Vec<Option<u32>> = members
         .iter()
         .map(|id| graph.layout_parent.get(id).copied())
-        .filter(|parent| parent.is_none_or(|parent| !members.contains(&parent)))
+        .filter(|parent| parent.is_none_or(|parent| !inside.contains(&parent)))
         .collect();
     let parent = (*roots.first()?)?;
     (roots.len() >= 2 && roots.iter().all(|root| *root == Some(parent))).then_some(parent)
@@ -696,11 +747,19 @@ fn writes_top_to_bottom(
     groups_of: &IndexMap<u32, Vec<String>>,
     options: &LayoutOptions,
 ) -> bool {
-    options.direction == Some(Direction::Tb)
-        || groups.iter().any(|group| {
-            group.direction == Some(Direction::Tb)
-                && groups_of.values().any(|list| list.contains(&group.id))
-        })
+    if options.direction == Some(Direction::Tb) {
+        return true;
+    }
+    let top_to_bottom: HashSet<&str> = groups
+        .iter()
+        .filter(|group| group.direction == Some(Direction::Tb))
+        .map(|group| group.id.as_str())
+        .collect();
+    !top_to_bottom.is_empty()
+        && groups_of
+            .values()
+            .flatten()
+            .any(|group| top_to_bottom.contains(group.as_str()))
 }
 
 // 分岐の (iii) の前の絞り込み。chain の線が配置上の親子にした 2 つのノードが同じグループのメンバーで、
@@ -710,17 +769,27 @@ fn chain_splits_a_group(graph: &VisibleGraph, frames: &[Frame]) -> bool {
     if frames.is_empty() {
         return false;
     }
-    graph.edges.iter().any(|edge| {
-        edge.kind == VisibleEdgeKind::Chain
-            && !edge.excluded_from_layout
-            && graph.layout_parent.get(&edge.target) == Some(&edge.source)
-            && frames.iter().any(|frame| {
-                frame.members.contains(&edge.source)
-                    && !frame.members.contains(&edge.target)
-                    && frames.iter().any(|other| {
-                        other.group.id == frame.group.id && other.members.contains(&edge.target)
-                    })
-            })
+    let mut links = graph
+        .edges
+        .iter()
+        .filter(|edge| {
+            edge.kind == VisibleEdgeKind::Chain
+                && !edge.excluded_from_layout
+                && graph.layout_parent.get(&edge.target) == Some(&edge.source)
+        })
+        .peekable();
+    if links.peek().is_none() {
+        return false;
+    }
+    let holders = Holders::of_frames(frames);
+    links.any(|edge| {
+        holders.of(edge.source).iter().any(|&frame| {
+            !holders.holds(frame, edge.target)
+                && holders
+                    .of(edge.target)
+                    .iter()
+                    .any(|&other| frames[other].group.id == frames[frame].group.id)
+        })
     })
 }
 
@@ -853,10 +922,13 @@ fn directed_boxes(
         .filter_map(|&index| frames.get(index).cloned())
         .collect();
     let ranges = direction_ranges(graph, &frames, &blocks, direction);
-    let kept: Vec<usize> = (drawn..frames.len())
-        .filter(|&frame| ranges.range_of_frame(frame).is_some())
+    let in_range: HashSet<usize> = ranges
+        .ranges
+        .iter()
+        .filter_map(|range| range.frame)
         .collect();
-    if kept.len() == frames.len() - drawn {
+    let kept = |frame: usize| frame < drawn || in_range.contains(&frame);
+    if (drawn..frames.len()).all(kept) {
         let boxes = DirectedBoxes {
             frames,
             blocks,
@@ -867,7 +939,7 @@ fn directed_boxes(
     let frames: Vec<Frame> = frames
         .into_iter()
         .enumerate()
-        .filter(|(index, _)| *index < drawn || kept.contains(index))
+        .filter(|&(index, _)| kept(index))
         .map(|(_, frame)| frame)
         .collect();
     let blocks = frame_blocks(graph, &frames, children_of);
@@ -974,11 +1046,12 @@ fn finish_directed(
         .map(|frame| frame_outline(frame, &rects))
         .collect();
     let ranges = &structure.boxes.ranges;
+    let tables = RangeTables::new(ranges);
     for block in &structure.boxes.blocks.blocks {
-        let Some(range) = ranges.range_of_frame(block.frame) else {
+        let Some(range) = tables.range_of_frame(block.frame) else {
             continue;
         };
-        let nested: Vec<(usize, Rect)> = ranges
+        let nested: Vec<(usize, Rect)> = tables
             .nested_frames(frames, range)
             .into_iter()
             .filter_map(|frame| outlines[frame].map(|outline| (frame, outline)))
@@ -993,10 +1066,9 @@ fn finish_directed(
     }
     // 見えない枠は描く枠のあとに並ぶ。一部共有のずらしは描く枠だけで行う (見えない枠は障害にも入れない)
     let drawn = structure.frames.len();
-    let targets = partly_shared_loose(&frames[..drawn], &structure.blocks);
     shift_shared_outlines(
         &frames[..drawn],
-        &targets,
+        &structure.blocks,
         &rects,
         &gaps,
         &mut outlines[..drawn],
@@ -1066,28 +1138,51 @@ fn adopted_pass(scores: &[(usize, f64)]) -> usize {
 // 全部の枠 (箱と loose) について、ずらす前の outline (frame_outline) をラベルの行ぶん上へ広げた矩形に、
 // メンバーでないノードの矩形 (gap を左に足した矩形でも見る) が許容を超えて重なる組の数。幅か高さが 0 のノードは除く。
 // 旧の count_intruders はラベルの行を見ないので、入り込みがラベルの行にだけある回で止まってしまう
-// PERF(spec): frame.members の contains は線形探索で、枠 × ノード × メンバー (loose の枠があるときだけ回ごとに走る)
 fn label_row_intruders(
-    frames: &[Frame],
+    shared: &SharedMembers,
     rects: &IndexMap<u32, Rect>,
     result: &LayoutResult,
 ) -> usize {
+    // 上の辺の順に並べ、枠と縦に重なりうるノードだけを調べる。
+    // 座標の桁が大きすぎて丸めが許容を越えうるとき (有限でないときも) と、枠の下の辺が上の辺より上にあるとき
+    // (高さが負のノードも入力できる) は、範囲で絞れないので全部を調べる
+    let mut sized: Vec<(u32, &PlacedNode)> = result
+        .nodes
+        .iter()
+        .filter(|(_, placed)| placed.rect.width > 0.0 && placed.rect.height > 0.0)
+        .map(|(&id, placed)| (id, placed))
+        .collect();
+    sized.sort_by(|a, b| a.1.rect.y.total_cmp(&b.1.rect.y));
+    let tallest = sized
+        .iter()
+        .map(|(_, placed)| placed.rect.height)
+        .fold(0.0, f64::max);
+    let narrow = tallest < LARGEST_EXACT
+        && sized
+            .iter()
+            .all(|(_, placed)| placed.rect.y.abs() < LARGEST_EXACT);
     let mut count = 0;
-    for frame in frames {
+    for (index, frame) in shared.frames.iter().enumerate() {
         let Some(outline) = frame_outline(frame, rects) else {
             continue;
         };
         let area = with_label(&outline);
-        for (id, placed) in &result.nodes {
-            let rect = &placed.rect;
-            if rect.width > 0.0
-                && rect.height > 0.0
-                && !frame.members.contains(id)
-                && (rects_overlap(rect, &area) || rects_overlap(&with_gap(rect, placed.gap), &area))
-            {
-                count += 1;
-            }
-        }
+        let above = |edge: f64| sized.partition_point(|(_, placed)| placed.rect.y < edge);
+        // 高さが 0 以上なら、範囲の始まりは終わりより後ろにならない
+        let bounded = area.y.abs() < LARGEST_EXACT && (0.0..LARGEST_EXACT).contains(&area.height);
+        let near = if narrow && bounded {
+            above(area.y - tallest)..above(area.y + area.height)
+        } else {
+            0..sized.len()
+        };
+        count += sized[near]
+            .iter()
+            .filter(|(id, placed)| {
+                let rect = &placed.rect;
+                (rects_overlap(rect, &area) || rects_overlap(&with_gap(rect, placed.gap), &area))
+                    && !shared.holders.holds(index, *id)
+            })
+            .count();
     }
     count
 }
@@ -1109,13 +1204,13 @@ fn rects_of(result: &LayoutResult) -> IndexMap<u32, Rect> {
 }
 
 // 採った回の配置から境界の形を作る。枠の outline はその回の矩形から作り、
-// targets (一部共有する loose の枠) だけ交差と分かる形へずらす (E-1)
+// 箱と一部共有する loose の枠だけ交差と分かる形へずらす (E-1)。blocks は枠があるときだけ渡す
 fn finish(
     graph: VisibleGraph,
     frames: Vec<Frame>,
     result: LayoutResult,
     pass: usize,
-    targets: &[(usize, Vec<usize>)],
+    blocks: Option<&FrameBlocks>,
 ) -> LayoutDocumentResult {
     let rects = rects_of(&result);
     let gaps: IndexMap<u32, f64> = result
@@ -1127,7 +1222,9 @@ fn finish(
         .iter()
         .map(|frame| frame_outline(frame, &rects))
         .collect();
-    shift_shared_outlines(&frames, targets, &rects, &gaps, &mut outlines);
+    if let Some(blocks) = blocks {
+        shift_shared_outlines(&frames, blocks, &rects, &gaps, &mut outlines);
+    }
     let frames = frames
         .into_iter()
         .zip(outlines)
@@ -1156,6 +1253,8 @@ fn finish(
 
 // 3 章の「重なる」の許容 (接するだけは数えない)
 const OVERLAP_TOLERANCE: f64 = 0.5;
+// OVERLAP_TOLERANCE に、計算の丸めのぶんを足したもの
+const SAFE_TOLERANCE: f64 = 1.0;
 
 fn right_of(rect: &Rect) -> f64 {
     rect.x + rect.width
@@ -1177,32 +1276,149 @@ fn with_label(outline: &Rect) -> Rect {
     }
 }
 
-// 両方に属するノードがあり、どちらも他方の部分集合でない
-// PERF(spec): members の contains は線形探索で、組ごとにメンバー × メンバー。b.members を HashSet にすれば線形 (loose の枠があるときだけ走る)
-fn partly_shares(a: &Frame, b: &Frame) -> bool {
-    let common = a.members.iter().filter(|id| b.members.contains(id)).count();
-    common > 0 && common < a.members.len() && common < b.members.len()
+// 枠と、メンバーからそれを持つ枠を引く表
+struct SharedMembers<'a> {
+    frames: &'a [Frame],
+    holders: Holders,
+}
+
+impl<'a> SharedMembers<'a> {
+    fn new(frames: &'a [Frame]) -> Self {
+        SharedMembers {
+            frames,
+            holders: Holders::of_frames(frames),
+        }
+    }
 }
 
 // ずらす対象: loose の枠のうち、箱にした枠とメンバーを一部共有するもの。
-// (frames の添字, 一部共有する箱の枠の添字) を frames の順に並べる
+// (frames の添字, 一部共有する箱の枠のいちばん右の辺) を frames の順に並べる。
 // frames より後ろの添字の枠 (向きつきの経路の見えない枠) は数えない
-fn partly_shared_loose(frames: &[Frame], blocks: &FrameBlocks) -> Vec<(usize, Vec<usize>)> {
+fn partly_shared_loose(
+    frames: &[Frame],
+    blocks: &FrameBlocks,
+    outlines: &[Option<Rect>],
+) -> Vec<(usize, f64)> {
+    if blocks.loose.is_empty() || blocks.blocks.is_empty() {
+        return Vec::new();
+    }
+    let holders = Holders::of_blocks(frames, blocks);
+    // 両方に属するノードがあり、どちらも他方の部分集合でない箱の枠を選ぶ。なければ None
+    let box_right = |members: &[u32]| -> Option<f64> {
+        let mut counts: HashMap<usize, usize> = HashMap::new();
+        for &boxed in members.iter().flat_map(|&id| holders.of(id)) {
+            *counts.entry(boxed).or_insert(0) += 1;
+        }
+        counts
+            .into_iter()
+            .filter(|&(boxed, common)| {
+                common < members.len() && common < frames[boxed].members.len()
+            })
+            .map(|(boxed, _)| outlines[boxed].map_or(f64::NEG_INFINITY, |rect| right_of(&rect)))
+            // 数でない辺は、いちばん左にあるとみなす
+            .map(|right| right.max(f64::NEG_INFINITY))
+            .reduce(f64::max)
+    };
+    // 同じメンバーの枠は、相手も同じ
+    let mut settled: HashMap<&[u32], Option<f64>> = HashMap::new();
     blocks
         .loose
         .iter()
         .filter(|&&loose| loose < frames.len())
         .filter_map(|&loose| {
-            let boxed: Vec<usize> = blocks
-                .blocks
-                .iter()
-                .map(|block| block.frame)
-                .filter(|&boxed| boxed < frames.len())
-                .filter(|&boxed| partly_shares(&frames[loose], &frames[boxed]))
-                .collect();
-            (!boxed.is_empty()).then_some((loose, boxed))
+            let members = frames[loose].members.as_slice();
+            let right = *settled.entry(members).or_insert_with(|| box_right(members));
+            right.map(|right| (loose, right))
         })
         .collect()
+}
+
+// 辺の位置。小さい順に並べる
+#[derive(Clone, Copy)]
+struct Edge(f64);
+
+impl Ord for Edge {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Edge {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Edge {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Edge {}
+
+// 同じメンバーの枠の、左右の辺。(辺の位置, frames の添字)
+#[derive(Default)]
+struct SetEdges {
+    left: BTreeSet<(Edge, usize)>,
+    right: BTreeSet<(Edge, usize)>,
+}
+
+impl SetEdges {
+    fn insert(&mut self, index: usize, outline: &Rect) {
+        self.left.insert((Edge(outline.x), index));
+        self.right.insert((Edge(right_of(outline)), index));
+    }
+
+    fn remove(&mut self, index: usize, outline: &Rect) {
+        self.left.remove(&(Edge(outline.x), index));
+        self.right.remove(&(Edge(right_of(outline)), index));
+    }
+}
+
+// いちばん左の辺。except の枠は数えない。なければ正の無限大
+fn first_edge(edges: &BTreeSet<(Edge, usize)>, except: usize) -> f64 {
+    edges
+        .iter()
+        .find(|(edge, index)| *index != except && !edge.0.is_nan())
+        .map_or(f64::INFINITY, |(edge, _)| edge.0)
+}
+
+// 縦の範囲 down で、左の辺が from から limit までにある障害のうち、いちばん左の辺。なければ正の無限大。
+// left_edges は障害の左の辺がありうる所の索引、edge_of は障害でなければ None。近い所から広げながら探し、見つかった所で終える
+fn nearest_obstacle(
+    left_edges: &RectIndex,
+    down: [f64; 2],
+    [from, limit]: [f64; 2],
+    edge_of: impl Fn(usize) -> Option<f64>,
+) -> f64 {
+    let mut width = 64.0;
+    loop {
+        let end = from + width;
+        let is_last = !(end.is_finite() && end < limit);
+        let reach = if is_last { limit } else { end };
+        let near = Extent {
+            across: [from, reach],
+            down,
+        };
+        let found = left_edges
+            .matching(|extent| extent.meets(&near))
+            .into_iter()
+            .filter_map(&edge_of)
+            .fold(f64::INFINITY, f64::min);
+        if is_last || found <= reach {
+            return found;
+        }
+        width *= 4.0;
+    }
+}
+
+// 左の辺だけの範囲。reach は、右へ動きうる幅
+fn left_edge(rect: &Rect, reach: f64) -> Extent {
+    Extent::of(&Rect {
+        width: reach,
+        ..*rect
+    })
 }
 
 // E-1 (設計 3 章の「メンバーを一部共有する枠の組の見た目」)。
@@ -1210,78 +1426,130 @@ fn partly_shared_loose(frames: &[Frame], blocks: &FrameBlocks) -> Vec<(usize, Ve
 // 右の辺は、メンバーでないノード (gap 込み)、メンバーの交わらない枠 (ラベルの行込み) の左の端と、その枠を含む枠の右の辺で止め、
 // 自分の右の辺より内側には戻さない。止めた右の辺が箱の枠の右の辺を越えなければ、右で交差が見えないのでずらさない。
 // 先に決めた対象のずれは後の対象の障害に入る。ノードの矩形は動かさない
-// PERF(spec): frame.members の contains は線形探索で、ノード × メンバーと枠 × メンバー × メンバー。対象ごとに frame.members を HashSet にすれば減る
 fn shift_shared_outlines(
     frames: &[Frame],
-    targets: &[(usize, Vec<usize>)],
+    blocks: &FrameBlocks,
     rects: &IndexMap<u32, Rect>,
     gaps: &IndexMap<u32, f64>,
     outlines: &mut [Option<Rect>],
 ) {
-    for (index, boxed) in targets {
-        let index = *index;
-        let frame = &frames[index];
+    // 箱の枠はずらさないので、その右の辺は先に決まる
+    let targets = partly_shared_loose(frames, blocks, outlines);
+    if targets.is_empty() {
+        return;
+    }
+    // 同じメンバーの枠は、ほかの枠との包含も共有も同じなので、集合ごとにまとめて調べる
+    let mut sets: IndexSet<Vec<u32>> = IndexSet::new();
+    let set_of: Vec<usize> = frames
+        .iter()
+        .map(|frame| {
+            let mut members = frame.members.clone();
+            members.sort_unstable();
+            members.dedup();
+            sets.insert_full(members).0
+        })
+        .collect();
+    let relations = SetRelations::new(sets.iter().map(Vec::as_slice).collect());
+    let mut edges: Vec<SetEdges> = sets.iter().map(|_| SetEdges::default()).collect();
+    for (index, outline) in outlines.iter().enumerate() {
+        if let Some(outline) = outline {
+            edges[set_of[index]].insert(index, outline);
+        }
+    }
+    // 集合ごとの、全部のメンバーを含むほかの集合と、含まれるほかの集合
+    let mut nested: HashMap<usize, [Vec<usize>; 2]> = HashMap::new();
+    let side_of = |index: usize| frame_padding(frames[index].level).side;
+
+    let nodes: Vec<(u32, Rect)> = rects
+        .iter()
+        .filter(|(_, rect)| rect.width > 0.0 && rect.height > 0.0)
+        .map(|(&id, rect)| (id, with_gap(rect, gaps.get(&id).copied().unwrap_or(0.0))))
+        .collect();
+    let nodes_at = RectIndex::new(nodes.iter().map(|(_, rect)| left_edge(rect, 0.0)));
+    // 対象の枠は、ずらしたあとにありうる所の全部で引く
+    let mut reaches: Vec<f64> = vec![0.0; frames.len()];
+    for &(index, _) in &targets {
+        reaches[index] = side_of(index) / 2.0;
+    }
+    let nowhere = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 0.0,
+        height: 0.0,
+    };
+    let outlines_at = RectIndex::new(
+        outlines
+            .iter()
+            .zip(reaches)
+            .map(|(outline, reach)| left_edge(&with_label(&outline.unwrap_or(nowhere)), reach)),
+    );
+    for (index, box_right) in targets {
         let Some(base) = outlines[index] else {
             continue;
         };
-        let side = frame_padding(frame.level).side;
+        let set = set_of[index];
+        let side = side_of(index);
+        let [outer, inner] = nested.entry(set).or_insert_with(|| {
+            [
+                relations.around(set).collect(),
+                relations.inside(set).collect(),
+            ]
+        });
+        let limit = right_of(&base).max(box_right) + side * 2.0;
+        let members = sets.get_index(set).map_or(&[][..], Vec::as_slice);
         let area = with_label(&base);
-        let box_right = boxed
-            .iter()
-            .filter_map(|&b| outlines[b].map(|outline| right_of(&outline)))
-            .fold(f64::NEG_INFINITY, f64::max);
-        let mut edge = right_of(&base).max(box_right) + side * 2.0;
-        let mut clip = |obstacle: &Rect| {
-            if !rects_overlap(obstacle, &area)
+        let blocks = |obstacle: &Rect| {
+            !rects_overlap(obstacle, &area)
                 && right_of(obstacle) > right_of(&base)
                 && y_overlaps(obstacle, &area)
-            {
-                edge = edge.min(obstacle.x);
-            }
         };
-        for (id, rect) in rects {
-            if rect.width > 0.0 && rect.height > 0.0 && !frame.members.contains(id) {
-                let gap = gaps.get(id).copied().unwrap_or(0.0);
-                clip(&Rect {
-                    x: rect.x - gap,
-                    width: rect.width + gap,
-                    ..*rect
-                });
-            }
-        }
-        let mut enclosing = f64::INFINITY;
-        for (other, entry) in frames.iter().enumerate() {
-            let Some(outline) = outlines[other] else {
-                continue;
-            };
-            if other == index {
-                continue;
-            }
-            if !entry.members.iter().any(|id| frame.members.contains(id)) {
-                clip(&with_label(&outline));
-            } else if frame.members.iter().all(|id| entry.members.contains(id)) {
-                enclosing = enclosing.min(right_of(&outline));
-            }
-        }
-        let edge = edge.min(enclosing).max(right_of(&base));
+        // 縦に重なり、横には重ならず、右の辺が自分より右にある障害は、左の辺が自分の右の辺より (許容のぶんを除いて) 右にある。
+        // 左右の辺の間が許容より狭ければ、どこにあっても横に重ならない。座標の桁が大きいと、足した幅が丸めで消えるので、
+        // 幅の値ではなく辺どうしの差で見る
+        let from = if right_of(&base) - base.x > OVERLAP_TOLERANCE {
+            right_of(&base) - SAFE_TOLERANCE
+        } else {
+            f64::NEG_INFINITY
+        };
+        let down = Extent::of(&area).down;
+        let beside_node = nearest_obstacle(&nodes_at, down, [from, limit], |at| {
+            let (id, rect) = &nodes[at];
+            let is_obstacle = blocks(rect) && members.binary_search(id).is_err();
+            is_obstacle.then_some(rect.x)
+        });
+        let beside_frame = nearest_obstacle(&outlines_at, down, [from, limit], |other| {
+            let outline = with_label(&outlines[other]?);
+            let is_obstacle = blocks(&outline) && !relations.share(set, set_of[other]);
+            is_obstacle.then_some(outline.x)
+        });
+        let enclosing = outer
+            .iter()
+            .chain([&set])
+            .map(|&outer| first_edge(&edges[outer].right, index))
+            .fold(f64::INFINITY, f64::min);
+        let edge = limit
+            .min(beside_node)
+            .min(beside_frame)
+            .min(enclosing)
+            .max(right_of(&base));
         if edge > box_right + OVERLAP_TOLERANCE {
             // 左の辺は、L に含まれる枠 F (F のメンバーがすべて L のメンバー、F ≠ L) の左の辺
             // (F が先に決めた対象ならずらした後の値) を越えない所まで。含む枠を含まれる枠からはみ出させない (レビュー B-2)。
             // base の左の辺より左には戻さない
-            let x = frames
+            let x = inner
                 .iter()
-                .enumerate()
-                .filter(|&(other, entry)| {
-                    other != index && entry.members.iter().all(|id| frame.members.contains(id))
-                })
-                .filter_map(|(other, _)| outlines[other].map(|outline| outline.x))
+                .chain([&set])
+                .map(|&inner| first_edge(&edges[inner].left, index))
                 .fold(base.x + side / 2.0, f64::min)
                 .max(base.x);
-            outlines[index] = Some(Rect {
+            let shifted = Rect {
                 x,
                 width: edge - x,
                 ..base
-            });
+            };
+            edges[set].remove(index, &base);
+            edges[set].insert(index, &shifted);
+            outlines[index] = Some(shifted);
         }
     }
 }

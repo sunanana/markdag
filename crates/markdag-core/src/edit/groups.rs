@@ -8,7 +8,7 @@
 // 残れば全体を断る。
 // 書き換えたあとの原文を解析し直し、本文の形が変わらず、グループの定義と所属がねらいどおり (印を付けたノードと配下だけが新しく入る)
 // に読まれることを確かめる。リストの容器と 1 行目を分け合う最初の項目も、その行の印は項目だけが読む (容器は読まない) ので、ほかの項目と同じく印を付ける。
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::blocks::{ParsedSource, display_name, model_of};
 use super::frontmatter::{
@@ -532,9 +532,10 @@ fn cleared_definition<'a>(
 // 指したノードを渡した順に、重ねて指したノードを 1 つにしたもの。どれかが見つからなければ None
 fn found<'p>(read: &'p ParsedSource<'_>, targets: &[NodeTarget]) -> Option<Vec<&'p OutlineNode>> {
     let mut nodes: Vec<&OutlineNode> = Vec::with_capacity(targets.len());
+    let mut seen: HashSet<u32> = HashSet::with_capacity(targets.len());
     for target in targets {
         let node = read.find(target)?;
-        if !nodes.iter().any(|other| other.id == node.id) {
+        if seen.insert(node.id) {
             nodes.push(node);
         }
     }
@@ -552,13 +553,14 @@ fn to_mark<'p>(
         .copied()
         .filter(|node| node.parent.is_some() && !inside(node))
         .collect();
+    let ids: HashSet<u32> = candidates.iter().map(|node| node.id).collect();
     let mut marked: Vec<&OutlineNode> = candidates
-        .iter()
-        .copied()
+        .into_iter()
         .filter(|node| {
-            !candidates
-                .iter()
-                .any(|other| other.id != node.id && read.is_within(node, other.id))
+            !read
+                .around(node)
+                .skip(1)
+                .any(|other| ids.contains(&other.id))
         })
         .collect();
     marked.sort_by_key(|node| node.id);
@@ -770,6 +772,10 @@ fn memberships_hold(
             .cloned()
             .collect()
     };
+    let marked: HashSet<u32> = match &aim.membership {
+        Membership::Added(marked) => marked.iter().copied().collect(),
+        Membership::Same | Membership::Removed => HashSet::new(),
+    };
     before.parsed.nodes.iter().all(|node| {
         let Some(new_id) = correspondence.new_id(node.id) else {
             return false;
@@ -777,8 +783,8 @@ fn memberships_hold(
         let mut expected = groups_of(model, node.id);
         match &aim.membership {
             Membership::Same => {}
-            Membership::Added(marked) => {
-                if marked.iter().any(|id| before.is_within(node, *id)) {
+            Membership::Added(_) => {
+                if before.around(node).any(|other| marked.contains(&other.id)) {
                     expected.insert(aim.group.to_string());
                 }
             }
@@ -798,8 +804,16 @@ fn definitions_hold(model: &GraphModel, after: &GraphModel, aim: &Aim<'_>) -> bo
         .filter(|group| group.id != aim.group)
         .collect();
     expected.extend(aim.definition.as_ref());
-    after.groups.len() == expected.len()
-        && expected.iter().all(|group| after.groups.contains(group))
+    let mut written: HashMap<&str, Vec<&GroupDef>> = HashMap::new();
+    for group in &after.groups {
+        written.entry(group.id.as_str()).or_default().push(group);
+    }
+    let holds = |group: &&GroupDef| {
+        written
+            .get(group.id.as_str())
+            .is_some_and(|same_id| same_id.contains(group))
+    };
+    after.groups.len() == expected.len() && expected.iter().all(holds)
 }
 
 // グループの定義 (markdag.groups.<名前>) の道すじ

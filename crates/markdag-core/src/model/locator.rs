@@ -6,15 +6,16 @@
 // isScalar / isMap / isSeq と range を、この木の Scalar / Map / Seq と range で写す。
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use regex::Regex;
 use saphyr_parser::{Event, Parser, ScalarStyle, Span};
 
 use crate::limits::{MAX_YAML_NESTING, too_deep_message};
+use crate::model::line_breaks::LineBreaks;
+use crate::model::scalar_keys::ScalarKeys;
 use crate::model::util::{
-    JS_WHITESPACE, JsValue, js_slice, js_strict_equals, js_to_string, js_trim_end, scalar_value,
-    to_u32,
+    JS_WHITESPACE, JsValue, js_slice, js_to_string, js_trim_end, scalar_value, to_u32,
 };
 use crate::types::{PathStep, SourcePosition};
 
@@ -66,6 +67,7 @@ enum YamlNode {
         start: usize,
         end: usize,
         items: Vec<YamlPair>,
+        names: PairNames,
     },
     Seq {
         start: usize,
@@ -82,6 +84,25 @@ enum YamlNode {
 struct YamlPair {
     key: YamlNode,
     value: Option<YamlNode>,
+}
+
+// 写像のキーの文字 → そのキーの最初の組の添字。名前で最初に引いたときに作る (引かない写像では作らない)
+#[derive(Debug, Clone, Default)]
+struct PairNames(OnceLock<HashMap<String, usize>>);
+
+impl PairNames {
+    fn first(&self, items: &[YamlPair], name: &str) -> Option<usize> {
+        let names = self.0.get_or_init(|| {
+            let mut names = HashMap::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                if let YamlNode::Scalar { value, .. } = &item.key {
+                    names.entry(js_to_string(value)).or_insert(index);
+                }
+            }
+            names
+        });
+        names.get(name).copied()
+    }
 }
 
 // doc.errors の 1 件。pos は body の上のバイト添字 (error.pos[0])
@@ -103,6 +124,7 @@ struct YamlDocument {
 pub struct FrontmatterLocator {
     // frontmatter の本体 (--- の内側)。位置の添字は、すべてこの文字列の上のバイトで数える (規則 2.2)
     body: String,
+    breaks: LineBreaks,
     // 本体の行番号を、原文の行番号に直すための差
     line_offset: usize,
     doc: Option<YamlDocument>,
@@ -159,6 +181,7 @@ impl FrontmatterLocator {
         let (Some(open), Some(close)) = (open, close) else {
             return FrontmatterLocator {
                 body: String::new(),
+                breaks: LineBreaks::new(""),
                 line_offset: 0,
                 doc: None,
                 fences: None,
@@ -175,6 +198,7 @@ impl FrontmatterLocator {
         // 原文の try / catch は parseDocument が throw しないので届かない (規則 2.5 の「catch が事実上届かない箇所」)
         let doc = Some(parse_document(&body));
         FrontmatterLocator {
+            breaks: LineBreaks::new(&body),
             body,
             line_offset,
             doc,
@@ -189,30 +213,9 @@ impl FrontmatterLocator {
 
     /// 道すじ (空なら frontmatter の全体) の値が占める行。frontmatter がない、読めない、道すじがないときは None
     pub fn block(&self, path: &[PathStep]) -> Option<FrontmatterBlock> {
-        let pair = self.pair_at(path);
-        let node = self.node_at(path);
-        // 値のない組 (`? a`) は、キーの行の Null
-        if node.is_none() && pair.is_none() {
-            return None;
-        }
-        let key_line = pair.and_then(|pair| range_start_of(&pair.key).map(|at| self.line_of(at)));
+        let mut block = self.block_head(path)?;
         let flow = self.within_flow(path);
-        let (first_line, last_line) = self.node_lines(node, key_line, flow);
-        let child_indent = match node {
-            Some(YamlNode::Map { items, .. }) => items
-                .first()
-                .and_then(|pair| range_start_of(&pair.key))
-                .map(|at| self.column_of(at)),
-            Some(YamlNode::Seq { start, items, .. }) => items.first().map(|item| {
-                if flow {
-                    self.column_of(range_start_of(item).unwrap_or(*start))
-                } else {
-                    self.column_of(self.dash_of(*start, item))
-                }
-            }),
-            _ => None,
-        };
-        let items = match node {
+        block.items = match self.node_at(path) {
             Some(YamlNode::Map { items, .. }) => items
                 .iter()
                 .map(|pair| {
@@ -242,6 +245,34 @@ impl FrontmatterLocator {
                 .collect(),
             _ => Vec::new(),
         };
+        Some(block)
+    }
+
+    /// block と同じで、items だけを空にしたもの (項目の多い写像と一覧でも、項目の行を数えない)
+    pub(crate) fn block_head(&self, path: &[PathStep]) -> Option<FrontmatterBlock> {
+        let pair = self.pair_at(path);
+        let node = self.node_at(path);
+        // 値のない組 (`? a`) は、キーの行の Null
+        if node.is_none() && pair.is_none() {
+            return None;
+        }
+        let key_line = pair.and_then(|pair| range_start_of(&pair.key).map(|at| self.line_of(at)));
+        let flow = self.within_flow(path);
+        let (first_line, last_line) = self.node_lines(node, key_line, flow);
+        let child_indent = match node {
+            Some(YamlNode::Map { items, .. }) => items
+                .first()
+                .and_then(|pair| range_start_of(&pair.key))
+                .map(|at| self.column_of(at)),
+            Some(YamlNode::Seq { start, items, .. }) => items.first().map(|item| {
+                if flow {
+                    self.column_of(range_start_of(item).unwrap_or(*start))
+                } else {
+                    self.column_of(self.dash_of(*start, item))
+                }
+            }),
+            _ => None,
+        };
         Some(FrontmatterBlock {
             key_line,
             shape: shape_of(node),
@@ -259,18 +290,46 @@ impl FrontmatterLocator {
                     })
                 )
             ),
-            items,
+            items: Vec::new(),
         })
     }
 
+    /// 道すじの写像の組か一覧の項目の数 (写像でも一覧でもなければ 0)
+    pub(crate) fn item_count(&self, path: &[PathStep]) -> usize {
+        match self.node_at(path) {
+            Some(YamlNode::Map { items, .. }) => items.len(),
+            Some(YamlNode::Seq { items, .. }) => items.len(),
+            _ => 0,
+        }
+    }
+
+    /// 別名 (`*名前`) があるか。別名の指す先は前の行の書き方で変わるので、行を消すと残った別名の読まれ方が変わりうる
+    pub(crate) fn has_alias(&self) -> bool {
+        self.doc
+            .as_ref()
+            .and_then(|doc| doc.contents.as_ref())
+            .is_some_and(holds_alias)
+    }
+
     // 道すじの値か、その手前の写像と一覧のどれかがフロー形式 (`{` か `[` で始まる) か
-    fn within_flow(&self, path: &[PathStep]) -> bool {
-        (0..=path.len()).any(|depth| match self.node_at(&path[..depth]) {
+    pub(crate) fn within_flow(&self, path: &[PathStep]) -> bool {
+        let mut node = self.doc.as_ref().and_then(|doc| doc.contents.as_ref());
+        for step in path {
+            if self.starts_flow(node) {
+                return true;
+            }
+            node = self.child_of(node, step);
+        }
+        self.starts_flow(node)
+    }
+
+    fn starts_flow(&self, node: Option<&YamlNode>) -> bool {
+        match node {
             Some(YamlNode::Map { start, .. } | YamlNode::Seq { start, .. }) => {
                 opens_flow(&self.body, *start)
             }
             _ => false,
-        })
+        }
     }
 
     // 節の値が占める最初と最後の行。値の字のない null はキーの行。flow は節がフロー形式の中にあるか
@@ -302,14 +361,12 @@ impl FrontmatterLocator {
 
     // body の上のバイト添字の、原文での行 (0 始まり)
     fn line_of(&self, offset: usize) -> u32 {
-        to_u32(js_slice(&self.body, 0, offset).matches('\n').count() + self.line_offset)
+        to_u32(self.breaks.line_of(offset) + self.line_offset)
     }
 
     // body の上のバイト添字の、行の頭からの字数 (0 始まり)
     fn column_of(&self, offset: usize) -> u32 {
-        let before = js_slice(&self.body, 0, offset);
-        let line_start = before.rfind('\n').map_or(0, |index| index + 1);
-        to_u32(js_slice(before, line_start, before.len()).chars().count())
+        to_u32(self.breaks.column_of(&self.body, offset))
     }
 
     // offset より前にある、空白と改行以外の最後の字の行。ブロックスカラの終わりは中身のあとの改行を越えて次の行にあるので、
@@ -434,12 +491,9 @@ impl FrontmatterLocator {
     // 本体の中の添字を、原文での位置に直す。桁はコードポイントで数える (規則 2.2)。
     // 行は body[..offset] の改行の数 (LineCounter.linePos の写し。YAML の Marker の行は使わない。A-006)
     fn at(&self, offset: usize, length: usize) -> SourcePosition {
-        let before = js_slice(&self.body, 0, offset);
-        let line = before.matches('\n').count() + 1;
-        let start = before.rfind('\n').map_or(0, |index| index + 1);
         SourcePosition {
-            line: to_u32(line + self.line_offset),
-            column: to_u32(js_slice(&self.body, start, offset).chars().count() + 1),
+            line: to_u32(self.breaks.line_of(offset) + 1 + self.line_offset),
+            column: to_u32(self.breaks.column_of(&self.body, offset) + 1),
             length: to_u32(length),
         }
     }
@@ -491,19 +545,24 @@ impl FrontmatterLocator {
     fn node_at(&self, path: &[PathStep]) -> Option<&YamlNode> {
         let mut node = self.doc.as_ref().and_then(|doc| doc.contents.as_ref());
         for step in path {
-            node = match node {
-                Some(map @ YamlNode::Map { .. }) => self
-                    .pair_of(Some(map), step)
-                    .and_then(|pair| pair.value.as_ref()),
-                Some(YamlNode::Seq { items, .. }) => match step {
-                    PathStep::Index(index) => items.get(*index),
-                    PathStep::Key(_) => None,
-                },
-                _ => None,
-            };
+            node = self.child_of(node, step);
             node?;
         }
         node
+    }
+
+    // 写像のキーの値か、一覧の項目
+    fn child_of<'a>(&self, node: Option<&'a YamlNode>, step: &PathStep) -> Option<&'a YamlNode> {
+        match node {
+            Some(map @ YamlNode::Map { .. }) => self
+                .pair_of(Some(map), step)
+                .and_then(|pair| pair.value.as_ref()),
+            Some(YamlNode::Seq { items, .. }) => match step {
+                PathStep::Index(index) => items.get(*index),
+                PathStep::Key(_) => None,
+            },
+            _ => None,
+        }
     }
 
     fn pair_at(&self, path: &[PathStep]) -> Option<&YamlPair> {
@@ -516,14 +575,22 @@ impl FrontmatterLocator {
     // 規則 2.3 (YAML のキーの文字列化): js_to_string(スカラ) == js_to_string(name)。null のキーは "null"
     // 規則 2.6 の class の行: 原文の private メソッド (model.ts:257) なので impl の中に置く
     fn pair_of<'a>(&self, node: Option<&'a YamlNode>, name: &PathStep) -> Option<&'a YamlPair> {
-        let Some(YamlNode::Map { items, .. }) = node else {
+        let Some(YamlNode::Map { items, names, .. }) = node else {
             return None;
         };
-        let name = js_to_string(&JsValue::from(name));
-        items.iter().find(|item| match &item.key {
-            YamlNode::Scalar { value, .. } => js_to_string(value) == name,
-            _ => false,
-        })
+        items.get(names.first(items, &js_to_string(&JsValue::from(name)))?)
+    }
+}
+
+// 節か、その中のキーと値に別名があるか
+fn holds_alias(node: &YamlNode) -> bool {
+    match node {
+        YamlNode::Alias { .. } => true,
+        YamlNode::Scalar { .. } => false,
+        YamlNode::Map { items, .. } => items
+            .iter()
+            .any(|pair| holds_alias(&pair.key) || pair.value.as_ref().is_some_and(holds_alias)),
+        YamlNode::Seq { items, .. } => items.iter().any(holds_alias),
     }
 }
 
@@ -592,6 +659,7 @@ enum Frame {
         start: usize,
         items: Vec<YamlPair>,
         key: Option<YamlNode>,
+        seen: ScalarKeys,
     },
     Seq {
         start: usize,
@@ -608,6 +676,7 @@ impl Frame {
                 start,
                 mut items,
                 key,
+                ..
             } => {
                 if let Some(key) = key {
                     items.push(YamlPair { key, value: None });
@@ -617,7 +686,12 @@ impl Frame {
                         end_of(pair.value.as_ref().unwrap_or(&pair.key))
                     })
                 });
-                YamlNode::Map { start, end, items }
+                YamlNode::Map {
+                    start,
+                    end,
+                    items,
+                    names: PairNames::default(),
+                }
             }
             Frame::Seq { start, items, .. } => {
                 let end = closing.unwrap_or_else(|| items.last().map_or(start, end_of));
@@ -799,6 +873,7 @@ impl<'a> TreeBuilder<'a> {
                         start,
                         items: Vec::new(),
                         key: None,
+                        seen: ScalarKeys::default(),
                     });
                 }
                 Event::SequenceEnd | Event::MappingEnd => {
@@ -835,7 +910,9 @@ impl<'a> TreeBuilder<'a> {
             // 2 つ目の文書の開始で読むのをやめるので、根が来るのは 1 度だけ
             None => self.root = Some(node),
             Some(Frame::Seq { items, .. }) => items.push(node),
-            Some(Frame::Map { items, key, .. }) => match key.take() {
+            Some(Frame::Map {
+                items, key, seen, ..
+            }) => match key.take() {
                 Some(pending) => items.push(YamlPair {
                     key: pending,
                     value: Some(node),
@@ -843,22 +920,17 @@ impl<'a> TreeBuilder<'a> {
                 None => {
                     // 規則 2.5 (A-023): 重複キーはキーを読んだ時点で、2 つ目のキーの開始を指す。
                     // 等しさは eemeli/yaml の mapIncludes (`a.value === b.value`) に合わせ、`1` と `"1"` は重複にしない
-                    // 規則 2.5 の YAML の読み込みの失敗 (1) (A-083): 等しさは js_strict_equals (解決後のスカラの値の ===)
+                    // 規則 2.5 の YAML の読み込みの失敗 (1) (A-083): 等しさは解決後のスカラの値の ===
                     if let YamlNode::Scalar {
                         range: [key_start, _],
                         value,
                     } = &node
+                        && !seen.insert(value)
                     {
-                        let duplicate = items.iter().any(|item| match &item.key {
-                            YamlNode::Scalar { value: other, .. } => js_strict_equals(other, value),
-                            _ => false,
+                        self.errors.push(YamlError {
+                            message: DUPLICATE_KEY_MESSAGE.to_string(),
+                            pos: *key_start,
                         });
-                        if duplicate {
-                            self.errors.push(YamlError {
-                                message: DUPLICATE_KEY_MESSAGE.to_string(),
-                                pos: *key_start,
-                            });
-                        }
                     }
                     *key = Some(node);
                 }

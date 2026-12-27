@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::layout::layout::bounds_of;
+use crate::layout::member_sets::MemberSets;
 use crate::layout::project::VisibleGraph;
 use crate::model::util::js_max;
 use crate::types::{GroupDef, Rect};
@@ -82,16 +83,18 @@ pub fn frame_rect(bounds: &Rect, level: u32) -> Rect {
 }
 
 // union-find の根。leader の添字と値は、グループのメンバーの中の番号。原文の閉包 find を自由な関数にした (規則 2.6、A-040)
-fn find(leader: &[usize], member: usize) -> usize {
+// たどった先を 1 つ飛ばしにつなぎ替え、次からの経路を縮める (根は変わらない)
+pub(super) fn find(leader: &mut [usize], member: usize) -> usize {
     let mut root = member;
     while leader[root] != root {
+        leader[root] = leader[leader[root]];
         root = leader[root];
     }
     root
 }
 
 // 原文の閉包 union (規則 2.6、A-040)。評価の順は find(a) → find(b) → set (規則 2.3)
-fn union(leader: &mut [usize], a: usize, b: usize) {
+pub(super) fn union(leader: &mut [usize], a: usize, b: usize) {
     let root_a = find(leader, a);
     let root_b = find(leader, b);
     leader[root_a] = root_b;
@@ -120,10 +123,15 @@ fn contains(
 }
 
 // 原文の閉包 levelOf (記憶つきの再帰。規則 2.6、A-040) を反復にした (A-105 (a))。
+// 枠の全部の組を比べる。同じメンバーを 2 度持つ枠があって、集合でまとめて決められないときに使う。
 // 枠の段は、内側に含む枠をたどる最も長い鎖の長さ。contains が当たる内側の枠は (メンバーの数, groups の順の逆) で必ず小さい
 // (メンバーが包まれるので数は同じか少なく、同じなら groups で後に定義されている) ので、この順に小さい側から決めれば、
 // 内側の枠の段は先に決まっている。結果は記憶つきの再帰と同じで、枠の入れ子がどれだけ深くてもスタックを使わない
-fn frame_levels(frames: &[Frame], sets: &[HashSet<u32>], order: &HashMap<&str, usize>) -> Vec<u32> {
+pub(super) fn levels_of_pairs(frames: &[Frame], order: &HashMap<&str, usize>) -> Vec<u32> {
+    let sets: Vec<HashSet<u32>> = frames
+        .iter()
+        .map(|frame| frame.members.iter().copied().collect())
+        .collect();
     let rank = |frame: &Frame| {
         (
             frame.members.len(),
@@ -132,7 +140,7 @@ fn frame_levels(frames: &[Frame], sets: &[HashSet<u32>], order: &HashMap<&str, u
     };
     let mut ascending: Vec<(usize, &Frame, &HashSet<u32>)> = frames
         .iter()
-        .zip(sets)
+        .zip(&sets)
         .enumerate()
         .map(|(index, (frame, set))| (index, frame, set))
         .collect();
@@ -289,7 +297,7 @@ impl<'a> MemberTable<'a> {
         let mut components: IndexMap<usize, Vec<u32>> = IndexMap::new();
         for (member, &index) in members.iter().enumerate() {
             components
-                .entry(find(&leader, member))
+                .entry(find(&mut leader, member))
                 .or_default()
                 .push(self.graph.nodes[index].id);
         }
@@ -325,11 +333,10 @@ fn frames_of(
         .enumerate()
         .map(|(index, group)| (group.id.as_str(), index))
         .collect();
-    let sets: Vec<HashSet<u32>> = frames
-        .iter()
-        .map(|frame| frame.members.iter().copied().collect())
-        .collect();
-    let computed = frame_levels(&frames, &sets, &order);
+    let computed = match MemberSets::new(&frames) {
+        Some(sets) => sets.levels(&frames, &order),
+        None => levels_of_pairs(&frames, &order),
+    };
     for (frame, level) in frames.iter_mut().zip(computed) {
         frame.level = level;
     }
@@ -371,8 +378,17 @@ pub fn frame_blocks(
     frames: &[Frame],
     children_of: &IndexMap<u32, Vec<u32>>,
 ) -> FrameBlocks {
-    // ルートから配置の木で届くノード。壊れた入力 (layout_parent の閉路) で木から外れたノードを根に持つ枠は箱にしない。
-    // 幅優先に並べて深い木でもスタックを使わず、同じノードは 1 度だけ並べるので閉路でも終わる
+    let reached = nodes_reached(graph, children_of);
+    frame_blocks_reached(graph, frames, children_of, &|id| reached.contains(&id))
+}
+
+/// 原文なし。
+/// ルートから配置の木で届くノード。children_of は layout_children_of の結果。
+/// 幅優先に並べて深い木でもスタックを使わず、同じノードは 1 度だけ並べるので閉路でも終わる
+pub(super) fn nodes_reached(
+    graph: &VisibleGraph,
+    children_of: &IndexMap<u32, Vec<u32>>,
+) -> HashSet<u32> {
     let mut order: Vec<u32> = vec![graph.root_id];
     let mut reachable: HashSet<u32> = HashSet::from([graph.root_id]);
     let mut index = 0;
@@ -384,11 +400,25 @@ pub fn frame_blocks(
         }
         index += 1;
     }
-    let position_of = |parent: u32, id: u32| {
-        children_of
-            .get(&parent)
-            .and_then(|list| list.iter().position(|&child| child == id))
-    };
+    reachable
+}
+
+/// 原文なし。
+/// frame_blocks の本体。reached はルートから配置の木で届くノードか。壊れた入力 (layout_parent の閉路) で
+/// 木から外れたノードを根に持つ枠は箱にしない
+pub(super) fn frame_blocks_reached(
+    graph: &VisibleGraph,
+    frames: &[Frame],
+    children_of: &IndexMap<u32, Vec<u32>>,
+    reached: &dyn Fn(u32) -> bool,
+) -> FrameBlocks {
+    // (親, 子) → 親の子の並びでの位置。同じ子が 2 度あれば最初の位置
+    let mut positions: HashMap<(u32, u32), usize> = HashMap::new();
+    for (&parent, list) in children_of {
+        for (position, &child) in list.iter().enumerate() {
+            positions.entry((parent, child)).or_insert(position);
+        }
+    }
 
     let mut candidates: Vec<FrameBlock> = Vec::new();
     let mut loose: Vec<usize> = Vec::new();
@@ -409,15 +439,19 @@ pub fn frame_blocks(
             .first()
             .and_then(|root| graph.layout_parent.get(root).copied());
         let same_parent = !roots.is_empty()
-            && roots.iter().all(|root| {
-                reachable.contains(root) && graph.layout_parent.get(root).copied() == parent
-            });
+            && roots
+                .iter()
+                .all(|root| reached(*root) && graph.layout_parent.get(root).copied() == parent);
         let ordered = match parent {
             None => (roots.len() == 1 && roots[0] == graph.root_id).then(|| roots.clone()),
             Some(parent) => {
                 let mut positioned: Vec<(usize, u32)> = roots
                     .iter()
-                    .filter_map(|&root| position_of(parent, root).map(|position| (position, root)))
+                    .filter_map(|&root| {
+                        positions
+                            .get(&(parent, root))
+                            .map(|&position| (position, root))
+                    })
                     .collect();
                 positioned.sort_by_key(|&(position, _)| position);
                 let adjacent = positioned.len() == roots.len()
@@ -442,10 +476,19 @@ pub fn frame_blocks(
         (!frame.drawn(), frame.members.len(), block.level)
     });
 
-    // メンバー → 先に箱にした枠 (blocks の添字)。交わる枠だけを調べるための表
+    // frames の添字 → メンバーの集合の番号。まとめられなければ、枠を 1 つずつ別の集合として調べる
+    let set_of =
+        MemberSets::new(frames).map_or_else(|| (0..frames.len()).collect(), |sets| sets.set_of);
+    // 箱にした集合。箱の集合は入れ子か交わらないので、同じ集合の枠は調べずに箱にできる
+    let mut boxed: HashSet<usize> = HashSet::new();
+    // メンバー → 先に箱にした枠 (blocks の添字)。交わる枠だけを調べるための表。同じ集合の枠は最初の 1 つだけを入れる
     let mut taken: HashMap<u32, Vec<usize>> = HashMap::new();
     let mut blocks: Vec<FrameBlock> = Vec::new();
     for block in candidates {
+        if boxed.contains(&set_of[block.frame]) {
+            blocks.push(block);
+            continue;
+        }
         let members = &frames[block.frame].members;
         // 先に箱にした枠と共有するメンバーの数。全部で成り立つかだけを見るので、回す順は結果に出ない (A-008)
         let mut common: HashMap<usize, usize> = HashMap::new();
@@ -457,6 +500,7 @@ pub fn frame_blocks(
             count == members.len() || count == frames[blocks[other].frame].members.len()
         });
         if laminar {
+            boxed.insert(set_of[block.frame]);
             for &id in members {
                 taken.entry(id).or_default().push(blocks.len());
             }
@@ -527,6 +571,8 @@ enum Side {
 // ノードを含む枠 1 つと、その枠の矩形 (前回の配置の結果がなければ None)
 #[derive(Debug, Clone)]
 struct FrameEntry<'a> {
+    // frames の添字
+    index: usize,
     frame: &'a Frame,
     outline: Option<Rect>,
 }
@@ -551,13 +597,14 @@ pub fn frame_spacing<'a>(
     rects: Option<&'a IndexMap<u32, Rect>>,
 ) -> FrameSpacing<'a> {
     let mut frames_of: HashMap<u32, Vec<FrameEntry<'a>>> = HashMap::new();
-    for frame in frames {
+    for (index, frame) in frames.iter().enumerate() {
         let outline = rects.and_then(|rects| frame_outline(frame, rects));
         for &id in &frame.members {
-            frames_of
-                .entry(id)
-                .or_default()
-                .push(FrameEntry { frame, outline });
+            frames_of.entry(id).or_default().push(FrameEntry {
+                index,
+                frame,
+                outline,
+            });
         }
     }
     FrameSpacing { frames_of, rects }
@@ -587,13 +634,19 @@ impl FrameSpacing<'_> {
         };
         let empty: &[FrameEntry] = &[];
         let frames_of = |id: u32| self.frames_of.get(&id).map_or(empty, Vec::as_slice);
+        // 枠が id を含むか。id を含む枠の一覧 (添字の昇順) から同じ枠を探す (枠のメンバーを端から調べない)
+        let holds = |entry: &FrameEntry, id: u32| {
+            frames_of(id)
+                .binary_search_by_key(&entry.index, |other| other.index)
+                .is_ok()
+        };
         let only_upper: Vec<&FrameEntry> = frames_of(upper)
             .iter()
-            .filter(|entry| !entry.frame.members.contains(&lower))
+            .filter(|entry| !holds(entry, lower))
             .collect();
         let only_lower: Vec<&FrameEntry> = frames_of(lower)
             .iter()
-            .filter(|entry| !entry.frame.members.contains(&upper))
+            .filter(|entry| !holds(entry, upper))
             .collect();
         // Math.max(0, ...xs) は 0 を初期値に js_max で畳む (空なら 0。規則 2.1)
         only_upper
