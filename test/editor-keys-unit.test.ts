@@ -4,7 +4,7 @@
 // - 選択中の Enter (commandForKey) と名前の入力の Enter (nameInputAction) の、mac と win の表の全部 (Shift つき、使わない修飾キー、2 つ以上の修飾キー)
 // - グループの名前の入力の Enter (修飾キーつきは全部 stay)
 // - OS の判定 (isApplePlatform。navigator.platform だけを見る)
-// - 移る先 (outlineTarget。書いた順の親と上下の兄弟、端では回らない) と、飛ばす相手 (名前を持たないリストの入れ物) の見分けに使う種類
+// - 移る先 (outlineTarget。書いた順の親と上下の兄弟、端では回らない) と、移った先の名前を変えられること
 // - Space の押して離す (Tools。ポインタの押下、キーの繰り返し、合流先を選ぶ途中)
 // - まとめて進める (render の橋渡しの toggleTasks。relations の上流から確かめ (関係のないもの同士は文書の順。K-003)、全部通れば 1 回だけ書き換え、
 //   1 つでも断られたらそこで確かめをやめて書き換えない (K-006))
@@ -243,14 +243,13 @@ describe('移る先 (outlineTarget): 書いた順の親と、同じ親の子の 
         for (const move of ['parent', 'previous', 'next'] as const) expect(outlineTarget(move, 999, nodes), move).toBeNull();
     });
 
-    it('親へ移るときに飛ばす相手 (S-13 の残り): 見出しの下のリストの入れ物は名前を持たず (list)、名前を変えられない。その上の見出しと、リストだけの文書のルート (title) は変えられる', () => {
+    it('リストが並ぶ見出しの下の項目の親は、その見出し (S-13 の残り)。見出しも、リストだけの文書のルート (title) も名前を変えられる', () => {
         const lists = '# 二つのリスト\n\n- 赤\n- 青\n\n1. 一号\n2. 二号\n';
         const parsed = core.parseDocument(lists).nodes;
-        const red = parsed.find((node) => node.refText === '赤')!;
-        const container = parsed.find((node) => node.id === outlineTarget('parent', red.id, parsed))!;
-        expect(container.refText).toBe('');
-        expect(core.inspectNode(lists, { id: container.id, refText: '' })).toMatchObject({ kind: 'list', canRename: false });
-        expect(container.parent).toBe(1);
+        for (const name of ['赤', '1. 一号']) {
+            const item = parsed.find((node) => node.refText === name)!;
+            expect(outlineTarget('parent', item.id, parsed), name).toBe(1);
+        }
         expect(core.inspectNode(lists, { id: 1, refText: '二つのリスト' })).toMatchObject({ kind: 'heading', canRename: true });
         const listRoot = '---\ntitle: リストだけ\n---\n- 甲\n- 乙\n';
         expect(core.inspectNode(listRoot, { id: 1, refText: 'リストだけ' })).toMatchObject({ canRename: true, label: 'リストだけ' });

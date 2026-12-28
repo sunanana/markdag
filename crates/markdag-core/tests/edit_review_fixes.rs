@@ -213,8 +213,8 @@ fn diagnostic_codes(source: &str) -> Vec<String> {
 // 項目 3 つ以上のリストで最初の項目を消すか動かしても容器は残るので、書き換える
 
 #[test]
-fn edit_review_a01_delete_the_first_item_when_the_container_stays() {
-    // リストだけの文書 (ルートが容器)。選ぶのは消したノードの親 (ルートは id 1)
+fn edit_review_a01_delete_the_first_item() {
+    // リストだけの文書。選ぶのは消したノードの親 (ルートは id 1)
     let cases: [(&str, Target, &str, Target); 5] = [
         ("- a\n- b\n- c\n", (2, "a"), "- b\n- c\n", (1, "")),
         (
@@ -224,19 +224,19 @@ fn edit_review_a01_delete_the_first_item_when_the_container_stays() {
             (1, "手順"),
         ),
         ("- a\n    - a1\n- b\n- c\n", (2, "a"), "- b\n- c\n", (1, "")),
-        // 見出しの下の種類の違うリスト (容器が 2 つ)。選ぶのは消した項目の親の容器。番号付きのリストは、消す前の始まりの番号 (1) から
+        // 見出しの下の種類の違うリスト。番号付きのリストは、消す前の始まりの番号 (1) から
         // 振り直す (例の承認の U7-first)
         (
             "# R\n- p\n- q\n\n1. a\n2. b\n3. c\n",
-            (6, "1. a"),
+            (4, "1. a"),
             "# R\n- p\n- q\n\n1. b\n2. c\n",
-            (5, ""),
+            (1, "R"),
         ),
         (
             "# R\n\n- a\n- b\n- c\n\n1. p\n2. q\n",
-            (3, "a"),
+            (2, "a"),
             "# R\n\n- b\n- c\n\n1. p\n2. q\n",
-            (2, ""),
+            (1, "R"),
         ),
     ];
     for (source, node, expected, chosen) in cases {
@@ -246,7 +246,7 @@ fn edit_review_a01_delete_the_first_item_when_the_container_stays() {
 }
 
 #[test]
-fn edit_review_a01_move_the_first_item_when_the_container_stays() {
+fn edit_review_a01_move_the_first_item() {
     // 移す先の最後の子として入れ子の項目で書く (字下げは文書の入れ子の差、なければ 4)。選ぶのは動かしたノード
     let cases: [(&str, Target, Target, &str, Target, u32); 5] = [
         (
@@ -275,20 +275,20 @@ fn edit_review_a01_move_the_first_item_when_the_container_stays() {
         ),
         (
             "# R\n\n- a\n- b\n- c\n\n1. p\n2. q\n",
-            (3, "a"),
-            (4, "b"),
+            (2, "a"),
+            (3, "b"),
             "# R\n\n- b\n    - a\n- c\n\n1. p\n2. q\n",
-            (4, "a"),
-            3,
+            (3, "a"),
+            2,
         ),
         // 番号付きのリストは、移す前の始まりの番号 (1) から振り直す (例の承認の U7-first)
         (
             "# R\n- p\n- q\n\n1. a\n2. b\n3. c\n",
-            (6, "1. a"),
-            (7, "2. b"),
+            (4, "1. a"),
+            (5, "2. b"),
             "# R\n- p\n- q\n\n1. b\n    - a\n2. c\n",
-            (7, "a"),
-            6,
+            (5, "a"),
+            4,
         ),
     ];
     for (source, node, parent, expected, moved, new_parent) in cases {
@@ -303,24 +303,27 @@ fn edit_review_a01_move_the_first_item_when_the_container_stays() {
 }
 
 #[test]
-fn edit_review_a01_two_item_lists_still_refuse_when_the_container_would_go() {
-    // 項目 2 つのリストは、1 つ消すか動かすと容器がなくなる (G-008、G-010)。直したあとも断る
-    assert_refused(
-        &delete_nodes("- a\n- b\n", &[(2, "a")]),
-        "structure-changed",
-    );
-    assert_refused(
-        &delete_nodes("---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n", &[(2, "a")]),
-        "structure-changed",
-    );
-    assert_refused(
-        &delete_nodes("# R\n\n- a\n- b\n\n1. c\n2. d\n", &[(3, "a")]),
-        "structure-changed",
-    );
-    assert_refused(
-        &move_node("- a\n- b\n", (2, "a"), (3, "b")),
-        "structure-changed",
-    );
+fn edit_review_a01_two_item_lists_can_become_one_item() {
+    // 項目 2 つのリストから 1 つ消すか動かしても、残る項目は変わらない。リストだけの文書では、残った項目がルートになる
+    for (source, node, expected, chosen) in [
+        ("- a\n- b\n", (2, "a"), "- b\n", (1, "b")),
+        (
+            "---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n",
+            (2, "a"),
+            "---\ntitle: 手順\nmarkdag:\n---\n- b\n",
+            (1, "b"),
+        ),
+        (
+            "# R\n\n- a\n- b\n\n1. c\n2. d\n",
+            (2, "a"),
+            "# R\n\n- b\n\n1. c\n2. d\n",
+            (1, "R"),
+        ),
+    ] {
+        assert_rewritten(source, &delete_nodes(source, &[node]), expected, chosen);
+    }
+    let result = move_node("- a\n- b\n", (2, "a"), (3, "b"));
+    assert_rewritten("- a\n- b\n", &result, "- b\n    - a\n", (2, "a"));
 }
 
 // ---- A-06: 容器と 1 行目を分け合う項目の canMark ----
@@ -329,13 +332,13 @@ fn edit_review_a01_two_item_lists_still_refuse_when_the_container_would_go() {
 // 最初の項目も 2 つ目からの項目と同じく印を書け、タグとグループは最初の項目だけに付く (deviations.md の D-033)
 
 #[test]
-fn edit_review_a06_first_items_sharing_the_container_line_can_mark() {
+fn edit_review_a06_first_items_can_mark() {
     let first_items: [(&str, Target); 5] = [
         ("- a\n- b\n- c\n", (2, "a")),
         ("---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n- c\n", (2, "a")),
         ("- a\n- b\n", (2, "a")),
-        ("# R\n\n- a\n- b\n\n1. c\n2. d\n", (3, "a")),
-        ("# R\n\n- a\n- b\n\n1. c\n2. d\n", (6, "1. c")),
+        ("# R\n\n- a\n- b\n\n1. c\n2. d\n", (2, "a")),
+        ("# R\n\n- a\n- b\n\n1. c\n2. d\n", (4, "1. c")),
     ];
     for (source, node) in first_items {
         let result = inspect(source, node);
@@ -359,12 +362,12 @@ fn edit_review_a06_first_items_sharing_the_container_line_can_mark() {
             );
         }
     }
-    // 2 つ目からの項目と、容器のない所の項目は印を書ける
+    // 2 つ目からの項目と、入れ子の項目も印を書ける
     let markable: [(&str, Target); 5] = [
         ("- a\n- b\n- c\n", (3, "b")),
         ("---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n- c\n", (4, "c")),
-        ("# R\n\n- a\n- b\n\n1. c\n2. d\n", (4, "b")),
-        ("# R\n\n- a\n- b\n\n1. c\n2. d\n", (7, "2. d")),
+        ("# R\n\n- a\n- b\n\n1. c\n2. d\n", (3, "b")),
+        ("# R\n\n- a\n- b\n\n1. c\n2. d\n", (5, "2. d")),
         ("# R\n- a\n    - a1\n- b\n", (3, "a1")),
     ];
     for (source, node) in markable {

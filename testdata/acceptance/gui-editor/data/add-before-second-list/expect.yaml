@@ -1,0 +1,7 @@
+kind: 正常
+checks: >-
+    見出しの下に 2 つのリストがあると、どちらの項目も見出しの子になる。2 つ目のリストの最初の項目 (1. 一号) の上に足すと、1 つ目のリストの項目 (青) との間に、2 つ目のリストの項目として入る。
+    足した項目に選んだ項目の番号 (1.) を書き、後ろの兄弟の番号を振り直す (2. 一号、3. 二号)。1 つ目のリストの原文は変わらない
+decisions: ['spec.md リスト (リストはノードにしない)', U2 (番号付きのリストに足したら後ろの番号を振り直す)]
+op: { kind: addSiblingBefore, node: 1. 一号, label: 新しいノード }
+expect: { status: edited, source: expected.md, select: { kind: nodes, nodes: [1. 新しいノード] }, rename: { kind: node, node: 1. 新しいノード }, notes: [] }

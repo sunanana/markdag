@@ -254,16 +254,12 @@ fn edit_bounds_set_details_in_a_mixed_document_takes_the_smallest_width() {
 // ---- 名前が空のノード ----
 
 #[test]
-fn edit_bounds_add_child_under_an_item_with_an_empty_name_is_structure_changed() {
-    // 1 行目が空の項目のすぐ下に入れ子の項目を書くと、その項目の 1 行目として読まれ、空の項目が消える。
-    // 読み方が変わる書き換えは書き換えたあとの確かめで止める (原文を変えない)
+fn edit_bounds_a_child_of_an_item_with_an_empty_name_takes_its_place() {
+    // 中身のない項目に子を足すと、その項目は図に出ない包みになり、足した子がその位置に入る
     let source = "# R\n-\n- b\n";
-    assert_reason(
-        &add_child(source, node(2, "")),
-        "refused",
-        "structure-changed",
-        "空の項目の子",
-    );
+    let result = add_child(source, node(2, ""));
+    assert_eq!(applied(source, &result), "# R\n-\n  - 新しいノード\n- b\n");
+    assert_eq!(result["select"], selected_nodes(&[(2, "新しいノード")]));
 }
 
 #[test]
@@ -879,26 +875,28 @@ fn markdag_adding_ops(source: &str) -> Vec<(&'static str, Value)> {
 }
 
 #[test]
-fn edit_bounds_markdag_adding_ops_remove_a_leading_bom_to_create_frontmatter() {
-    // frontmatter の開きは文書の先頭の --- でしか読まれないので、作るときは BOM を外す (note bom-removed)
+fn edit_bounds_markdag_adding_ops_keep_a_leading_bom() {
+    // frontmatter を作っても、BOM は文書の先頭に 1 つだけ残る
     let source = "\u{feff}# R\n- a\n- b\n- c\n";
     for (name, value) in markdag_adding_ops(source) {
         let result = run(source, value);
         assert_eq!(result["status"], "edited", "{name}: {result}");
         let after = applied(source, &result);
-        assert!(after.starts_with("---\nmarkdag:"), "{name}: {after:?}");
-        assert!(!after.contains('\u{feff}'), "{name}: {after:?}");
-        let codes = note_codes(&result);
-        for code in ["bom-removed", "frontmatter-added"] {
-            assert!(codes.contains(&code.to_string()), "{name}: {result}");
-        }
+        assert!(
+            after.starts_with("\u{feff}---\nmarkdag:"),
+            "{name}: {after:?}"
+        );
+        assert_eq!(after.matches('\u{feff}').count(), 1, "{name}: {after:?}");
+        assert!(
+            note_codes(&result).contains(&"frontmatter-added".to_string()),
+            "{name}: {result}"
+        );
     }
 }
 
 #[test]
-fn edit_bounds_markdag_adding_ops_remove_a_bom_right_before_a_fence() {
-    // BOM のせいで読まれていない frontmatter がある文書は、BOM を外してその frontmatter に markdag: を足してから書く。
-    // 結果は BOM のない同じ文書に同じ操作を当てたときと同じで、知らせに bom-removed が加わる (D-067)
+fn edit_bounds_markdag_adding_ops_read_the_frontmatter_after_a_bom() {
+    // BOM のあとの frontmatter に markdag: を足してから書く。結果は、BOM のない同じ文書に同じ操作を当てた結果の頭に BOM が付いたもの
     let source = "\u{feff}---\ntitle: T\n---\n# R\n- a\n- b\n- c\n";
     let plain = "---\ntitle: T\n---\n# R\n- a\n- b\n- c\n";
     for ((name, value), (_, same)) in markdag_adding_ops(source)
@@ -909,20 +907,18 @@ fn edit_bounds_markdag_adding_ops_remove_a_bom_right_before_a_fence() {
         let expected = run(plain, same);
         assert_eq!(result["status"], "edited", "{name}: {result}");
         let after = applied(source, &result);
-        assert_eq!(after, applied(plain, &expected), "{name}: {result}");
+        assert_eq!(
+            after,
+            format!("\u{feff}{}", applied(plain, &expected)),
+            "{name}: {result}"
+        );
         assert!(
-            after.starts_with("---\ntitle: T\nmarkdag:"),
+            after.starts_with("\u{feff}---\ntitle: T\nmarkdag:"),
             "{name}: {after:?}"
         );
-        assert!(!after.contains('\u{feff}'), "{name}: {after:?}");
         assert_eq!(result["select"], expected["select"], "{name}: {result}");
         assert_eq!(result["rename"], expected["rename"], "{name}: {result}");
-        let mut codes = note_codes(&expected);
-        codes.push("bom-removed".to_string());
-        codes.sort();
-        let mut actual = note_codes(&result);
-        actual.sort();
-        assert_eq!(actual, codes, "{name}: {result}");
+        assert_eq!(result["notes"], expected["notes"], "{name}: {result}");
     }
 }
 

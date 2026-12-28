@@ -550,14 +550,20 @@ function findNestedZone(area: Element, target: Element): Element | null {
     return null;
 }
 
-// クリックした場所が、タスクの先頭の状態の絵 (タスクの文字を包む span の先頭の SVG) の中か
+// タスクの先頭の状態の絵。タスクの文字を包む span の先頭か、その最初の段落の先頭にある。番号付きの項目では絵の前に番号が付くが、
+// 番号は要素でない文字なので、絵はどちらでも最初の子の要素になる。差分を出している間に前へ入る、消えた中身と、番号を残すための包みは数えない
+const FIRST_ICON = 'svg:nth-child(1 of :not([data-diff-only], span.mdag-diff-kept))';
+
+// クリックした場所が、タスクの先頭の状態の絵の中か
 function onTaskIcon(area: Element, target: Element): boolean {
-    const icon = area.querySelector(`:scope > .${TASK_LABEL_CLASS} > svg:first-child`);
+    const label = `:scope > .${TASK_LABEL_CLASS}`;
+    const icon = area.querySelector(`${label} > ${FIRST_ICON}, ${label} > p:nth-child(1 of :not([data-diff-only])) > ${FIRST_ICON}`);
     return icon !== null && icon.contains(target);
 }
 
-// タスクの状態の絵 (内容の先頭の SVG) を除いた内容。タスクを切り替えると絵だけが変わるので、内容が同じかを比べるときに外す
-const withoutLeadingIcon = (html: string): string => html.replace(/^<svg[\s\S]*?<\/svg>/, '');
+// タスクの状態の絵 (内容の先頭か、最初の段落の開きのタグと番号のあとの SVG) を除いた内容。
+// タスクを切り替えると絵だけが変わるので、内容が同じかを比べるときに外す
+const withoutLeadingIcon = (html: string): string => html.replace(/^((?:\n?<p(?: [^>]*)?>)?(?:\d+\. )?)<svg[\s\S]*?<\/svg>/, '$1');
 
 // 枠の 4 辺の値 (4 辺の位置か、2 つの outline の辺ごとの差)
 interface Sides {
@@ -3845,8 +3851,10 @@ export class MarkdagView {
     private handleTextClick(node: OutlineNode, area: HTMLElement, event: MouseEvent): void {
         const target = event.target instanceof Element ? event.target : null;
         if (!target || target.closest(INTERACTIVE) || (window.getSelection()?.toString() ?? '') !== '') return;
-        const zone = node.task ? findNestedZone(area, target) : area;
-        const toggles = zone === null && (this.options.interaction !== 'edit' || onTaskIcon(area, target));
+        // 先頭の絵は、同じ段落に自分の操作を持つものがあっても、タスクとして扱う
+        const onIcon = node.task !== null && onTaskIcon(area, target);
+        const zone = node.task ? (onIcon ? null : findNestedZone(area, target)) : area;
+        const toggles = zone === null && (this.options.interaction !== 'edit' || onIcon);
         const { parsed } = this;
         this.hooks.onNodeClick?.(node, toggles);
         // 受け口が図を片付けたか、文書を替えた。押したノードは前の文書のものなので、続きをしない

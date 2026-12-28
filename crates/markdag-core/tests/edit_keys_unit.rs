@@ -491,8 +491,8 @@ fn edit_unit_add_before_the_root_adds_a_child_like_add_sibling() {
 }
 
 #[test]
-fn edit_unit_add_before_refuses_blocks_and_list_containers_like_add_sibling() {
-    // 表、コード、画像のノードと、リストの入れ物は断る (下に足すときと同じ理由)。原文は変えない
+fn edit_unit_add_before_refuses_blocks_like_add_sibling() {
+    // 表、コード、画像のノードは断る (下に足すときと同じ理由)。原文は変えない
     let shapes = "# 形\n\n## 表の親\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n## コードの親\n\n```\ncode\n```\n\n## 画像の親\n\n![絵](a.png)\n";
     for parent in ["表の親", "コードの親", "画像の親"] {
         let block = node_of(shapes, named(shapes, parent).id + 1);
@@ -507,16 +507,6 @@ fn edit_unit_add_before_refuses_blocks_and_list_containers_like_add_sibling() {
             before["reason"]["code"],
             add_sibling(shapes, (block.id, &block.ref_text))["reason"]["code"],
             "{parent}"
-        );
-    }
-    let lists = "# 二つのリスト\n\n- 赤\n- 青\n\n1. 一号\n2. 二号\n";
-    for container in [2, 5] {
-        assert_eq!(inspected(lists, (container, ""))["kind"], "list");
-        let before = add_sibling_before(lists, (container, ""));
-        assert_refused(&before, "no-source-line");
-        assert_eq!(
-            before["reason"]["code"],
-            add_sibling(lists, (container, ""))["reason"]["code"]
         );
     }
 }
@@ -649,11 +639,8 @@ fn edit_unit_renumber_only_the_list_that_changed() {
 #[test]
 fn edit_unit_renumber_with_blank_lines_between_items() {
     // 項目の間に空行のあるリスト (ゆるいリスト)。空行の置き方は決めていないので、空でない行の並びと子の数を見る
-    // (ゆるいリストの項目の図の名前は、今の解析では番号だけ (「1.」) になるので、名前は原文の解析から引く)
     let source = "# R\n\n1. a\n\n2. b\n\n3. c\n";
-    let first = node_of(source, 2).ref_text;
-    let second = node_of(source, 3).ref_text;
-    let after = applied(source, &add_sibling(source, (2, &first)));
+    let after = applied(source, &add_sibling(source, (2, "1. a")));
     assert_eq!(
         non_blank(&after),
         ["# R", "1. a", "2. 新しいノード", "3. b", "4. c"],
@@ -661,7 +648,7 @@ fn edit_unit_renumber_with_blank_lines_between_items() {
     );
     assert_eq!(children_of(&after, 1).len(), 4, "{after:?}");
 
-    let after = applied(source, &delete_nodes(source, &[(3, &second)]));
+    let after = applied(source, &delete_nodes(source, &[(3, "2. b")]));
     assert_eq!(non_blank(&after), ["# R", "1. a", "2. c"], "{after:?}");
     assert_eq!(children_of(&after, 1).len(), 2, "{after:?}");
 }

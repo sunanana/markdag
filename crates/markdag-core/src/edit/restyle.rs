@@ -17,18 +17,12 @@ use crate::types::{EditReason, EditReasonCode, LineSplice, PathStep};
 /// 断った理由が frontmatter の書き方 (flow-style、block-scalar) なら、その所を書き直した原文と、原文からの差し替えの列。
 /// 書き直せないか、断った理由がほかのものなら None
 pub(super) fn restyled(source: &str, reason: &EditReason) -> Option<(Vec<LineSplice>, String)> {
-    // 先頭の BOM のすぐあとが --- の文書は、BOM を外して読む (markdag: を足す操作は BOM を外してその frontmatter に書くため)。
-    // 書き直すのは frontmatter の中の行だけで、BOM のある 1 行目 (開きの ---) には触らない
-    let (bom, text) = match source.strip_prefix('\u{feff}') {
-        Some(rest) if rest.starts_with("---") => ("\u{feff}", rest),
-        _ => ("", source),
-    };
-    let locator = FrontmatterLocator::new(Some(text));
+    let locator = FrontmatterLocator::new(Some(source));
     if !locator.syntax_errors().is_empty() {
         return None;
     }
     let fences = locator.fence_lines()?;
-    let lines: Vec<&str> = text.split('\n').collect();
+    let lines: Vec<&str> = source.split('\n').collect();
     let path = match &reason.path {
         None => Vec::new(),
         Some(dotted) => path_of(&locator, &mut Vec::new(), dotted)?,
@@ -38,7 +32,7 @@ pub(super) fn restyled(source: &str, reason: &EditReason) -> Option<(Vec<LineSpl
         lines: &lines,
         fences,
         width: indent_width(&lines, fences),
-        carriage: carriage_of(text),
+        carriage: carriage_of(source),
     };
     let rewrite = match reason.code {
         EditReasonCode::FlowStyle => site.unflowed(&path)?,
@@ -59,7 +53,7 @@ pub(super) fn restyled(source: &str, reason: &EditReason) -> Option<(Vec<LineSpl
     {
         return None;
     }
-    Some((plan.splices(), format!("{bom}{after}")))
+    Some((plan.splices(), after))
 }
 
 // 書き直す行の範囲 (start から end の前まで) と書く行、書き直した値の道すじと、そこに読まれるはずの値 (None はもとの値のまま)

@@ -176,11 +176,12 @@ class ContentReader {
         return atom !== null;
     }
 
-    // 1 行目を包む、解析が作った段落。前には、番号付きの項目の番号しかない
+    // 1 行目を包む、解析が作った段落。番号付きの項目の番号は、この段落の中にある。前にコメントのある段落は、1 行目のものではない
     private isFirstParagraph(element: Element, parent: Element): boolean {
-        if (!this.isHeading || parent !== this.root || parent.firstElementChild !== element) return false;
-        if (element.localName !== 'p' || element.getAttributeNames().some((name) => name !== 'data-lines')) return false;
-        return this.atoms.every((atom) => atom.kind === 'text' && /^\s*(\d+\.)?\s*$/.test(atom.text));
+        if (!this.isHeading || parent !== this.root || element.localName !== 'p') return false;
+        if (element.getAttributeNames().some((name) => name !== 'data-lines')) return false;
+        const { previousSibling: before } = element;
+        return before === null || (before === parent.firstChild && before instanceof Text && !isWritten(before.data));
     }
 }
 

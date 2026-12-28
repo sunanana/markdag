@@ -7,7 +7,7 @@ import type { LayoutInput } from '../src/layout/input-types';
 import { layoutDocument, type Rect } from '../src/layout/layout';
 import { renderDocument, type GraphModel } from '../src/model/model';
 import type { OutlineNode } from '../src/parse/document';
-import { layoutWithGhosts, placedEndOf, planGhosts, shownGhosts, type GhostPlan } from '../src/view/diff/ghosts';
+import { layoutWithGhosts, planGhosts, shownGhosts, type GhostPlan } from '../src/view/diff/ghosts';
 import { prepareViewDiff, type ViewDiff } from '../src/view/diff/prepare';
 
 type Rendered = ReturnType<typeof renderDocument>;
@@ -461,8 +461,8 @@ describe('残像の場所', () => {
         offsets(layout.layout.rects).forEach((value, index) => expect(value).toBeCloseTo(want[index] as number, 9));
     });
 
-    it('名前のない入れ物 (並んだ最上位の親、最上位のリスト) は残像にしない', () => {
-        for (const [before, after] of [['- a\n- b\n', '- a\n'], ['- a\n- b\n', '# 計画\n\n- a\n- b\n'], ['# 一\n\n# 二\n', '# 二\n']] as const) {
+    it('名前のないルート (並んだ最上位の親) は残像にしない。その子の残像は出る', () => {
+        for (const [before, after] of [['- a\n- b\n', '- a\n'], ['- a\n- b\n', '# 計画\n\n- a\n'], ['# 一\n\n# 二\n', '# 二\n']] as const) {
             const view = prepareViewDiff(HEAD + before, HEAD + after);
             const next = renderDocument(HEAD + after, {});
             expect(view.diff.removed.some((node) => !node.counted)).toBe(true);
@@ -526,28 +526,6 @@ describe('残像への関係の線', () => {
     it('先行のノードが閉じた枝の中の残像なら、線はその枝のノードから出る', () => {
         const found = arrange(`${lines('chain', ['$a --> $b'])}# 計画\n\n- 設計 $p\n    - 画面 $a\n    - 保存\n- 公開 $b\n`, `${HEAD}# 計画\n\n- 設計 $p\n    - 保存\n`, [2]);
         expect(found.layout.ghostEdges.filter(({ edge }) => edge.kind === 'chain').map(({ edge }) => [edge.source, edge.target])).toEqual([[2, -5]]);
-    });
-});
-
-describe('消した線の端を置く所', () => {
-    const { nodes } = renderDocument('---\nmarkdag: {}\n---\n\n# 計画\n\n## 設計\n\n- 甲\n- 乙\n    - 子\n\n1. 丙\n2. 丁\n\n## 先\n').parsed;
-    const idOf = (name: string): number => nodes.find((node) => node.refText === name)?.id ?? 0;
-    const container = nodes.find((node) => node.refText === '' && node.id > 1)?.id ?? 0;
-
-    it('図に出ているノードか残像なら、そのもの。後のノードが出ていなければ、ない', () => {
-        expect(placedEndOf({ side: 'next', id: 3 }, nodes, (id) => id === 3)).toBe(3);
-        expect(placedEndOf({ side: 'base', id: 3 }, nodes, (id) => id === -3)).toBe(-3);
-        expect(placedEndOf({ side: 'next', id: container }, nodes, (id) => id < 0)).toBeNull();
-    });
-
-    it('描かない入れ物なら、その配下の、ドキュメントの順で最初の残像。配下に残像がなければ、ない', () => {
-        expect(container).toBeGreaterThan(0);
-        const end = (...ghosts: string[]) => placedEndOf({ side: 'base', id: container }, nodes, (id) => ghosts.map((name) => -idOf(name)).includes(id));
-        expect(end('甲', '乙', '子')).toBe(-idOf('甲'));
-        expect(end('子')).toBe(-idOf('子'));
-        // 隣の入れ物の配下と、外のノードにはつながない
-        expect(end('1. 丙', '先')).toBeNull();
-        expect(end()).toBeNull();
     });
 });
 

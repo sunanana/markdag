@@ -119,18 +119,18 @@ describe('B-121: 怠惰な続きの行も詳細として扱う (plan.md の 7、
     });
 });
 
-describe('B-096: 最上位の枝がリストの入れ物なら、そのリストの最後に合流ノードを足す (plan.md の 8、細部 10〜12)', () => {
+describe('B-096: 見出しの下にリストが並ぶときの合流ノードは、最後の始点の枝の次に足す (plan.md の 8、細部 10〜12)', () => {
     const source = '---\nmarkdag:\n---\n\n# 計画\n\n- 設計\n- 実装\n\n段落\n\n- 公開\n- 運用\n';
 
-    it('最後の始点 (公開) を含む最上位の枝は入れ物なので、運用のあとに項目として足し、join を書いて新しいノードの名前の入力を開く (b096 の頁の案)', () => {
-        const after = '---\nmarkdag:\n    relations:\n        join:\n            - 設計 & 公開 --> 合流\n---\n\n# 計画\n\n- 設計\n- 実装\n\n段落\n\n- 公開\n- 運用\n- 合流\n';
-        expectEdge(after, 3, 8, 'join');
-        expectEdge(after, 6, 8, 'join');
-        expect(core.editSource(source, { kind: 'joinIntoNew', sources: checked(source, [[3, '設計'], [6, '公開']]), label: '合流' })).toEqual({
+    it('最後の始点 (公開) のあとに、同じリストの項目として足し、join を書いて新しいノードの名前の入力を開く (b096 の頁の案)', () => {
+        const after = '---\nmarkdag:\n    relations:\n        join:\n            - 設計 & 公開 --> 合流\n---\n\n# 計画\n\n- 設計\n- 実装\n\n段落\n\n- 公開\n- 合流\n- 運用\n';
+        expectEdge(after, 2, 5, 'join');
+        expectEdge(after, 4, 5, 'join');
+        expect(core.editSource(source, { kind: 'joinIntoNew', sources: checked(source, [[2, '設計'], [4, '公開']]), label: '合流' })).toEqual({
             status: 'edited',
             source: after,
-            select: selected([8, '合流']),
-            rename: { kind: 'node', node: { id: 8, refText: '合流' } },
+            select: selected([5, '合流']),
+            rename: { kind: 'node', node: { id: 5, refText: '合流' } },
             notes: [],
         });
     });
@@ -155,12 +155,12 @@ describe('見出しの詳細を書く (plan.md の 10、細部 16、メインの
         expect(edited(core.editSource(after, { kind: 'setDetails', node: target([2, 'A']), text: '' })).source).toBe(`${MD}# R\n## A\n\n- a\n`);
     });
 
-    it('詳細だけを持つ項目を付け替えで見出しにするときは、詳細を見出しの詳細として書く。続きの段落を持つ項目は今のまま heading-details', () => {
+    it('詳細だけを持つ項目を付け替えで見出しにするときは、詳細を見出しの詳細として書く。続きの段落を持つ項目は、項目のまま最初の小見出しの前に置く', () => {
         const source = `${MD}# R\n## A\n## B\n- y\n    > 詳細\n`;
         const after = `${MD}# R\n## A\n\n### y\n> 詳細\n\n## B\n`;
         expect(core.editSource(source, { kind: 'moveNode', node: target([4, 'y']), parent: target([2, 'A']) })).toEqual({ status: 'edited', source: after, select: selected([3, 'y']), rename: null, notes: [] });
         expect(inspected(after, [3, 'y'])).toMatchObject({ kind: 'heading', details: '詳細' });
-        expect(core.editSource('# R\n## A\n### A1\n## B\n- y\n\n  続き\n', { kind: 'moveNode', node: target([5, 'y']), parent: target([2, 'A']) })).toEqual(refused('heading-details'));
+        expect(core.editSource('# R\n## A\n### A1\n## B\n- y\n\n  続き\n', { kind: 'moveNode', node: target([5, 'y']), parent: target([2, 'A']) })).toEqual({ status: 'edited', source: '# R\n## A\n\n- y\n\n  続き\n\n### A1\n## B\n', select: selected([3, 'y']), rename: null, notes: [] });
     });
 });
 
@@ -265,22 +265,22 @@ describe('line-endings: 単独の \\r を文書の改行にそろえる (plan.md
     });
 });
 
-describe('bom: BOM のすぐあとが --- の行の文書は BOM を外してから書く (plan.md の 15、細部 24)', () => {
-    it('markdag: を足す操作は BOM を外し、その frontmatter に書く。note は bom-removed', () => {
+describe('bom: BOM のあとの frontmatter も読み、BOM を残して書く', () => {
+    it('markdag: を足す操作は、BOM のあとの frontmatter に書く', () => {
         const source = `${BOM}---\nmarkdag:\n---\n# R\n- a\n`;
         expect(core.editSource(source, { kind: 'groupNodes', nodes: checked(source, [[2, 'a']]) })).toEqual({
             status: 'edited',
-            source: `---\nmarkdag:\n    groups:\n${GROUP1}---\n# R\n- a %group1\n`,
+            source: `${BOM}---\nmarkdag:\n    groups:\n${GROUP1}---\n# R\n- a %group1\n`,
             select: { kind: 'group', id: 'group1' },
             rename: { kind: 'group', id: 'group1' },
-            notes: [expect.objectContaining({ code: 'bom-removed' })],
+            notes: [],
         });
         const titled = core.editSource(`${BOM}---\ntitle: T\n---\n# R\n- a\n`, { kind: 'setTag', nodes: [target([2, 'a'])], key: 'k', value: 'v', replaceKey: null });
-        expect(edited(titled).source).toBe('---\ntitle: T\nmarkdag:\n---\n# R\n- a #k:v\n');
-        expect(noteCodes(titled)).toEqual(['bom-removed', 'markdag-added']);
+        expect(edited(titled).source).toBe(`${BOM}---\ntitle: T\nmarkdag:\n---\n# R\n- a #k:v\n`);
+        expect(noteCodes(titled)).toEqual(['markdag-added']);
     });
 
-    it('変えない: markdag: を足さない操作では BOM を行頭のまま残す', () => {
+    it('markdag: を足さない操作でも BOM は行頭のまま残る', () => {
         expect(edited(core.editSource(`${BOM}---\ntitle: T\n---\n# R\n- a\n`, { kind: 'renameNode', node: target([2, 'a']), label: 'x' })).source).toBe(`${BOM}---\ntitle: T\n---\n# R\n- x\n`);
     });
 });

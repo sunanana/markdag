@@ -486,7 +486,7 @@ describe('命令の部品のタスク化 / 解除 (帯と X): spec.md「書き�
         expect(h.lastNotice()).toEqual(info('「[ ]」をタスク化しました'));
     });
 
-    it('文書の先頭の BOM を外して 1 行目を書いても、スナックバーは BOM のない文書と同じ文 (screen/task-bom-first-line)', () => {
+    it('先頭に BOM のある文書の 1 行目を書いても BOM は残り、スナックバーは BOM のない文書と同じ文 (screen/task-bom-first-line)', () => {
         const bom = example('screen/task-bom-first-line/input.md');
         const first = nodeOf(bom, '一行目の項目');
         const h = harness(bom, [first]);
@@ -586,8 +586,8 @@ describe('命令の部品の、1 行目が文章でない項目と外すと HTML
     const NOT_TEXT = '1 行目が文章でない項目はタスクにできません';
     const HTML_AFTER_UNMARK = 'タスクの記号を外すと HTML として読まれるため、タスク解除できません';
 
-    it('1 行目が文章でない項目だけなら、原文を変えずに理由を出す。番号付きの項目のコードの中に記号を書かない (B-01)。1 行目が空で 2 行目に名前のある項目に名前が空とは言わない (B-03)', () => {
-        const sources = ['# R\n\n1.     a\n2. b\n', '# R\n\n-     a\n- b\n', '# R\n\n-\t\ta\n- b\n', '# R\n\n- # a\n- b\n', '# R\n\n- > a\n- b\n', '# R\n\n1. - a\n2. b\n', '# R\n\n-\n  a\n- b\n'];
+    it('1 行目が文章でない項目だけなら、原文を変えずに理由を出す。番号付きの項目のコードの中に記号を書かない (B-01)', () => {
+        const sources = ['# R\n\n1.     a\n2. b\n', '# R\n\n-     a\n- b\n', '# R\n\n-\t\ta\n- b\n', '# R\n\n- # a\n- b\n', '# R\n\n- > a\n- b\n', '# R\n\n- <div>a</div>\n- b\n'];
         for (const source of sources) {
             const node = nodeById(source, 2);
             const h = harness(source, [node]);
@@ -595,6 +595,19 @@ describe('命令の部品の、1 行目が文章でない項目と外すと HTML
             expect(h.text(), JSON.stringify(source)).toBe(source);
             expect(h.notices, JSON.stringify(source)).toEqual([error(NOT_TEXT)]);
             expect(h.source.canUndo, JSON.stringify(source)).toBe(false);
+        }
+    });
+
+    it('1 行目が空で 2 行目に名前のある項目と、1 行に印が 2 つ並ぶ項目は、タスク化できる', () => {
+        for (const [source, marked] of [
+            ['# R\n\n-\n  a\n- b\n', '# R\n\n- [ ] a\n- b\n'],
+            ['# R\n\n- 1. a\n- b\n', '# R\n\n- 1. [ ] a\n- b\n'],
+        ] as const) {
+            const node = nodeById(source, 2);
+            const h = harness(source, [node]);
+            h.commands.toggleTaskMark([node]);
+            expect(h.text(), JSON.stringify(source)).toBe(marked);
+            expect(h.lastNotice(), JSON.stringify(source)).toEqual(info(`「${node.refText}」をタスク化しました`));
         }
     });
 
@@ -643,7 +656,7 @@ describe('命令の部品の、1 行目が文章でない項目と外すと HTML
     });
 
     it('ノードの左のチェック (markTask) は、1 行目が文章でない項目には何もしない', () => {
-        for (const source of ['# R\n\n1.     a\n2. b\n', '# R\n\n-\n  a\n- b\n']) {
+        for (const source of ['# R\n\n1.     a\n2. b\n', '# R\n\n- <div>a</div>\n- b\n']) {
             const node = nodeById(source, 2);
             const h = harness(source, [node]);
             h.commands.markTask(node);
@@ -688,7 +701,7 @@ describe('ノードの左のチェック (markTask): spec.md「案 3」(タス�
         expect(h.source.canUndo).toBe(false);
     });
 
-    it('先頭に BOM のある文書の 1 行目も、BOM を外してタスク化する (screen/task-bom-first-line のチェックの段)', () => {
+    it('先頭に BOM のある文書の 1 行目も、BOM を残してタスク化する (screen/task-bom-first-line のチェックの段)', () => {
         const bom = example('screen/task-bom-first-line/input.md');
         const first = nodeOf(bom, '一行目の項目');
         const h = harness(bom, [first]);
@@ -702,8 +715,8 @@ describe('命令の部品の、markdag キーのある文書の 1 行目が文�
     const NOT_TEXT = '1 行目が文章でない項目はタスクにできません';
     const KEYED = '---\nmarkdag:\n---\n';
 
-    it('キーのある文書でも、1 行目が文章でない項目だけなら、原文を変えずに理由を出す (記号を番号付きのリストや見出しの前、コードの中に書かない)', () => {
-        for (const item of ['- 1. a', '-     a', '- # a', '- > a', '1.     a']) {
+    it('キーのある文書でも、1 行目が文章でない項目だけなら、原文を変えずに理由を出す (記号を見出しや HTML のブロックの前、コードの中に書かない)', () => {
+        for (const item of ['- <div>a</div>', '-     a', '- # a', '- > a', '1.     a']) {
             const source = `${KEYED}# R\n\n${item}\n- b\n`;
             const node = nodeById(source, 2);
             const h = harness(source, [node]);
@@ -723,33 +736,32 @@ describe('命令の部品の、markdag キーのある文書の 1 行目が文�
         expect(h.notices).toEqual([]);
     });
 
-    it('名前が HTML のブロックで始まる項目は、キーの有無によらず `\\` を足さずにタスク化とタスク解除を行き来する', () => {
+    it('HTML で始まる名前のタスクは、キーの有無によらず `\\` を足さずに外す。外した項目は HTML のブロックから始まるので、もう 1 度は付けられない', () => {
         for (const [head, name] of [
             ['', 'a'],
             [KEYED, '<div>a</div>'],
         ] as const) {
-            const source = `${head}# R\n\n- <div>a</div>\n- b\n`;
+            const source = `${head}# R\n\n- [ ] <div>a</div>\n- b\n`;
             const node = nodeById(source, 2);
             const h = harness(source, [node]);
             h.commands.toggleTaskMark([node]);
-            expect(h.text(), head).toBe(`${head}# R\n\n- [ ] <div>a</div>\n- b\n`);
-            expect(h.lastNotice(), head).toEqual(info(`「${name}」をタスク化しました`));
-            h.commands.toggleTaskMark([node]);
-            expect(h.text(), head).toBe(source);
+            expect(h.text(), head).toBe(`${head}# R\n\n- <div>a</div>\n- b\n`);
             expect(h.lastNotice(), head).toEqual(info(`「${name}」のタスクを解除しました`));
+            h.commands.toggleTaskMark([node]);
+            expect(h.text(), head).toBe(`${head}# R\n\n- <div>a</div>\n- b\n`);
+            expect(h.lastNotice(), head).toEqual(error(NOT_TEXT));
         }
     });
 });
 
-describe('frontmatter を作る操作で文書の先頭の BOM を外したときのスナックバー', () => {
-    // 詳細を書く、タグを付ける、線を引くなどで frontmatter を新しく作るとき、書き換えの層は BOM を外して知らせ (bom-removed) を返す。
-    // GUI 編集のスナックバーには出さない (使う人が意識するものではないので、BOM のない文書と同じ文にする)
+describe('BOM で始まる文書のスナックバー', () => {
+    // 詳細を書く、タグを付ける、線を引くなどで frontmatter を新しく作っても、BOM は文書の先頭に残り、文は BOM のない文書と同じ
     const BOM = '\u{feff}';
     const SOURCE = `${BOM}# R\n\n- a\n- b\n`;
     const A = { id: 2, refText: 'a' };
     const B = { id: 3, refText: 'b' };
 
-    it('操作ごとの文に BOM のことを出さず、BOM のない文書と同じ文。書き換えの結果の notes には bom-removed が残る', () => {
+    it('操作ごとの文は、BOM のない文書と同じ', () => {
         const ops: EditOp[] = [
             { kind: 'setDetails', node: A, text: 'メモ' },
             { kind: 'setTag', nodes: [A], key: 'k', value: 'v', replaceKey: null },
@@ -760,7 +772,7 @@ describe('frontmatter を作る操作で文書の先頭の BOM を外したと�
             const edited = core.editSource(SOURCE, op);
             const plain = core.editSource(SOURCE.slice(BOM.length), op);
             if (edited.status !== 'edited' || plain.status !== 'edited') throw new Error(`${op.kind} は書き換えるはず`);
-            expect(edited.notes.map((note) => note.code), op.kind).toContain('bom-removed');
+            expect(edited.source, op.kind).toBe(BOM + plain.source);
             const text = editedNotice(op, edited, [], { groupLabel: 'グループ 1' });
             expect(text, op.kind).not.toContain('BOM');
             expect(text, op.kind).toBe(editedNotice(op, plain, [], { groupLabel: 'グループ 1' }));
@@ -770,7 +782,7 @@ describe('frontmatter を作る操作で文書の先頭の BOM を外したと�
     it('線を引く命令で frontmatter を作ったときのスナックバーにも出さない', () => {
         const h = harness(SOURCE, [A]);
         h.commands.addRelation(A, B);
-        expect(h.text().startsWith(BOM)).toBe(false);
+        expect(h.text().startsWith(`${BOM}---\n`)).toBe(true);
         expect(h.notices.length).toBeGreaterThan(0);
         expect(h.notices.every((notice) => !notice.text.includes('BOM')), JSON.stringify(h.notices)).toBe(true);
     });

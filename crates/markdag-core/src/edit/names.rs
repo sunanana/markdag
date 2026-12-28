@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::blocks::{BOM, FirstLine};
+use super::blocks::FirstLine;
 use crate::model::util::js_trim;
 use crate::parse::task::{TaskLineKind, task_mark_at};
 use crate::parse::{LineBlock, line_block, trailing_marks};
@@ -50,7 +50,10 @@ pub(super) fn input_lines(text: &str) -> Vec<&str> {
 pub(super) fn name_line(first: &FirstLine<'_>, name: &str, heading: bool) -> String {
     let lead = name_lead(first);
     let body = escaped(&lead, name, first.rest, heading);
-    format!("{lead}{body}{}{}", first.rest, first.carriage)
+    format!(
+        "{}{lead}{body}{}{}",
+        first.outer, first.rest, first.carriage
+    )
 }
 
 /// 名前の入力の初めの値: 1 行目の本文から、名前の変更の逃がしが足すのと同じ所の `\` を外したもの (外した名前を逃がすと本文に戻る)。
@@ -108,14 +111,18 @@ pub(super) fn input_label(first: &FirstLine<'_>, heading: bool) -> String {
         .unwrap_or_else(|| body.to_string())
 }
 
-// 名前の前に置く行頭。空の項目と空の見出し (印で行が終わる) は、印と本文の間に空白を 1 つ置く。
-// 文書の先頭の BOM だけの行頭 (下線の見出し) は、行頭のない行と同じ
+// 名前の前に置く行頭。空の項目と空の見出し (印で行が終わる) は、印と本文の間に空白を 1 つ置く。空の項目の下の中身は、印のあとの空白の数に
+// よらず、印のあとに空白を 1 つ置いた桁から始まるので、空白が多ければ減らす
 fn name_lead(first: &FirstLine<'_>) -> String {
-    let lead = first.lead.trim_start_matches(BOM);
+    let lead = first.lead;
+    let is_empty_item = first.body.is_empty() && !first.task && !lead.trim_start().starts_with('#');
+    if is_empty_item && !lead.trim_matches([' ', '\t']).is_empty() {
+        return format!("{} ", lead.trim_end_matches([' ', '\t']));
+    }
     if lead.is_empty() || lead.ends_with([' ', '\t']) {
-        first.lead.to_string()
+        lead.to_string()
     } else {
-        format!("{} ", first.lead)
+        format!("{lead} ")
     }
 }
 
@@ -146,8 +153,27 @@ pub(super) fn added_line(lead: &str, name: &str, heading: bool) -> String {
 
 /// 見出しの行頭 lead (`## ` など) と本文のあと rest の間に置く本文 (原文の字) を、名前の変更と同じ逃がしで、その行で同じ名前に読まれるようにしたもの
 /// (印を読まない見出しを ATX の見出しに書き直すとき、印や閉じの記号に読まれる字の前に `\` を置く)
+/// HTML の書き始めは、`#` のあとではブロックに読まれないので逃がさない (逃がすと文字になる)
 pub(super) fn heading_body(lead: &str, body: &str, rest: &str) -> String {
+    // 名前のないタスク
+    if body.is_empty() {
+        return String::new();
+    }
+    if line_block(body) == LineBlock::Html {
+        return with_backslashes(body, &name_escapes(lead, body, true, false));
+    }
     escaped(lead, body, rest, true)
+}
+
+/// 項目の行頭 lead と本文のあと rest の間に置く、別の行にあった本文 (原文の字) を、名前の変更と同じ逃がしで、同じ名前に読まれるようにしたもの
+pub(super) fn joined_body(lead: &str, body: &str, rest: &str) -> String {
+    escaped(lead, body, rest, false)
+}
+
+/// 項目の行頭 lead (タスクの記号まで) のあとに置く、別の行にあった本文 (原文の字) を、同じ名前に読まれるように逃がしたもの。
+/// 記号のあとの字は、どんな書き始めでもブロックに読まれない
+pub(super) fn body_after_mark(lead: &str, body: &str) -> String {
+    with_backslashes(body, &name_escapes(lead, body, false, false))
 }
 
 /// タスクの記号を外して行頭 lead のすぐあとに来る本文 (原文の字) を、同じ名前に読まれるように逃がしたもの。
@@ -160,7 +186,10 @@ pub(super) fn unmarked_body(lead: &str, body: &str, rest: &str, heading: bool) -
         return String::new();
     }
     let mut at: Vec<usize> = Vec::new();
+    // `#` の見出しの本文は、書き始めがどんな字でもブロックに読まれない
+    let atx = lead.trim_start_matches([' ', '\t']).starts_with('#');
     match line_block(body) {
+        _ if atx => {}
         LineBlock::Paragraph | LineBlock::Html => {}
         LineBlock::OrderedList => at.push(body.bytes().take_while(u8::is_ascii_digit).count()),
         LineBlock::Other => at.push(0),
@@ -179,9 +208,30 @@ pub(super) fn unmarked_body(lead: &str, body: &str, rest: &str, heading: bool) -
     with_backslashes(body, &at)
 }
 
+/// 見出しと項目の間で書き直す行の本文 (原文の字) を、新しい行頭 lead と本文のあと rest の間で同じ名前に読まれるようにしたもの。
+/// 変わるのは行頭だけなので、本文の書き始めと、見出しの閉じの記号に読まれる末尾の # の並びのほかには `\` を足さない
+pub(super) fn reshaped_body(lead: &str, body: &str, rest: &str, heading: bool) -> String {
+    let written = unmarked_body(lead, body, rest, heading);
+    let closing = CLOSING_RUN
+        .captures(&written)
+        .and_then(|found| found.get(1));
+    match closing.filter(|_| heading).map(|run| run.start()) {
+        Some(at) => with_backslashes(&written, &[at]),
+        None => written,
+    }
+}
+
+/// 終わりに並ぶ印の形の字を、名前の字に読まれるよう逃がした本文
+pub(super) fn without_marks(body: &str) -> String {
+    let marks = trailing_marks(body);
+    let mut at: Vec<usize> = marks.iter().map(|mark| mark.token.start).collect();
+    at.sort_unstable();
+    with_backslashes(body, &at)
+}
+
 // 行頭 lead と本文のあと rest (空白、見出しの閉じの記号、末尾の印) の間に置く名前を逃がしたもの
 fn escaped(lead: &str, name: &str, rest: &str, heading: bool) -> String {
-    let mut at = name_escapes(lead, name, heading);
+    let mut at = name_escapes(lead, name, heading, true);
     // 行の全体: 名前だけの逃がしを当てても、行頭や後ろの印と合わさってタスクの記号か区切り線に読まれるなら、名前の先頭の字の前
     if !at.contains(&0) {
         let written = with_backslashes(name, &at);
@@ -192,11 +242,12 @@ fn escaped(lead: &str, name: &str, rest: &str, heading: bool) -> String {
     with_backslashes(name, &at)
 }
 
-// 行頭 lead のあとに置く名前だけを読んで逃がす位置 (名前の中のバイトの位置。昇順で重なりなし)
-fn name_escapes(lead: &str, name: &str, heading: bool) -> Vec<usize> {
+// 行頭 lead のあとに置く名前だけを読んで逃がす位置 (名前の中のバイトの位置。昇順で重なりなし)。starts は、名前から行の本文が始まるか
+fn name_escapes(lead: &str, name: &str, heading: bool, starts: bool) -> Vec<usize> {
     let mut at: Vec<usize> = Vec::new();
     // ブロックに化ける書き始め: 番号付きのリストは区切りの字の前、それ以外は先頭の字の前
     match line_block(name) {
+        _ if !starts => {}
         LineBlock::Paragraph => {}
         LineBlock::OrderedList => at.push(name.bytes().take_while(u8::is_ascii_digit).count()),
         LineBlock::Html | LineBlock::Other => at.push(0),
@@ -241,14 +292,13 @@ fn task_from_name(lead: &str, written: &str, rest: &str, heading: bool) -> bool 
     } else {
         TaskLineKind::Item
     };
-    let lead = lead.trim_start_matches(BOM);
     task_mark_at(&format!("{lead}{written}{rest}"), kind).is_some()
         && task_mark_at(&format!("{lead}x"), kind).is_none()
 }
 
 // 字下げを外した行頭と名前 (written) が区切り線に読まれるか (`- --`、`* **`)。末尾の印は解析が行から外して読むので見ない
 fn thematic_break(lead: &str, written: &str) -> bool {
-    let lead = lead.trim_start_matches(BOM).trim_start_matches([' ', '\t']);
+    let lead = lead.trim_start_matches([' ', '\t']);
     THEMATIC_BREAK.is_match(&format!("{lead}{written}"))
 }
 

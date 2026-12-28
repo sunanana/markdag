@@ -15,7 +15,7 @@ const toLf = (text: string): string => text.replace(/\r\n?/g, '\n');
 
 // frontmatter の markdag の下の $ref を、書かれた順に取り出す
 function refsOf(markdown: string, key: 'types' | 'hooks' | 'icons'): string[] {
-    const body = /^---\r?\n([\s\S]*?)\n---\r?\n/.exec(markdown)?.[1];
+    const body = /^\uFEFF*---\r?\n([\s\S]*?)\n---\r?\n/.exec(markdown)?.[1];
     let frontmatter: unknown;
     try {
         frontmatter = body === undefined ? undefined : parseYaml(toLf(body));

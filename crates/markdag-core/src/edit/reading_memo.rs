@@ -9,9 +9,10 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::parse::{
-    BlockTag, DetailSource, ParseWithBlockTagsResult, parse_beside, parse_with_block_tags,
+    Beside, BlockTag, DetailSource, Known, Leaf, ParseWithBlockTagsResult, SetAsideNode, Wrapper,
+    WrittenHead, parse_beside, parse_with_block_tags,
 };
-use crate::types::ParsedDocument;
+use crate::types::{LineRange, ParsedDocument};
 
 /// 覚えておく原文の数
 const RECENT: usize = 4;
@@ -25,6 +26,12 @@ pub(super) struct Reading {
     pub(super) list_numbers: Arc<Vec<Option<u64>>>,
     pub(super) lists: Arc<Vec<Option<u32>>>,
     pub(super) quotes: Arc<Vec<Option<DetailSource>>>,
+    pub(super) editable_quotes: Arc<Vec<Vec<LineRange>>>,
+    pub(super) heads: Arc<Vec<WrittenHead>>,
+    pub(super) wrapper_of: Arc<Vec<Option<u32>>>,
+    pub(super) wrappers: Arc<Vec<Wrapper>>,
+    pub(super) before_heading: Arc<Vec<SetAsideNode>>,
+    pub(super) leaves: Arc<Vec<Leaf>>,
 }
 
 #[derive(Default)]
@@ -83,6 +90,12 @@ fn read_whole(source: &str) -> Reading {
         list_numbers,
         lists,
         quotes,
+        editable_quotes,
+        heads,
+        wrapper_of,
+        wrappers,
+        before_heading,
+        leaves,
     } = parse_with_block_tags(source);
     Reading {
         parsed: Arc::new(parsed),
@@ -90,6 +103,12 @@ fn read_whole(source: &str) -> Reading {
         list_numbers: Arc::new(list_numbers),
         lists: Arc::new(lists),
         quotes: Arc::new(quotes),
+        editable_quotes: Arc::new(editable_quotes),
+        heads: Arc::new(heads),
+        wrapper_of: Arc::new(wrapper_of),
+        wrappers: Arc::new(wrappers),
+        before_heading: Arc::new(before_heading),
+        leaves: Arc::new(leaves),
     }
 }
 
@@ -98,10 +117,32 @@ fn read_beside(source: &str) -> Option<Reading> {
     let reading = MEMO.with_borrow(|memo| {
         let recent = memo.as_ref()?.recent.iter().rev();
         recent.into_iter().find_map(|(text, known)| {
-            let (parsed, quotes) = parse_beside(source, text, &known.parsed, &known.quotes)?;
+            let beside = Known {
+                parsed: &known.parsed,
+                quotes: &known.quotes,
+                editable_quotes: &known.editable_quotes,
+                heads: &known.heads,
+                wrappers: &known.wrappers,
+                before_heading: &known.before_heading,
+                leaves: &known.leaves,
+            };
+            let Beside {
+                parsed,
+                quotes,
+                editable_quotes,
+                heads,
+                wrappers,
+                before_heading,
+                leaves,
+            } = parse_beside(source, text, beside)?;
             Some(Reading {
                 parsed: Arc::new(parsed),
                 quotes: Arc::new(quotes),
+                editable_quotes: Arc::new(editable_quotes),
+                heads: Arc::new(heads),
+                wrappers: Arc::new(wrappers),
+                before_heading: Arc::new(before_heading),
+                leaves: Arc::new(leaves),
                 ..known.clone()
             })
         })

@@ -14,7 +14,7 @@
 //    コメント、アンカー、別名、タグ、明示のキー、一覧の中の 1 組の写像を含むブロックは flow-style のまま (細部 20、21)
 // 7. block-scalar: relations の kind の値が | や > の複数行の文字なら、空でない行ごとに 1 項目の一覧に書き直してから書く (細部 22)
 // 8. line-endings: 単独の \r を、文書の最初の \n の改行 (\n がなければ \n) にそろえてから書く (細部 23)
-// 9. bom: BOM のすぐあとが --- の行の文書で markdag: を足す操作は、BOM を外してから書く。note は bom-removed (細部 24)
+// 9. bom: BOM のあとの frontmatter も読み、markdag: を足す操作は、BOM を残してそこに書く
 // 書き直して通したことは新しい note で知らせない (細部 28)。断るままのもの (ambiguous-reference、frontmatter-invalid、block-node、
 // 名前が変わる 2 行以上の下線の見出し、書き直せないフロー形式) は守りのテストで見る。
 // 書いた原文 (行) と、読み直したときの木と frontmatter の値 (図の見え方) の両方を見る。
@@ -803,17 +803,14 @@ fn assert_join_new(result: &Value, chosen: Target) {
 }
 
 #[test]
-fn edit_rewrite_b096_join_into_new_appends_an_item_to_the_container_list() {
-    // b096 の頁の案: 最後の始点 (公開) を含む最上位の枝は容器 5 なので、そのリストの最後 (運用のあと) に項目として足す
+fn edit_rewrite_b096_join_into_new_adds_an_item_after_the_last_source() {
+    // 最後の始点 (公開) を含む最上位の枝の次に、同じリストの項目として足す。1 計画 / 2 設計 / 3 実装 / 4 公開 / 5 運用
     let source = b096("- 公開\n- 運用\n");
-    for id in [2, 5] {
-        assert_eq!(inspect(&source, (id, ""))["kind"], json!("list"));
-    }
-    let expected = "---\nmarkdag:\n    relations:\n        join:\n            - 設計 & 公開 --> 合流\n---\n\n# 計画\n\n- 設計\n- 実装\n\n段落\n\n- 公開\n- 運用\n- 合流\n";
-    assert_edges(expected, &[(3, 8, "join"), (6, 8, "join")]);
-    assert_eq!(node_of(expected, 8).parent, Some(5), "{expected:?}");
+    let expected = "---\nmarkdag:\n    relations:\n        join:\n            - 設計 & 公開 --> 合流\n---\n\n# 計画\n\n- 設計\n- 実装\n\n段落\n\n- 公開\n- 合流\n- 運用\n";
+    assert_edges(expected, &[(2, 5, "join"), (4, 5, "join")]);
+    assert_eq!(node_of(expected, 5).parent, Some(1), "{expected:?}");
     // 細部 10: 最後の始点は渡した順でなく文書の順
-    for sources in [[(3, "設計"), (6, "公開")], [(6, "公開"), (3, "設計")]] {
+    for sources in [[(2, "設計"), (4, "公開")], [(4, "公開"), (2, "設計")]] {
         let result = join_into_new(&source, &sources, "合流");
         let after = applied(&source, &result);
         assert_eq!(body_of(&after), body_of(expected), "{sources:?}: {result}");
@@ -822,59 +819,67 @@ fn edit_rewrite_b096_join_into_new_appends_an_item_to_the_container_list() {
             items == json!(["設計 & 公開 --> 合流"]) || items == json!(["公開 & 設計 --> 合流"]),
             "{after:?}"
         );
-        assert_edges(&after, &[(3, 8, "join"), (6, 8, "join")]);
-        assert_join_new(&result, (8, "合流"));
+        assert_edges(&after, &[(2, 5, "join"), (4, 5, "join")]);
+        assert_join_new(&result, (5, "合流"));
     }
 
-    // 最後の始点が前のリストにあれば、前のリストの最後 (段落の前) に足す
-    let result = join_into_new(&source, &[(3, "設計"), (4, "実装")], "合流");
+    // 最後の始点が前のリストにあれば、前のリスト (段落の前) に足す
+    let result = join_into_new(&source, &[(2, "設計"), (3, "実装")], "合流");
     let after = applied(&source, &result);
     assert_eq!(
         body_of(&after),
         "\n# 計画\n\n- 設計\n- 実装\n- 合流\n\n段落\n\n- 公開\n- 運用\n",
         "{result}"
     );
-    assert_eq!(node_of(&after, 5).parent, Some(2), "{after:?}");
-    assert_edges(&after, &[(3, 5, "join"), (4, 5, "join")]);
-    assert_join_new(&result, (5, "合流"));
+    assert_eq!(node_of(&after, 4).parent, Some(1), "{after:?}");
+    assert_edges(&after, &[(2, 4, "join"), (3, 4, "join")]);
+    assert_join_new(&result, (4, "合流"));
 
-    // 始点が入れ子のリストの中でも、足すのは最上位の枝 (容器) のリスト。6 公開 / 7 公開の準備 / 8 運用
+    // 始点が入れ子のリストの中でも、足すのは最上位の枝の次。4 公開 / 5 公開の準備 / 6 運用
     let source = b096("- 公開\n    - 公開の準備\n- 運用\n");
-    let result = join_into_new(&source, &[(3, "設計"), (7, "公開の準備")], "合流");
+    let result = join_into_new(&source, &[(2, "設計"), (5, "公開の準備")], "合流");
     let after = applied(&source, &result);
     assert_eq!(
         body_of(&after),
-        "\n# 計画\n\n- 設計\n- 実装\n\n段落\n\n- 公開\n    - 公開の準備\n- 運用\n- 合流\n",
+        "\n# 計画\n\n- 設計\n- 実装\n\n段落\n\n- 公開\n    - 公開の準備\n- 合流\n- 運用\n",
         "{result}"
     );
-    assert_eq!(node_of(&after, 9).parent, Some(5), "{after:?}");
-    assert_edges(&after, &[(3, 9, "join"), (7, 9, "join")]);
-    assert_join_new(&result, (9, "合流"));
+    assert_eq!(node_of(&after, 6).parent, Some(1), "{after:?}");
+    assert_edges(&after, &[(2, 6, "join"), (5, 6, "join")]);
+    assert_join_new(&result, (6, "合流"));
 }
 
 #[test]
-fn edit_rewrite_b096_the_added_item_follows_the_last_item_of_the_list() {
-    // 細部 11: 容器に子を足すのと同じ形。番号付きは最後の番号 + 1、最後の項目がタスクなら [ ]、印は最後の項目の印
-    for (second, added, new_ref) in [
-        ("1. 公開\n2. 運用\n", "3. 合流", "3. 合流"),
-        ("- [ ] 公開\n- [x] 運用\n", "- [ ] 合流", "合流"),
-        ("* 公開\n* 運用\n", "* 合流", "合流"),
+fn edit_rewrite_b096_the_added_item_has_the_shape_of_the_branch() {
+    // 細部 11: 兄弟を足すのと同じ形。番号付きは枝の番号 + 1 で後ろを振り直し、枝がタスクなら [ ]、印は枝の印
+    for (second, expected, new_ref) in [
+        (
+            "1. 公開\n2. 運用\n",
+            "1. 公開\n2. 合流\n3. 運用\n",
+            "2. 合流",
+        ),
+        (
+            "- [x] 公開\n- [ ] 運用\n",
+            "- [x] 公開\n- [ ] 合流\n- [ ] 運用\n",
+            "合流",
+        ),
+        ("* 公開\n* 運用\n", "* 公開\n* 合流\n* 運用\n", "合流"),
     ] {
         let source = b096(second);
-        let first = node_of(&source, 6).ref_text;
-        let result = join_into_new(&source, &[(3, "設計"), (6, &first)], "合流");
+        let first = node_of(&source, 4).ref_text;
+        let result = join_into_new(&source, &[(2, "設計"), (4, &first)], "合流");
         let after = applied(&source, &result);
         assert_eq!(
             body_of(&after),
-            format!("\n# 計画\n\n- 設計\n- 実装\n\n段落\n\n{second}{added}\n"),
+            format!("\n# 計画\n\n- 設計\n- 実装\n\n段落\n\n{expected}"),
             "{second:?}: {result}"
         );
-        let joined = node_of(&after, 8);
+        let joined = node_of(&after, 5);
         assert_eq!(joined.ref_text, new_ref, "{after:?}");
-        assert_eq!(joined.parent, Some(5), "{after:?}");
-        assert_eq!(nodes_of(&after).len(), 8, "{after:?}");
-        assert_edges(&after, &[(3, 8, "join"), (6, 8, "join")]);
-        assert_join_new(&result, (8, new_ref));
+        assert_eq!(joined.parent, Some(1), "{after:?}");
+        assert_eq!(nodes_of(&after).len(), 6, "{after:?}");
+        assert_edges(&after, &[(2, 5, "join"), (4, 5, "join")]);
+        assert_join_new(&result, (5, new_ref));
     }
 }
 
@@ -1124,27 +1129,33 @@ fn edit_rewrite_move_an_item_with_only_details_under_a_heading_writes_heading_de
 }
 
 #[test]
-fn edit_rewrite_move_an_item_with_continuation_under_a_heading_is_still_heading_details() {
-    // 変えない (メインの決定の細部 18): 続きの段落を持つ項目は heading-details で断る (見出しの下の段落は読まれず、図から消えるため)
-    for (source, moved) in [
+fn edit_rewrite_move_an_item_with_continuation_under_a_heading_keeps_the_item() {
+    // 続きの段落を持つ項目は、見出しの下の段落は図に出ないので、見出しに書き直さず項目のまま置く
+    for (source, moved, expected) in [
         (
             "# R\n## A\n### A1\n## B\n- y\n\n  続き\n".to_string(),
             (5, "y"),
+            "# R\n## A\n\n- y\n\n  続き\n\n### A1\n## B\n".to_string(),
         ),
         (
             "# R\n## A\n### A1\n## B\n- y\n  続き\n".to_string(),
             (5, "y"),
+            "# R\n## A\n\n- y\n  続き\n\n### A1\n## B\n".to_string(),
         ),
         (
             format!("{MD}# R\n## A\n## B\n- y\n  続き\n    > 詳細\n"),
             (4, "y"),
+            format!("{MD}# R\n## A\n- y\n  続き\n    > 詳細\n## B\n"),
         ),
     ] {
-        assert_reason(
-            &move_node(&source, moved, (2, "A")),
-            "refused",
-            "heading-details",
-            &source,
+        let before = node_of(&source, moved.0);
+        let after = applied(&source, &move_node(&source, moved, (2, "A")));
+        assert_eq!(after, expected, "{source:?}");
+        let now = node_of(&after, 3);
+        assert!(now.html.contains("続き"), "{after:?}");
+        assert_eq!(
+            (now.parent, now.ref_text, now.details.is_some()),
+            (Some(2), before.ref_text, before.details.is_some())
         );
     }
 }
@@ -1942,48 +1953,45 @@ fn edit_rewrite_line_endings_do_not_write_when_the_op_changes_nothing_or_is_refu
     );
 }
 
-// ==== 9. bom: BOM のすぐあとが --- の行の文書は BOM を外してから書く ====
+// ==== 9. bom: BOM のあとの frontmatter も読み、BOM を残して書く ====
 
 #[test]
-fn edit_rewrite_bom_right_before_a_fence_is_removed_and_the_frontmatter_written() {
-    // 細部 24: BOM を外すとその frontmatter が読まれる。markdag キーがあればそこに書き、なければ markdag: を足す。note は bom-removed
+fn edit_rewrite_bom_right_before_a_fence_stays_and_the_frontmatter_is_written() {
+    // markdag キーがあればそこに書き、なければ markdag: を足す
     let source = "\u{feff}---\nmarkdag:\n---\n# R\n- a\n";
     let result = group_nodes(source, &[(2, "a")]);
     assert_eq!(
         applied(source, &result),
-        format!("---\nmarkdag:\n{}---\n# R\n- a %group1\n", new_groups(1)),
+        format!(
+            "\u{feff}---\nmarkdag:\n{}---\n# R\n- a %group1\n",
+            new_groups(1)
+        ),
         "{result}"
     );
-    assert_notes(&result, &["bom-removed"]);
+    assert_notes(&result, &[]);
 
     let source = "\u{feff}---\nmarkdag:\n---\n# R\n- a\n- b\n";
-    let expected = "---\nmarkdag:\n    relations:\n        depends:\n            - a --> b\n---\n# R\n- a\n- b\n";
+    let expected = "\u{feff}---\nmarkdag:\n    relations:\n        depends:\n            - a --> b\n---\n# R\n- a\n- b\n";
     assert_edges(expected, &[(2, 3, "depends")]);
     let result = add_relation(source, (2, "a"), (3, "b"));
-    assert_rewritten(
-        source,
-        &result,
-        expected,
-        &selected_edge(2, 3),
-        &["bom-removed"],
-    );
+    assert_rewritten(source, &result, expected, &selected_edge(2, 3), &[]);
 
     let source = "\u{feff}---\ntitle: T\n---\n# R\n- a\n";
     let result = set_details(source, (2, "a"), "d");
     assert_rewritten(
         source,
         &result,
-        "---\ntitle: T\nmarkdag:\n---\n# R\n- a\n    > d\n",
+        "\u{feff}---\ntitle: T\nmarkdag:\n---\n# R\n- a\n    > d\n",
         &selected_nodes(&[(2, "a")]),
-        &["bom-removed", "markdag-added"],
+        &["markdag-added"],
     );
     let result = set_tag(source, &[(2, "a")], "k", Some("v"));
     assert_rewritten(
         source,
         &result,
-        "---\ntitle: T\nmarkdag:\n---\n# R\n- a #k:v\n",
+        "\u{feff}---\ntitle: T\nmarkdag:\n---\n# R\n- a #k:v\n",
         &selected_nodes(&[(2, "a")]),
-        &["bom-removed", "markdag-added"],
+        &["markdag-added"],
     );
 
     // CRLF の文書
@@ -1992,37 +2000,30 @@ fn edit_rewrite_bom_right_before_a_fence_is_removed_and_the_frontmatter_written(
     assert_rewritten(
         source,
         &result,
-        "---\r\ntitle: T\r\nmarkdag:\r\n---\r\n# R\r\n- a #k:v\r\n",
+        "\u{feff}---\r\ntitle: T\r\nmarkdag:\r\n---\r\n# R\r\n- a #k:v\r\n",
         &selected_nodes(&[(2, "a")]),
-        &["bom-removed", "markdag-added"],
+        &["markdag-added"],
     );
 }
 
 #[test]
-fn edit_rewrite_bom_removal_selects_nodes_as_read_after_removal() {
-    // BOM を外すと markdag キーが効き、「a #k」は名前 a とタグ k に読まれる。markdag: を足したときと同じく、外したあとの原文で
-    // ノードの対応を取り、選ぶのは書き換えたあとの原文のノード
+fn edit_rewrite_bom_does_not_hide_the_marks_after_it() {
+    // BOM のあとの markdag キーが効くので、「a #k」は名前 a とタグ k に読まれる
     let source = "\u{feff}---\nmarkdag:\n---\n# R\n- a #k\n";
-    assert_target(source, (2, "a #k"));
-    let expected = "---\nmarkdag:\n---\n# R\n- a #k #x:v\n";
+    assert_target(source, (2, "a"));
+    let expected = "\u{feff}---\nmarkdag:\n---\n# R\n- a #k #x:v\n";
     assert_eq!(
         tags_of(expected, 2),
         [tag("k", &[]), tag("x", &["v"])],
         "{expected:?}"
     );
-    let result = set_tag(source, &[(2, "a #k")], "x", Some("v"));
-    assert_rewritten(
-        source,
-        &result,
-        expected,
-        &selected_nodes(&[(2, "a")]),
-        &["bom-removed"],
-    );
+    let result = set_tag(source, &[(2, "a")], "x", Some("v"));
+    assert_rewritten(source, &result, expected, &selected_nodes(&[(2, "a")]), &[]);
 }
 
 #[test]
 fn edit_rewrite_bom_stays_for_ops_that_do_not_add_markdag() {
-    // 変えない (細部 24): markdag: を足さない操作では BOM を行頭のまま残す
+    // markdag: を足さない操作でも BOM は行頭のまま残る
     let source = "\u{feff}---\ntitle: T\n---\n# R\n- a\n";
     let result = rename_node(source, (2, "a"), "x");
     assert_eq!(

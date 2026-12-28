@@ -636,7 +636,6 @@ pub enum EditNoteCode {
     IdAdded,
     MarkdagAdded,
     FrontmatterAdded,
-    BomRemoved,
 }
 str_enum_impl!(EditNoteCode {
     RelationsRemoved => "relations-removed",
@@ -646,7 +645,6 @@ str_enum_impl!(EditNoteCode {
     IdAdded => "id-added",
     MarkdagAdded => "markdag-added",
     FrontmatterAdded => "frontmatter-added",
-    BomRemoved => "bom-removed",
 });
 
 /// 書き換えに添える知らせ。message は日本語の 1 文
@@ -746,21 +744,19 @@ pub enum EditSourceResult {
     },
 }
 
-/// 書き換えの側から見たノードの種類。root は原文の行を持たないルート、list は容器 (ul / ol)、block は表とコードと画像
+/// 書き換えの側から見たノードの種類。root は原文の行を持たないルート、block は表とコードと画像
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NodeKind {
     Heading,
     Item,
     Root,
-    List,
     Block,
 }
 str_enum_impl!(NodeKind {
     Heading => "heading",
     Item => "item",
     Root => "root",
-    List => "list",
     Block => "block",
 });
 

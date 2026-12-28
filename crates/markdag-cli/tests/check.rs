@@ -110,6 +110,26 @@ fn types_ref_is_resolved_from_the_document_not_the_working_directory() {
 }
 
 #[test]
+fn a_ref_after_a_bom_is_read() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    write(
+        dir.path(),
+        "types.yaml",
+        "level:\n    type: enum\n    values: [low, high]\n",
+    );
+    let text = "---\nmarkdag:\n    types:\n        $ref: ./types.yaml\n    tags:\n        keys:\n            lv:\n                type: level\n---\n# Root\n\n## A #lv:mid\n";
+    for bom in ["", "\u{feff}"] {
+        let doc = write(dir.path(), "doc.md", &format!("{bom}{text}"));
+        markdag()
+            .arg("check")
+            .arg(&doc)
+            .assert()
+            .code(0)
+            .stdout("warning tag-type 12:6 「A」の #lv:mid: low / high のどれかで書きます\n");
+    }
+}
+
+#[test]
 fn hooks_are_not_loaded_and_reported_as_info() {
     markdag()
         .args(["check", "docs/examples/hooks.md"])

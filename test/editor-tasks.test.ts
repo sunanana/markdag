@@ -7,7 +7,7 @@
 //   タスク化か解除かは残りで決める。残りがなければ書き換えない (null)
 // - 読み取りだけのグループのノードだけのとき (lockedTaskOf): しようとした操作 (1 つでもタスクでないものがあればタスク化、全部タスクなら解除) と、そのグループ
 // - 読み取りだけのグループの引き方 (taskLocksOf): 文書の markdag.rules.taskToggle.readonlyGroups と、親から受け継いだ所属 (0.12.1 の規則と同じ)
-// - タスクにできるか (canBeTask): 自分の行を持つ見出しと項目。名前が空の項目、表、コード、リストの入れ物、自分の行を持たないルートはできない
+// - タスクにできるか (canBeTask): 自分の行を持つ見出しと項目。名前が空の項目、表、コード、自分の行を持たないルートはできない
 // - ノードの左のチェックを出すノードの条件 (選んだ 1 つが、タスクにできて、タスクでなく、読み取りだけのグループに入らない)
 // - 操作の組み立て (toggleTaskMarkOp) と、EditOp の型が markdag と markdag/core の入口から同じ形で出ること
 // 帯のボタン、ヒント、命令の部品 (書き換えとスナックバーの文) は editor-tasks-ui、原文の書き換えの形は Rust の edit_task_mark が受け持つ。
@@ -180,11 +180,7 @@ describe('タスクにできるか (canBeTask): spec.md「タスクにできる�
         expect(canBeTask(null)).toBe(false);
     });
 
-    it('リストの入れ物、コード、自分の行を持たないルートはできない', () => {
-        const containers = '# 二つのリスト\n\n- 赤\n- 青\n\n1. 一号\n2. 二号\n';
-        const container = core.parseDocument(containers).nodes.find((node) => node.refText === '赤')!.parent!;
-        expect(canBeTask(core.inspectNode(containers, { id: container, refText: '' }))).toBe(false);
-
+    it('コード、自分の行を持たないルートはできない', () => {
         const code = '# R\n\n## 控え\n\n```\nmemo\n```\n';
         const block = core.parseDocument(code).nodes.find((node) => node.parent === 2)!;
         expect(canBeTask(core.inspectNode(code, { id: block.id, refText: block.refText }))).toBe(false);
@@ -320,7 +316,7 @@ describe('ノードの左のチェックを出すノード: spec.md「案 3」(�
 
 describe('1 行目が文章でない項目と、外すと HTML のブロックとして読まれるタスク (レビューの B-01、A-02、B-02、B-03、A-01)', () => {
     // markdag キーのない文書。2 [ ] <div>d</div> の下線の見出し (外すと HTML のブロックが下線の行を飲み込む) / 3 a (印のあとの空白が 5 つ) /
-    // 4 見出しの項目 / 5 1 行目が空で 2 行目に名前 / 6 b / 7 [x] c
+    // 4 見出しの項目 / 5 1 行目が空で 2 行目に名前 (2 行をつないで付けられる) / 6 b / 7 [x] c
     const PLAIN = '# R\n\n[ ] <div>d</div>\n---\n\n-     a\n- # 見出し\n-\n  空のあと\n- b\n- [x] c\n';
     const plainOf = (node: NodeTarget): TaskFacts | null => core.inspectNode(PLAIN, node);
     const plain = (id: number): NodeTarget => {
@@ -330,18 +326,23 @@ describe('1 行目が文章でない項目と、外すと HTML のブロック�
     };
     const [HTML, CODE, HEADING, SECOND_LINE, B, C] = [2, 3, 4, 5, 6, 7].map(plain) as [NodeTarget, NodeTarget, NodeTarget, NodeTarget, NodeTarget, NodeTarget];
 
-    it('文書の前提: 図の名前があり、1 行目が文章でない 3 つはタスクでなく、外すと HTML になるノードはタスク', () => {
+    it('文書の前提: 図の名前があり、1 行目が文章でない 2 つと 2 行目に名前のある項目はタスクでなく、外すと HTML になるノードはタスク', () => {
         expect([CODE, HEADING, SECOND_LINE, B, C, HTML].map((node) => node.refText)).toEqual(['a', '見出し', '空のあと', 'b', 'c', 'd']);
         for (const node of [CODE, HEADING, SECOND_LINE]) expect(plainOf(node)?.task, node.refText).toBe(false);
         expect(plainOf(HTML)?.task).toBe(true);
     });
 
     it('1 行目が文章でない項目はタスクにできない (チェックを出さない、帯のボタンは無効)。事実の canToggleTask が false', () => {
-        for (const node of [CODE, HEADING, SECOND_LINE]) {
+        for (const node of [CODE, HEADING]) {
             expect(plainOf(node)?.canToggleTask, node.refText).toBe(false);
             expect(canBeTask(plainOf(node)), node.refText).toBe(false);
             expect(taskPlan([node], plainOf), node.refText).toBeNull();
         }
+    });
+
+    it('1 行目が空で 2 行目に名前のある項目は、タスクにできる', () => {
+        expect(plainOf(SECOND_LINE)?.canToggleTask).toBe(true);
+        expect(taskPlan([SECOND_LINE], plainOf)).toMatchObject({ adding: true, written: [SECOND_LINE], skipped: 0 });
     });
 
     it('外すと HTML のブロックとして読まれるタスクは、タスクとして数えるが外せない (1 つだけなら書き換えない)', () => {
@@ -351,7 +352,7 @@ describe('1 行目が文章でない項目と、外すと HTML のブロック�
     });
 
     it('2 つ以上なら、そのノードだけをスキップの数に数え、残りを書く (全体を断らない)', () => {
-        expect(taskPlan([CODE, HEADING, SECOND_LINE, B], plainOf)).toMatchObject({ adding: true, written: [B], skipped: 3, locked: [] });
+        expect(taskPlan([CODE, HEADING, B], plainOf)).toMatchObject({ adding: true, written: [B], skipped: 2, locked: [] });
         // 外せないタスクとタスクなら、外せるタスクだけを外す
         expect(taskPlan([HTML, C], plainOf)).toMatchObject({ adding: false, written: [C], skipped: 1, locked: [] });
         // タスクでないノードがあればタスク化で、外せないタスクは状態のまま (スキップに数えない)
@@ -369,8 +370,8 @@ describe('1 行目が文章でない項目と、外すと HTML のブロック�
     });
 });
 
-describe('1 行目が文章でない項目は markdag キーの有無によらず、名前が HTML のブロックで始まる項目はその例外', () => {
-    // markdag キーのある文書。2 1. a (番号付きのリストで始まる) / 3 b (印のあとの空白が 5 つ) / 4 # c (見出しで始まる) / 5 <div>d</div> /
+describe('1 行目が文章でない項目は markdag キーの有無によらない', () => {
+    // markdag キーのある文書。2 1. a (箇条の中の番号付きの項目) / 3 b (印のあとの空白が 5 つ) / 4 # c (見出しで始まる) / 5 <div>d</div> /
     // 6 [ ] <div>e</div> / 7 f
     const KEYED = '---\nmarkdag:\n---\n# R\n\n- 1. a\n-     b\n- # c\n- <div>d</div>\n- [ ] <div>e</div>\n- f\n';
     // markdag キーのない文書。2 d (<div>d</div>) / 3 [ ] e (<div>e</div>) / 4 f
@@ -389,22 +390,22 @@ describe('1 行目が文章でない項目は markdag キーの有無によら�
     });
 
     it('キーのある文書でも、1 行目が文章でない項目はタスクにできない (チェックを出さない、帯のボタンは無効)。事実の canToggleTask が false', () => {
-        for (const node of [NUMBERED, CODE, HEADING]) {
+        for (const node of [CODE, HEADING, DIV]) {
             expect(factsIn(KEYED)(node)?.canToggleTask, node.refText).toBe(false);
             expect(canBeTask(factsIn(KEYED)(node)), node.refText).toBe(false);
             expect(taskPlan([node], factsIn(KEYED)), node.refText).toBeNull();
             expect(blockedAdding([node], factsIn(KEYED), NO_LOCK), node.refText).toBe(true);
         }
-        expect(taskPlan([NUMBERED, CODE, HEADING, F], factsIn(KEYED))).toMatchObject({ adding: true, written: [F], skipped: 3, locked: [] });
+        expect(taskPlan([NUMBERED, CODE, HEADING, DIV, F], factsIn(KEYED))).toMatchObject({ adding: true, written: [NUMBERED, F], skipped: 3, locked: [] });
     });
 
-    it('名前が HTML のブロックで始まる項目は、キーの有無によらずタスク化もタスク解除もできる', () => {
+    it('HTML のブロックで始まる項目はタスク化できず、HTML で始まる名前のタスクはタスク解除できる。キーの有無によらない', () => {
         for (const [source, plain, task] of [
             [KEYED, DIV, DIV_TASK],
             [PLAIN, nodeIn(PLAIN, 2), nodeIn(PLAIN, 3)],
         ] as const) {
-            expect(factsIn(source)(plain)?.canToggleTask, source).toBe(true);
-            expect(taskPlan([plain], factsIn(source)), source).toMatchObject({ adding: true, written: [plain], skipped: 0 });
+            expect(factsIn(source)(plain)?.canToggleTask, source).toBe(false);
+            expect(taskPlan([plain], factsIn(source)), source).toBeNull();
             expect(factsIn(source)(task)?.canToggleTask, source).toBe(true);
             expect(taskPlan([task], factsIn(source)), source).toMatchObject({ adding: false, written: [task], skipped: 0 });
         }

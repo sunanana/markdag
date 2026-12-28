@@ -4,18 +4,19 @@
 // 定義だけを作る (defineGroup)、あとから入れる (addToGroup)、名前と色と枠の有無を変える (renameGroup、setGroupColor、
 // setGroupBoundary)、解除する (ungroup。全部のノードの印と定義を外し、ノードは残す) も受け持つ。
 // 印を付けるのは、ルートと、もう入っているノードと、選んだほかのノードの配下を除いたノード。印を読まない見出し (下線の見出しと
-// 行頭に空白のある見出し) は ATX の見出しに書き直してから付ける。印を書けないノード (容器、表とコードと画像、書き直すと名前が変わる見出し) が
+// 行頭に空白のある見出し) は ATX の見出しに書き直し、中の項目と行を分け合う外側の項目は自分だけの行に分けてから付ける。印を書けないノード (行のないルート、表とコードと画像、書き直すと名前が変わる見出し) が
 // 残れば全体を断る。
 // 書き換えたあとの原文を解析し直し、本文の形が変わらず、グループの定義と所属がねらいどおり (印を付けたノードと配下だけが新しく入る)
-// に読まれることを確かめる。リストの容器と 1 行目を分け合う最初の項目も、その行の印は項目だけが読む (容器は読まない) ので、ほかの項目と同じく印を付ける。
+// に読まれることを確かめる
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::blocks::{ParsedSource, display_name, model_of};
+use super::blocks::{FirstLine, ParsedSource, display_name, model_of};
+use super::first_line::close_gaps;
 use super::frontmatter::{
     MapAppend, Marking, remove_value, set_value, split_key_line, value_at, writes_direction,
     yaml_value,
 };
-use super::headings::with_atx_headings;
+use super::headings::with_markable_lines;
 use super::lines::{LinePlan, composed, split_carriage};
 use super::names::normalize_label;
 use super::verify::{Correspondence, Expectation, keeps_structure, target_of};
@@ -58,7 +59,7 @@ pub(super) fn group_nodes(source: &str, targets: &[NodeTarget]) -> EditSourceRes
         );
     }
     // 印を読まない見出しは、ATX の見出しに書き直した原文で印を付ける
-    if let Some(result) = with_atx_headings(source, &before, &marked_nodes, |text| {
+    if let Some(result) = with_markable_lines(source, &before, &marked_nodes, |text| {
         group_nodes(text, targets)
     }) {
         return result;
@@ -66,7 +67,7 @@ pub(super) fn group_nodes(source: &str, targets: &[NodeTarget]) -> EditSourceRes
     if let Err(result) = markable(&before, &marked_nodes) {
         return result;
     }
-    let marking = match Marking::of(source, &before) {
+    let marking = match Marking::of(source, &before, &marked_nodes) {
         Ok(marking) => marking,
         Err(result) => return result,
     };
@@ -100,7 +101,7 @@ pub(super) fn group_nodes(source: &str, targets: &[NodeTarget]) -> EditSourceRes
 /// メンバーのいないグループ (定義だけ) を作る。グループを選び、名前の入力を開く
 pub(super) fn define_group(source: &str) -> EditSourceResult {
     let before = ParsedSource::read(source);
-    let marking = match Marking::of(source, &before) {
+    let marking = match Marking::of(source, &before, &[]) {
         Ok(marking) => marking,
         Err(result) => return result,
     };
@@ -144,7 +145,7 @@ pub(super) fn add_to_group(source: &str, group: &str, targets: &[NodeTarget]) ->
             "選んだノードはどれも、もうグループに入っているか、グループに入れないルートなので、変えるところがありません",
         );
     }
-    if let Some(result) = with_atx_headings(source, &before, &marked_nodes, |text| {
+    if let Some(result) = with_markable_lines(source, &before, &marked_nodes, |text| {
         add_to_group(text, group, targets)
     }) {
         return result;
@@ -273,7 +274,7 @@ pub(super) fn set_group_direction(
     let path = ["markdag", "groups", group, "direction"];
     let written = value_at(&before.parsed.frontmatter, &path);
     // markdag キーのない文書では本文の %印が読まれないので、キーを足した原文でグループを探す
-    let marking = match Marking::of(source, &before) {
+    let marking = match Marking::of(source, &before, &[]) {
         Ok(marking) => marking,
         Err(result) => return result,
     };
@@ -580,11 +581,11 @@ fn markable(read: &ParsedSource<'_>, nodes: &[&OutlineNode]) -> Result<(), EditS
                     ),
                 ));
             }
-            NodeKind::List | NodeKind::Root => {
+            NodeKind::Root => {
                 return Err(refused(
                     EditReasonCode::NoSourceLine,
                     &format!(
-                        "「{name}」は原文に印を書く行を持たない (リストの入れ物か、行のないルート) ので、グループに入れられません"
+                        "「{name}」は原文に印を書く行を持たない (行のないルート) ので、グループに入れられません"
                     ),
                 ));
             }
@@ -612,7 +613,8 @@ fn mark_lines(read: &ParsedSource<'_>, plan: &mut LinePlan<'_>, ids: &[u32], gro
         let Some(line) = plan.line(index) else {
             continue;
         };
-        let (content, carriage) = split_carriage(line);
+        let kept = read.with_box_as_text(node, line);
+        let (content, carriage) = split_carriage(kept.as_deref().unwrap_or(line));
         let written = format!(
             "{} %{group}{carriage}",
             content.trim_end_matches([' ', '\t'])
@@ -625,16 +627,18 @@ fn mark_lines(read: &ParsedSource<'_>, plan: &mut LinePlan<'_>, ids: &[u32], gro
 // 行末の印を外したら、残った行末の空白も外す
 fn unmark_lines(read: &ParsedSource<'_>, plan: &mut LinePlan<'_>, group: &str) {
     let mark = format!("%{group}");
-    let mut lines: Vec<usize> = read
+    let mut lines: Vec<FirstLine<'_>> = read
         .parsed
         .nodes
         .iter()
         .filter(|node| node.groups.iter().any(|name| name == group))
-        .filter_map(|node| node.lines.as_ref().map(|lines| lines.start as usize))
+        .filter_map(|node| read.first_line(node))
         .collect();
-    lines.sort_unstable();
-    lines.dedup();
-    for index in lines {
+    lines.sort_by_key(|first| first.index);
+    lines.dedup_by_key(|first| first.index);
+    let rewritten = lines.iter().map(|first| first.index).collect();
+    for first in lines {
+        let index = first.index as usize;
         let Some(line) = read.lines.get(index) else {
             continue;
         };
@@ -651,12 +655,13 @@ fn unmark_lines(read: &ParsedSource<'_>, plan: &mut LinePlan<'_>, group: &str) {
             }
         }
         if last_removed {
-            kept = kept.trim_end_matches([' ', '\t']).to_string();
+            kept = first.trimmed(&kept);
         } else {
             kept.push_str(&content[from..]);
         }
         plan.rewrite(index, format!("{kept}{carriage}"));
     }
+    close_gaps(read, plan, rewritten);
 }
 
 // markdag.groups に定義を足す (groups がなければ作る)
@@ -725,8 +730,21 @@ fn verified(
 ) -> Result<Vec<NodeTarget>, EditSourceResult> {
     let text = plan.text();
     let after = ParsedSource::read(&text);
-    let Some(correspondence) =
-        keeps_structure(before, &after, &plan.splices(), &Expectation::default())
+    let marked = match &aim.membership {
+        Membership::Same => Vec::new(),
+        Membership::Added(marked) => marked.clone(),
+        Membership::Removed => {
+            let nodes = before.parsed.nodes.iter();
+            let held = nodes.filter(|node| node.groups.iter().any(|group| group == aim.group));
+            held.map(|node| node.id).collect()
+        }
+    };
+    let expectation = Expectation {
+        removes_marks: matches!(aim.membership, Membership::Removed),
+        marked,
+        ..Expectation::default()
+    };
+    let Some(correspondence) = keeps_structure(before, &after, &plan.splices(), &expectation)
     else {
         return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
     };
@@ -777,8 +795,9 @@ fn memberships_hold(
         Membership::Same | Membership::Removed => HashSet::new(),
     };
     before.parsed.nodes.iter().all(|node| {
+        // 印がなくなって図に出なくなった見出しは、どのグループにも入らない
         let Some(new_id) = correspondence.new_id(node.id) else {
-            return false;
+            return matches!(aim.membership, Membership::Removed);
         };
         let mut expected = groups_of(model, node.id);
         match &aim.membership {

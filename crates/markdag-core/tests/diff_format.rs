@@ -212,7 +212,7 @@ fn a_moved_node_names_both_places() {
         changes(base, sorted),
         "移動 #5 (旧 #3) 確認する (7 行目)\n    場所: 「画面を作る」の先頭 → 「b」の後ろ"
     );
-    // 親がリストの入れ物なら、その上の見出しで書く
+    // 親の下にリストが 2 つ以上あっても、親の見出しで書く
     let listed = "# R\n\n## A\n\n- a\n- b\n\n1. x\n2. y\n\n## B\n\n- m の話\n- c\n";
     let into = "# R\n\n## A\n\n- a\n- b\n- m の話\n\n1. x\n2. y\n\n## B\n\n- c\n";
     let text = changes(listed, into);
@@ -1038,18 +1038,18 @@ fn nodes_without_a_name_show_their_first_characters() {
         text,
         "追加 #3 列 値 とても長い中身を持つ表のセルなので途中で… (5 行目)"
     );
-    // 名前のない入れ物は件数に入らないので、行も出さない
+    // 後ろに別のリストが増えても、増えた項目だけを書く
     let listed = changes(
         "# R\n\n## a\n\n- x\n- y\n",
         "# R\n\n## a\n\n- x\n- y\n\n1. z\n2. w\n",
     );
-    assert_eq!(listed, "追加 #7 z (8 行目)\n追加 #8 w (9 行目)");
+    assert_eq!(listed, "追加 #5 z (8 行目)\n追加 #6 w (9 行目)");
     let empty = changes("# R\n\n- a\n", "# R\n\n- a\n-\n");
     assert_eq!(empty, "追加 #3 (名前なし) (4 行目)");
-    // 題をなくしたリストだけのドキュメントは、ルートが名前のない入れ物になる
+    // 題をなくしたリストだけのドキュメントは、ルートの名前がなくなる
     let titled = changes("---\ntitle: 手順\n---\n- a\n- b\n", "- a\n- b\n");
     assert!(titled.starts_with("変更 #1 「a」のリスト"), "{titled}");
-    // 線の端の入れ物は、中の最初の項目で呼ぶ
+    // 見出しから下の全部を指した線は、項目ごとに書く。間のリストは線の端にならない
     let lines = |to: &str| {
         styled(
             &format!("relations:\n  depends:\n    - A/** --> {to}"),
@@ -1057,10 +1057,12 @@ fn nodes_without_a_name_show_their_first_characters() {
         )
     };
     let text = changes(&lines("B"), &lines("C"));
-    assert!(
-        text.contains("\n線 + 「x」のリスト → 「C」 (depends)\n"),
-        "{text}"
-    );
+    let added: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("線 + "))
+        .collect();
+    let expected = ["A", "x", "y", "z", "w"].map(|name| format!("「{name}」 → 「C」 (depends)"));
+    assert_eq!(added, expected);
 }
 
 #[test]
@@ -1305,29 +1307,27 @@ fn a_rough_comparison_is_told_at_the_end() {
 }
 
 #[test]
-fn only_unnamed_lists_changing_is_told() {
-    const ONLY_LISTS: &str = "差分はありません (リストの分け方だけが違います)";
+fn how_items_are_split_into_lists_is_not_a_difference() {
+    const SAME_PICTURE: &str =
+        "差分はありません (原文の文字は違いますが、図と設定に関わる所は同じです)";
     // 1 つの番号付きのリストを、書き方の違う 2 つに分けた
     let (one, two) = (
         "# R\n\n## A\n\n1. a\n2. b\n3. c\n4. d\n",
         "# R\n\n## A\n\n1. a\n2. b\n\n3) c\n4) d\n",
     );
-    assert_eq!(written(one, two), ONLY_LISTS);
-    assert_eq!(written(two, one), ONLY_LISTS);
-    // 項目が 1 つのリストを、隣のリストとつないだものと、分けたもの。名前のない入れ物の数は変わらない
-    let single = "# R\n\n- Lint\n- Compile\n\n1. Publish\n\n- Notify\n- Log\n";
+    assert_eq!(written(one, two), SAME_PICTURE);
+    assert_eq!(written(two, one), SAME_PICTURE);
+    // 項目が 1 つのリストを、隣のリストとつないだものと、分けたもの
+    let single = "# R\n\n- Lint\n- Compile\n\n* Publish\n\n- Notify\n- Log\n";
     let joined = "# R\n\n- Lint\n- Compile\n\n+ Publish\n+ Notify\n+ Log\n";
     for above in ["", M] {
         let (single, joined) = (format!("{above}{single}"), format!("{above}{joined}"));
-        assert_eq!(written(&single, &joined), ONLY_LISTS);
-        assert_eq!(written(&joined, &single), ONLY_LISTS);
-        // リストの印だけを変えたものは、図では同じ
-        assert_eq!(
-            written(&joined, &joined.replace("+ ", "* ")),
-            "差分はありません (原文の文字は違いますが、図と設定に関わる所は同じです)"
-        );
+        assert_eq!(written(&single, &joined), SAME_PICTURE);
+        assert_eq!(written(&joined, &single), SAME_PICTURE);
+        // リストの印だけを変えたもの
+        assert_eq!(written(&joined, &joined.replace("+ ", "* ")), SAME_PICTURE);
     }
-    // ほかに違いがあれば、入れ物のことは書かない
+    // ほかに違いがあれば、その違いだけを書く
     let more = written(one, &two.replace("d\n", "e\n"));
     assert!(more.starts_with("追加 "), "{more}");
     assert!(!more.contains("リスト"), "{more}");
@@ -2063,17 +2063,17 @@ fn places_that_read_the_same_get_the_names_above_them() {
             "- x\n- x\n- 確認\n- y\n- z\n",
             "「x」(旧 #2) の後ろ → 「x」(#3) の後ろ",
         ),
-        // 名前のないリストの入れ物は、上の名前に数えない
+        // 後ろに別のリストがあっても、上の名前は同じ
         (
             "## A\n### 検証\n- 確認\n- a\n\n1. b\n2. c\n\n## B\n### 検証\n- d\n- e\n\n1. f\n2. g\n",
             "## A\n### 検証\n- a\n\n1. b\n2. c\n\n## B\n### 検証\n- 確認\n- d\n- e\n\n1. f\n2. g\n",
             "「A / 検証」の先頭 → 「B / 検証」の先頭",
         ),
-        // 目印がリストの入れ物
+        // 目印が、前のリストの最後の項目
         (
             "## A\n### 検証\n- a\n- b\n\n1. c\n2. d\n\n- 確認\n## B\n### 検証\n- a\n- b\n\n1. c\n2. d\n",
             "## A\n### 検証\n- a\n- b\n\n1. c\n2. d\n\n## B\n### 検証\n- a\n- b\n\n1. c\n2. d\n\n- 確認\n",
-            "「A / 検証 / c」のリストの後ろ → 「B / 検証 / c」のリストの後ろ",
+            "「A / 検証 / d」の後ろ → 「B / 検証 / d」の後ろ",
         ),
         // 違う文字になるなら、足さない
         (
@@ -2147,12 +2147,12 @@ fn the_place_before_comes_from_the_document_before() {
     }
 }
 
-// 同じ親の下の別のリストへ動いたものは、何番目のリストかで見分ける
+// 同じ親の下の別のリストへ動いたものも、直前の兄弟で書く。直前の兄弟が前も後も同じときだけ、何番目のリストかで見分ける
 #[test]
-fn a_move_to_another_list_of_the_same_parent_names_the_lists() {
+fn a_move_to_another_list_of_the_same_parent_names_the_sibling_before() {
     let from_first = |place: &str| format!("{place} (1 番目のリスト) → {place} (2 番目のリスト)");
-    let to_first = |place: &str| format!("{place} (2 番目のリスト) → {place} (1 番目のリスト)");
     let (head, top, after) = ("「R」の先頭", "先頭", "「準備」の後ろ");
+    let from_head = |head: &str, after: &str| format!("{head} → 「{after}」の後ろ");
     let turned = (
         "- 準備\n- 確認\n\n1. 実装\n2. テスト\n",
         "1. 実装\n2. テスト\n\n- 準備\n- 確認\n",
@@ -2172,11 +2172,23 @@ fn a_move_to_another_list_of_the_same_parent_names_the_lists() {
     );
     let third = |place: &str| format!("{place} (1 番目のリスト) → {place} (3 番目のリスト)");
     let cases = [
-        (heading, turned, vec![from_first(head), from_first(after)]),
-        ("", turned, vec![from_first(top), from_first(after)]),
-        (heading, one, vec![from_first(head)]),
-        ("", one, vec![from_first(top)]),
-        (heading, (one.1, one.0), vec![to_first(head)]),
+        (
+            heading,
+            turned,
+            vec![from_head(head, "テスト"), from_first(after)],
+        ),
+        (
+            "",
+            turned,
+            vec![from_head(top, "テスト"), from_first(after)],
+        ),
+        (heading, one, vec![from_head(head, "Beta")]),
+        ("", one, vec![from_head(top, "Beta")]),
+        (
+            heading,
+            (one.1, one.0),
+            vec!["「Beta」の後ろ → 「R」の先頭".to_string()],
+        ),
         // 項目の下のリスト
         (
             "# R\n\n- 親\n",
@@ -2184,25 +2196,25 @@ fn a_move_to_another_list_of_the_same_parent_names_the_lists() {
                 "    - x\n    - a\n    - b\n\n    1. c\n    2. d\n",
                 "    - a\n    - b\n\n    1. x\n    2. c\n    3. d\n",
             ),
-            vec![from_first("「親」の先頭")],
+            vec![from_head("「親」の先頭", "b")],
         ),
-        // 入れ子のリストと、別の見出しのリストは数えない
+        // すぐ前の項目に子があっても、直前の兄弟はその項目
         (
             "# R\n\n## A\n\n- z\n\n1. z\n\n## B\n\n",
             (
                 "- x\n- a\n    - n\n\n    1. n\n- b\n\n1. c\n2. d\n",
                 "- a\n    - n\n\n    1. n\n- b\n\n1. x\n2. c\n3. d\n",
             ),
-            vec![from_first("「B」の先頭")],
+            vec![from_head("「B」の先頭", "b")],
         ),
-        // 項目が 1 つのリストも数える
+        // 項目が 1 つのリストのあと
         (
             heading,
             (
                 "- x\n- a\n- b\n\n1. c\n\n- d\n- e\n",
                 "- a\n- b\n\n1. c\n\n- x\n- d\n- e\n",
             ),
-            vec!["「R」の先頭 (1 番目のリスト) → 「R」の先頭 (3 番目のリスト)".to_string()],
+            vec![from_head(head, "c")],
         ),
         // 同じリストの中の、同じ名前の兄弟の後ろどうしは番号
         (
@@ -2210,15 +2222,14 @@ fn a_move_to_another_list_of_the_same_parent_names_the_lists() {
             ("- x\n- m\n- x\n- y\n- z\n", "- x\n- x\n- m\n- y\n- z\n"),
             vec!["「x」(旧 #2) の後ろ → 「x」(#3) の後ろ".to_string()],
         ),
-        // 前も後も同じ番目のリストの先頭で、まわりの項目が入れ替わったものは、すぐ前のリストの最後の項目
+        // まわりの項目が入れ替わったもの。同じ名前の兄弟の後ろどうしは、間のリストも数えて何番目か
         (
             heading,
             around,
             vec![
-                "「R」の先頭 (2 番目のリスト、「z」の次) → 「R」の先頭 (2 番目のリスト、「a」の次)"
-                    .to_string(),
+                "「z」の後ろ → 「a」の後ろ".to_string(),
                 "「y」の後ろ → 「b」の後ろ".to_string(),
-                third(head),
+                from_head(head, "w"),
                 third("「x」の後ろ"),
             ],
         ),
@@ -2226,62 +2237,54 @@ fn a_move_to_another_list_of_the_same_parent_names_the_lists() {
             "",
             around,
             vec![
-                "先頭 (2 番目のリスト、「z」の次) → 先頭 (2 番目のリスト、「a」の次)".to_string(),
+                "「z」の後ろ → 「a」の後ろ".to_string(),
                 "「y」の後ろ → 「b」の後ろ".to_string(),
-                third(top),
+                from_head(top, "w"),
                 third("「x」の後ろ"),
             ],
         ),
-        // すぐ前のリストの最後の項目も同じ名前なら、何番目かと、入っているリストの番号
+        // すぐ前のリストの最後の項目が、前も後も同じ名前の別のノードなら番号
         (
             heading,
             (
                 "- x\n- 確認\n\n1. m\n2. y\n3. 確認\n\n- a\n- b\n",
                 "- x\n- 確認\n- y\n- 確認\n\n+ m\n+ a\n+ b\n",
             ),
-            vec![
-                "「R」の先頭 (2 番目のリスト、旧 #5) → 「R」の先頭 (2 番目のリスト、#7)"
-                    .to_string(),
-            ],
+            vec!["「確認」(旧 #3) の後ろ → 「確認」(#5) の後ろ".to_string()],
         ),
         (
             heading,
             same_last,
             vec![
                 "「Lint」の後ろ → 「Test UI」の後ろ".to_string(),
-                "「R」の先頭 (2 番目のリスト、旧 #5) → 「R」の先頭 (2 番目のリスト、#7)"
-                    .to_string(),
+                "「End」(旧 #3) の後ろ → 「End」(#5) の後ろ".to_string(),
             ],
         ),
-        // 名前のある親がなければ、リストの番号だけ
         (
             "",
             same_last,
             vec![
                 "「Lint」の後ろ → 「Test UI」の後ろ".to_string(),
-                "リスト (旧 #5) の先頭 → リスト (#7) の先頭".to_string(),
+                "「End」(旧 #3) の後ろ → 「End」(#5) の後ろ".to_string(),
             ],
         ),
-        // リストが 1 つだけの側は、番号だけ
+        // 同じ名前の別の見出しの先頭どうしは番号
         (
             "",
             (
                 "# A\n\n## 検証\n\n- m\n- a\n\n## 検証\n\n- d\n- e\n\n1. f\n2. g\n",
                 "# A\n\n## 検証\n\n- a\n\n## 検証\n\n- m\n- d\n- e\n\n1. f\n2. g\n",
             ),
-            vec!["「検証」(旧 #2) の先頭 → 「検証」の先頭 (1 番目のリスト、#5)".to_string()],
+            vec!["「検証」(旧 #2) の先頭 → 「検証」(#4) の先頭".to_string()],
         ),
-        // 違う親の下なら、上の名前か番号で見分ける
+        // 同じ名前の別の見出しの、2 つ目のリストの先頭へ
         (
             "",
             (
                 "# A\n\n## 検証\n\n- m\n- a\n\n1. b\n2. c\n\n## 検証\n\n- d\n- e\n\n1. f\n2. g\n",
                 "# A\n\n## 検証\n\n- a\n\n1. b\n2. c\n\n## 検証\n\n- d\n- e\n\n1. m\n2. f\n3. g\n",
             ),
-            vec![
-                "「検証」の先頭 (1 番目のリスト、旧 #3) → 「検証」の先頭 (2 番目のリスト、#11)"
-                    .to_string(),
-            ],
+            vec!["「検証」の先頭 → 「e」の後ろ".to_string()],
         ),
     ];
     for (above, (base, next), expected) in cases {
@@ -2290,43 +2293,39 @@ fn a_move_to_another_list_of_the_same_parent_names_the_lists() {
     }
 }
 
-// リストが 2 つ以上ある親の下では、先頭と書く側に、いつも何番目のリストかを添える
+// 2 つ目より後ろのリストの頭は、親の先頭ではなく、前のリストの最後の項目の後ろ
 #[test]
-fn the_head_of_one_of_several_lists_says_which_list() {
+fn the_head_of_a_later_list_follows_the_list_before() {
     let last = (
         "- 設計\n- テスト\n\n1. 本番公開\n2. 監視\n3. 確認\n",
         "- 設計\n- テスト\n\n1. 確認\n2. 本番公開\n3. 監視\n",
     );
     let cases = [
-        (
-            "# R\n\n",
-            last,
-            "「監視」の後ろ → 「R」の先頭 (2 番目のリスト)",
-        ),
-        ("", last, "「監視」の後ろ → 先頭 (2 番目のリスト)"),
+        ("# R\n\n", last, "「監視」の後ろ → 「テスト」の後ろ"),
+        ("", last, "「監視」の後ろ → 「テスト」の後ろ"),
         (
             "# R\n\n",
             (last.1, last.0),
-            "「R」の先頭 (2 番目のリスト) → 「監視」の後ろ",
+            "「テスト」の後ろ → 「監視」の後ろ",
         ),
         // 項目が 1 つのリストの先頭
         (
             "# R\n\n",
             ("1. x\n\n- a\n- b\n- c\n", "- a\n- b\n- x\n- c\n"),
-            "「R」の先頭 (1 番目のリスト) → 「b」の後ろ",
+            "「R」の先頭 → 「b」の後ろ",
         ),
         (
             "# R\n\n",
             ("- a\n- b\n- x\n- c\n", "1. x\n\n- a\n- b\n- c\n"),
-            "「b」の後ろ → 「R」の先頭 (1 番目のリスト)",
+            "「b」の後ろ → 「R」の先頭",
         ),
         // 片方のドキュメントにだけ、リストが 2 つある
         (
             "# R\n\n",
             ("- x\n- a\n- b\n", "- a\n- b\n\n1. x\n2. c\n"),
-            "「R」の先頭 → 「R」の先頭 (2 番目のリスト)",
+            "「R」の先頭 → 「b」の後ろ",
         ),
-        // リストが 1 つだけなら添えない。別の見出しの下のリストは数えない
+        // 別の見出しの下にリストが 2 つあるもの
         (
             "# R\n\n## A\n\n- p\n- q\n\n1. r\n\n## B\n\n",
             ("- x\n- a\n- b\n", "- a\n- b\n- x\n"),
@@ -2344,11 +2343,11 @@ fn the_head_of_one_of_several_lists_says_which_list() {
     let (base, next) = SAME_LIST_ORDER;
     assert_eq!(
         places(base, next)[0],
-        "「R」の先頭 (2 番目のリスト、「Compile」の次) → 「R」の先頭 (2 番目のリスト、「Test UI」の次)"
+        "「Compile」の後ろ → 「Test UI」の後ろ"
     );
 }
 
-// 前も後も 2 番目のリストの先頭にいて、その間に前のリストの項目が増えたもの
+// 前も後も 2 つ目のリストの頭にいて、その間に前のリストの項目が増えたもの
 const SAME_LIST_ORDER: (&str, &str) = (
     "---\nmarkdag: {}\n---\n# R\n\n- Lint\n- Compile\n\n1. Publish\n2. Test API\n3. Test UI\n\n- Notify\n- Log\n",
     "---\nmarkdag: {}\n---\n# R\n\n- Lint\n- Compile\n- Test API\n- Test UI\n\n+ Publish\n+ Notify\n+ Log\n",
@@ -2387,24 +2386,20 @@ fn assert_places_name_their_own_document(base: &str, next: &str) -> usize {
             if let Some(numbered) = numbered {
                 assert_eq!(near(document, id), Some(numbered), "{text}");
             }
-            // 目印と、すぐ前のリストの最後の項目
-            let names = written.split(" 番目のリスト、").filter_map(|part| {
-                let (_, rest) = part.split_once('「')?;
-                Some(rest.rsplit_once('」')?.0)
-            });
-            let names: Vec<&str> = names.collect();
-            if names.is_empty() {
-                assert!(written == "一番上" || written.starts_with("先頭"), "{text}");
-            }
-            for name in names {
-                // 名前を途中で切ったものは、残した所だけを見る
-                let own = name.rsplit(" / ").next().unwrap_or(name);
-                let own = own.trim_end_matches('…');
-                let known = |node: &OutlineNode| {
-                    own == "(名前なし)" || node.ref_text.contains(own) || node.html.contains(own)
-                };
-                assert!(document.nodes.iter().any(known), "{own}: {text}");
-            }
+            let name = written
+                .split_once('「')
+                .and_then(|(_, rest)| Some(rest.rsplit_once('」')?.0));
+            let Some(name) = name else {
+                assert!(written == "一番上" || written == "先頭", "{text}");
+                continue;
+            };
+            // 名前を途中で切ったものは、残した所だけを見る
+            let own = name.rsplit(" / ").next().unwrap_or(name);
+            let own = own.trim_end_matches('…');
+            let known = |node: &OutlineNode| {
+                own == "(名前なし)" || node.ref_text.contains(own) || node.html.contains(own)
+            };
+            assert!(document.nodes.iter().any(known), "{own}: {text}");
         }
     }
     places.len()

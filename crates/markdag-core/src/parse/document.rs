@@ -1,31 +1,35 @@
 // 原文: src/parse/document.ts (2026-09-24)
-// markdag の前処理と組み立て。原文の行を書き換える前処理 (大文字の [X]、行末の %グループ #タグ $id) を行ってから
-// 本文を AST にし、アウトラインの木を先行順にたどって OutlineNode の列にする。タスクの状態、記号の絵、詳細 (引用ブロック)、
+// markdag の前処理と組み立て。原文の行を書き換える前処理 (行末の %グループ #タグ $id の取り除き) を行ってから
+// 本文を AST にし、アウトラインの木を先行順にたどって OutlineNode の列にする。詳細 (引用ブロック)、
 // 参照用の 1 行目の文字とマイルストーンもここで決める。行数と桁は前処理で変えないので、行番号は原文のものとして使える。
 //
-// 前半は前処理 (大文字の記号、注釈) と frontmatter の読み取り、後半はノードごとの仕上げ (タスク、記号の絵、詳細、1 行目) と組み立て。
+// 前半は前処理 (注釈) と frontmatter の読み取り、後半はノードごとの仕上げ (詳細、1 行目) と組み立て。
 // 原文の lineRange (data-lines の文字を読む) は写さない: 行の範囲はアウトラインの木が数で持つ (台帳 99 行)。
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use comrak::Arena;
 use indexmap::IndexMap;
-use regex::{NoExpand, Regex};
+use regex::{Captures, Regex};
 use saphyr_parser::{Event as YamlEvent, Parser, ScalarStyle};
 use unicode_normalization::UnicodeNormalization;
 
-use super::html::{MARKED, UNMARKED};
+use super::bom::split_bom;
+use super::fences::{FenceLine, Fences};
+use super::html::{icon_of, task_icons};
 use super::icon_marks::{ICON_ATTRIBUTE, IconMark};
-use super::outline::{BlockTag, ContentPart, OutlineTree, build_outline};
-use super::task::{TaskLineKind, task_mark_at, task_mark_of, task_state_of};
+use super::leaves::Leaf;
+use super::outline::{
+    BlockTag, ContentPart, LineMarks, OutlineTree, UnusedMark, Wrapper, WrittenHead, build_outline,
+};
+use super::task::task_mark_of;
 use crate::model::locator::{FRONTMATTER_CLOSE, FRONTMATTER_OPEN, SaphyrInput};
 use crate::model::util::{
     JS_WHITESPACE, JsValue, js_json_stringify, js_number_to_string, js_slice, js_to_number,
     js_to_string, js_trim, js_trim_end, scalar_value, to_u32,
 };
 use crate::types::{
-    LineRange, NodeTag, OutlineNode, ParsedDocument, SourcePosition, TaskIcons, TaskInfo, TaskMark,
-    TaskState,
+    LineRange, NodeTag, OutlineNode, ParsedDocument, SourcePosition, TaskIcons, TaskInfo, TaskState,
 };
 
 // ==== 本番の前半: 前処理と注釈 (document.ts:89-176) と frontmatter (document.ts:272-277) ====
@@ -51,16 +55,11 @@ static LIST_ITEM: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("固定の正規表現")
 });
-static FENCE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[ \t]*(```|~~~)").expect("固定の正規表現"));
-// 大文字で書かれた完了の記号と、その前に置かれた行頭の記号 (リストの記号か、見出しの #)
-// 規則 2.4: 先読みを含むので regress に固定し、原文の文字のまま組む (ECMAScript の意味、フラグなし。\d は ASCII)
-static UPPER_MARK: LazyLock<regress::Regex> = LazyLock::new(|| {
-    regress::Regex::new(r"^([ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+|#{1,6}[ \t]+)?)\[X\](?=[ \t])")
+// 項目の印だけが、空白をはさんで 1 つ以上並ぶ行
+static ITEM_MARKERS_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[ \t]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)*(?:[-*+]|[0-9]+[.)])$")
         .expect("固定の正規表現")
 });
-static SETEXT_UNDERLINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[ \t]{0,3}(?:=+|-+)[ \t]*\r?$").expect("固定の正規表現"));
 // 行末の印。`%名前` はグループ、`#キー` と `#キー:値` はタグ、`$名前` は id。
 // タグのキーは " で囲めば文字、数字、_、- の外の字も書ける (`#"s.a"`。空の囲み `#""` は印にしない)。値は , で並べ、
 // 1 つずつ " で囲めば空白や , を含められる (`#owner:alice,"山田 太郎"`)。囲みの中は \ と次の 1 字を組にして読み
@@ -100,6 +99,8 @@ pub(super) struct StripAnnotationsResult {
     pub(super) text: String,
     // 規則 2.3: Map<number, LineAnnotation> は IndexMap (キーは 0 始まりの行の添字)
     pub(super) annotations: IndexMap<usize, LineAnnotation>,
+    /// 注釈のある行の、取り除いた印の範囲 (annotations と同じ行)
+    pub(super) marks: IndexMap<usize, LineMarks>,
 }
 
 // `s.slice(1)`。呼ぶ側の先頭の字は印 (`#` `%` `$`) で ASCII なので、UTF-16 の 1 単位と 1 字は同じ
@@ -214,54 +215,27 @@ pub(crate) fn merge_tags(tags: Vec<NodeTag>) -> Vec<NodeTag> {
 /// 本文の行 (frontmatter とコードブロックの中を除く) を、1 行ずつ書き換える。行数は変えない
 pub(super) fn rewrite_body_lines(
     source: &str,
-    mut rewrite: impl FnMut(&str, usize, &[&str]) -> String,
+    mut rewrite: impl FnMut(&str, usize) -> String,
 ) -> String {
     // `(FRONTMATTER.exec(source)?.[0].split('\n').length ?? 1) - 1` は一致した文字列の '\n' の数 (一致しなければ 0)
     let frontmatter_lines = FRONTMATTER
         .find(source)
         .map_or(0, |found| found.as_str().matches('\n').count());
     let lines: Vec<&str> = source.split('\n').collect();
-    let mut in_fence = false;
+    // 印を読むのは、項目の 1 行目を文字として読む文書だけ
+    let mut fences = Fences::new(true, 0);
     let mut rewritten: Vec<String> = Vec::with_capacity(lines.len());
     for (index, line) in lines.iter().enumerate() {
         if index < frontmatter_lines {
             rewritten.push((*line).to_string());
             continue;
         }
-        // 台帳: フェンスの種類も長さも見ずに反転する (旧実装の癖。~~~ と ``` を区別しない)
-        if FENCE.is_match(line) {
-            in_fence = !in_fence;
-        }
-        rewritten.push(if in_fence {
-            (*line).to_string()
-        } else {
-            rewrite(line, index, &lines)
+        rewritten.push(match fences.next(line) {
+            FenceLine::Open(_) | FenceLine::Inside => (*line).to_string(),
+            FenceLine::Close | FenceLine::Outside => rewrite(line, index),
         });
     }
     rewritten.join("\n")
-}
-
-/// 原文: normalizeTaskMarks
-/// 完了の記号の大文字 (`[X]`) を、小文字にそろえる。変換器が絵にするのは小文字だけで、大文字は文字のまま残るため。
-/// 文字数も行数も変えない
-pub(super) fn normalize_task_marks(source: &str) -> String {
-    rewrite_body_lines(source, |line, index, lines| {
-        let Some(found) = UPPER_MARK.find(line) else {
-            return line.to_string();
-        };
-        // 規則 2.1: `match[1] ?? ''` と `lines[index + 1] ?? ''` は None を空文字に
-        let prefix = found
-            .group(1)
-            .and_then(|range| line.get(range))
-            .unwrap_or("");
-        let next = lines.get(index + 1).copied().unwrap_or("");
-        // 行頭の記号がない行は、下線で書く見出し (次の行が === か ---) のときだけがタスク
-        if js_trim(prefix).is_empty() && !SETEXT_UNDERLINE.is_match(next) {
-            return line.to_string();
-        }
-        // 規則 2.2: g なしの replace は最初の 1 か所
-        line.replacen("[X]", "[x]", 1)
-    })
 }
 
 /// 原文: stripAnnotations
@@ -269,7 +243,8 @@ pub(super) fn normalize_task_marks(source: &str) -> String {
 /// 1 行目がブロックの書き始めに見える行でも印は読む (A-219。1 行目は文字として読むので、印を取っても形は変わらない)
 pub(super) fn strip_annotations(source: &str) -> StripAnnotationsResult {
     let mut annotations: IndexMap<usize, LineAnnotation> = IndexMap::new();
-    let text = rewrite_body_lines(source, |line, index, _| {
+    let mut line_marks: IndexMap<usize, LineMarks> = IndexMap::new();
+    let text = rewrite_body_lines(source, |line, index| {
         if !(HEADING.is_match(line) || LIST_ITEM.is_match(line)) {
             return line.to_string();
         }
@@ -310,9 +285,30 @@ pub(super) fn strip_annotations(source: &str) -> StripAnnotationsResult {
         {
             annotations.insert(index, annotation);
         }
+        if let (Some(first), Some(last)) = (marks.first(), marks.last()) {
+            line_marks.insert(
+                index,
+                LineMarks {
+                    range: first.token.start..last.token.end,
+                    alone: ITEM_MARKERS_ONLY.is_match(rest),
+                    cut: content.get(first.start..).unwrap_or_default().to_string(),
+                },
+            );
+        }
         format!("{rest}{carriage}")
     });
-    StripAnnotationsResult { text, annotations }
+    // 単独の \r のある文書では、ここで数えた行と本文の行がずれるので、行の中身は置き換えない
+    if has_lone_return(source) {
+        for marks in line_marks.values_mut() {
+            marks.alone = false;
+            marks.cut.clear();
+        }
+    }
+    StripAnnotationsResult {
+        text,
+        annotations,
+        marks: line_marks,
+    }
 }
 
 /// 1 行目の末尾の印 1 つ (`%名前`、`#キー`、`#キー:値`、`$名前`) の位置。どちらも行の中のバイトの位置
@@ -394,10 +390,18 @@ pub(super) struct ProbeFrontmatterResult {
     pub(super) extracted: bool,
 }
 
-/// ノードの行の範囲と同じ数え方で分けた、原文の行。本文は単独の \r でも行を分け、frontmatter は \n だけで分ける
+// CRLF の一部でない \r があるか
+fn has_lone_return(source: &str) -> bool {
+    source
+        .split('\r')
+        .skip(1)
+        .any(|rest| !rest.starts_with('\n'))
+}
+
+/// ノードの行の範囲と同じ数え方で分けた、原文の行 (先頭の BOM は含めない)。本文は単独の \r でも行を分け、frontmatter は \n だけで分ける
 pub(crate) fn counted_lines(source: &str) -> Vec<&str> {
-    let lone_return = |rest: &str| !rest.starts_with('\n');
-    if !source.split('\r').skip(1).any(lone_return) {
+    let (_, source) = split_bom(source);
+    if !has_lone_return(source) {
         return source.split('\n').collect();
     }
     let (offset, count) = read_frontmatter(source).map_or((0, 0), |info| (info.offset, info.lines));
@@ -1892,15 +1896,21 @@ fn fold_flow_lines(
     String::from_utf16_lossy(&res)
 }
 
-// ==== 後半: タスク、記号の絵、詳細、1 行目、組み立て (document.ts:178-324) ====
+// ==== 後半: 詳細、1 行目、組み立て (document.ts:178-324) ====
 
 // 規則 1 章 (A-021): 定数の正規表現は LazyLock と expect。規則 2.4: [\s\S] は (?s:.)
 static REF_SPACES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[ \t\n]+").expect("固定の正規表現"));
-static LEADING_ICON: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^<svg(?s:.)*?</svg>").expect("固定の正規表現"));
-static LEADING_MARK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[( |x|/|-)\] ").expect("固定の正規表現"));
+// 内容の頭のタスクの記号の前にありうるもの: 最初の段落の開きのタグと、番号付きの項目の「番号. 」
+const BEFORE_LEADING_MARK: &str = r"^((?:\n?<p(?: [^>]*)?>)?(?:[0-9]+\. )?)";
+// 内容の頭のタスクの記号。絵のものと、文字のままのもの
+static LEADING_ICON: LazyLock<Regex> = LazyLock::new(|| leading(r"<svg(?s:.)*?</svg>()"));
+// 文字のままの記号は、名前がなければ、すぐあとで段落か行か内容が終わる
+static LEADING_MARK: LazyLock<Regex> = LazyLock::new(|| leading(r"\[[ x/-]\]( |\n|<br>|</p>|$)"));
+
+fn leading(mark: &str) -> Regex {
+    Regex::new(&format!("{BEFORE_LEADING_MARK}{mark}")).expect("固定の正規表現")
+}
 
 /// 原文: normalize (document.ts:178)
 // 規則 2.2: model.ts の normalize (`[ \t]+`) とは別の関数にする
@@ -1932,13 +1942,19 @@ enum TopNode {
 // refText は 1 行目だけにする (旧実装は最初の <br> でしか切らず、2 つ目の段落や表とコードの中身も混ざった。
 // docs/ignore/bugs/TODO.md の a、migration/judge/accepted.md)。段落の中の改行は <br> になるので、body の直下の文字の改行は
 // ブロックの境目。文字のあとの改行、文字のあとの Markdown のブロック (data-lines を持つ要素)、最初の Markdown のブロックの
-// あとの要素で refText を切る。milestone は旧実装のまま (最初の <br> までの意味のある子を数える)
+// あとの要素で refText を切る。milestone は、最初の <br> までの直下の子を数えるので、段落から始まる項目では、段落の中身だけを渡す
 fn describe_first_line(html: &str) -> DescribeFirstLineResult {
-    describe_first_line_with(html, true)
+    describe_first_line_with(html, true, None)
 }
 
-// icon_marks は、印の要素を名前に数えないか (markdag の記法を読む文書だけ真)
-fn describe_first_line_with(html: &str, icon_marks: bool) -> DescribeFirstLineResult {
+// icon_marks は、印の要素を名前に数えないか (markdag の記法を読む文書だけ真)。number は番号付きの項目の番号。番号のあとの改行は、
+// 番号と中身のブロックの境目で、1 行目の終わりに数えない (後ろが Markdown のブロックなら、名前はそこで切れて番号だけになる)
+fn describe_first_line_with(
+    html: &str,
+    icon_marks: bool,
+    number: Option<u64>,
+) -> DescribeFirstLineResult {
+    let number = number.map(|number| format!("{number}. \n"));
     // body.textContent (コメントを含まない) のうち 1 行目の分
     let mut text = String::new();
     // 1 行目が終わったか
@@ -1990,7 +2006,11 @@ fn describe_first_line_with(html: &str, icon_marks: bool) -> DescribeFirstLineRe
                     removed: false,
                 } => {
                     if !ref_done {
-                        match value.find('\n') {
+                        let skipped = number
+                            .as_deref()
+                            .filter(|number| text.is_empty() && value.starts_with(number))
+                            .map_or(0, str::len);
+                        match value[skipped..].find('\n').map(|end| skipped + end) {
                             Some(end)
                                 if top_level
                                     && !normalize_ref_text(&format!("{text}{}", &value[..end]))
@@ -2176,97 +2196,20 @@ fn is_top_level_after(html: &str) -> bool {
     )
 }
 
-/// 原文: taskAt
-/// タスクになるのは、リスト項目と見出し。どちらも 1 行目が状態の記号 (`[ ]`, `[/]`, `[x]`, `[X]`, `[-]`) から始まるもの
-// 台帳 111 行: 要素の種類は tag の文字でなくアウトラインの BlockTag から。line は行の範囲の開始 (範囲がなければ None。原文の NaN)
-fn task_at(source_lines: &[&str], line: Option<u32>, tag: Option<BlockTag>) -> Option<TaskInfo> {
-    let kind = match tag {
-        Some(BlockTag::Li) => TaskLineKind::Item,
-        Some(BlockTag::Heading(_)) => TaskLineKind::Heading,
-        _ => return None,
-    };
-    // `sourceLines[NaN] ?? ''` は空の行なのでタスクでない
-    let line = line?;
-    let text = source_lines.get(line as usize).copied().unwrap_or("");
-    let state = task_state_of(task_mark_at(text, kind)?);
-    Some(TaskInfo {
-        line,
-        state,
-        checked: state == TaskState::Done,
-    })
-}
-
-// 作業中と中止の絵は、未完了の枠の中に印を足した形。左半分の塗りと横線で、枠が HTML の層の絵 (viewBox「0 -3 24 24」、枠の内側は 6〜18) であることを前提にしている
-const DOING_FILL: &str = r#"<path d="M7 6h5v12H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"/>"#;
-const CANCELED_BAR: &str = r#"<path d="M8 11h8v2H8z"/>"#;
-
-// 原文の inside (document.ts:240)。`frame.replace(/<\/svg>$/, ...)`: 末尾の `</svg>` の前に足す (末尾になければそのまま)
-fn inside(frame: &str, shape: &str) -> String {
-    match frame.strip_suffix("</svg>") {
-        Some(head) => format!("{head}{shape}</svg>"),
-        None => frame.to_string(),
-    }
-}
-
-/// 原文: markIconsOf
-/// タスクの状態ごとの記号の絵。未完了と完了は、HTML の層が `[ ] ` と `[x] ` を置き換える checkbox の絵と同じ文字。
-/// 作業中と中止は、未完了の絵の枠の内側に印を重ねたもの。解析の結果にも入れ、単体の HTML がタスクの状態を進めるときに内容の頭の絵を差し替えるのに使う
-fn mark_icons_of() -> TaskIcons {
-    TaskIcons {
-        todo: UNMARKED.to_string(),
-        done: MARKED.to_string(),
-        doing: inside(UNMARKED, DOING_FILL),
-        canceled: inside(UNMARKED, CANCELED_BAR),
-    }
-}
-
-// `icons[state]` (規則 2.1: Record<TaskState, string> は欄が決まった struct)
-fn icon_of(icons: &TaskIcons, state: TaskState) -> &str {
-    match state {
-        TaskState::Todo => &icons.todo,
-        TaskState::Doing => &icons.doing,
-        TaskState::Done => &icons.done,
-        TaskState::Canceled => &icons.canceled,
-    }
-}
-
-/// 原文: drawLeadingMark
-/// タスクのノードの内容の頭にある状態の記号 (`[ ]`、`[x]`、`[/]`、`[-]` のどれかと空白 1 つ) を、その状態の絵と空白 1 つに置き換える。
-/// 未完了と完了の記号は HTML の層が先に checkbox の絵にしているので、ここで絵になるのはおもに作業中と中止。
-/// 頭が記号でない内容 (番号付きの項目の「番号. 」や、ゆるいリストの段落の開きのタグで始まるもの) はそのまま返す
-fn draw_leading_mark(html: &str, icons: &TaskIcons) -> String {
-    let Some(mark) = LEADING_MARK
-        .captures(html)
-        .and_then(|captures| captures.get(1))
-        .and_then(|found| TaskMark::from_js(&JsValue::String(found.as_str().to_string())))
-    else {
-        return html.to_string();
-    };
-    // 規則 2.2: g なしの replace は 1 回。閉包の置き換えなので `$` を展開しない
-    LEADING_MARK
-        .replace(
-            html,
-            NoExpand(&format!("{} ", icon_of(icons, task_state_of(mark)))),
-        )
-        .into_owned()
-}
-
 /// 原文: replaceLeadingMark
-/// ノードの内容の先頭にある状態の記号を、別の状態のものに差し替える。絵なら絵、文字のままなら文字を差し替え、どちらでもなければそのまま。
+/// ノードの内容の先頭 (段落の開きのタグと番号のあとを含む) にある状態の記号を、別の状態のものに差し替える。絵なら絵、
+/// 文字のままなら文字を差し替え、どちらでもなければそのまま。
 /// 原文を解析し直せない場面 (単体の HTML) で、タスクの状態だけを進めるのに使う
 pub fn replace_leading_mark(html: &str, state: TaskState, icons: Option<&TaskIcons>) -> String {
-    if let Some(icons) = icons
-        && LEADING_ICON.is_match(html)
-    {
-        return LEADING_ICON
-            .replace(html, NoExpand(icon_of(icons, state)))
-            .into_owned();
-    }
-    LEADING_MARK
-        .replace(
-            html,
-            NoExpand(&format!("[{}] ", task_mark_of(state).as_str())),
-        )
+    let (found, mark) = match icons.filter(|_| LEADING_ICON.is_match(html)) {
+        Some(icons) => (&LEADING_ICON, icon_of(icons, state).to_string()),
+        None => (&LEADING_MARK, format!("[{}]", task_mark_of(state).as_str())),
+    };
+    found
+        .replace(html, |parts: &Captures<'_>| {
+            let around = |at: usize| parts.get(at).map_or("", |part| part.as_str());
+            format!("{}{mark}{}", around(1), around(2))
+        })
         .into_owned()
 }
 
@@ -2274,11 +2217,9 @@ pub fn replace_leading_mark(html: &str, state: TaskState, icons: Option<&TaskIco
 // 引数が多いので読むだけの値を 1 つにまとめた)
 struct VisitScope<'v> {
     annotations: &'v IndexMap<usize, LineAnnotation>,
-    source_lines: &'v [&'v str],
     extracted: bool,
     // `typeof frontmatter.title === 'string' ? frontmatter.title : ''`
     title: &'v str,
-    icons: &'v TaskIcons,
 }
 
 // 原文: parseDocument の中の visit (document.ts:285-311)。木を先行順にたどってノードにする。規則 2.6: 閉包を自由な関数に
@@ -2292,38 +2233,25 @@ fn visit(
 ) {
     let id = to_u32(nodes.len() + 1);
     let lines = node.lines.clone();
-    // 台帳 104 行: `annotations.get(lines?.start ?? NaN)`。行の範囲がなければ注釈もタスクもない。
-    // リストの容器 (ul / ol) は最初の項目と 1 行目を分け合うが、その行の印は最初の項目だけのもので、容器は読まない (B-107 / B-135)
+    // 台帳 104 行: `annotations.get(lines?.start ?? NaN)`。行の範囲がなければ注釈もない。
+    // 同じ行から始まる項目が並ぶとき、行末の印はいちばん深い項目だけのもの
     let start_line = lines.as_ref().map(|range| range.start);
-    let annotation = match node.tag {
-        Some(BlockTag::Ul | BlockTag::Ol) => None,
-        _ => start_line.and_then(|start| scope.annotations.get(&(start as usize))),
-    };
-    let task = task_at(scope.source_lines, start_line, node.tag);
-    let (content, parts) = if task.is_none() {
-        (node.content.clone(), node.parts.clone())
-    } else {
-        // 記号は内容の先頭にだけあるので、引用ブロックの前後で分けた断片の先頭にも同じ置き換えを当てる
-        let parts = node
-            .parts
-            .iter()
-            .enumerate()
-            .map(|(index, part)| match part {
-                ContentPart::Html(outside) if index == 0 => {
-                    ContentPart::Html(draw_leading_mark(outside, scope.icons))
-                }
-                other => other.clone(),
-            })
-            .collect();
-        (draw_leading_mark(&node.content, scope.icons), parts)
-    };
+    let annotation = start_line
+        .filter(|_| node.owns_marks)
+        .and_then(|start| scope.annotations.get(&(start as usize)));
+    let task = node.written.task_mark.map(|mark| TaskInfo {
+        line: mark.line,
+        state: mark.state,
+        checked: mark.state == TaskState::Done,
+    });
+    let content = node.content.clone();
     let SplitDetailsResult {
         html,
         plain,
         details,
         lines: own_detail_lines,
     } = if scope.extracted {
-        split_details(&content, &parts)
+        split_details(&content, &node.parts)
     } else {
         SplitDetailsResult {
             html: content.clone(),
@@ -2332,7 +2260,11 @@ fn visit(
             lines: Vec::new(),
         }
     };
-    let first_line = describe_first_line_with(&plain, scope.extracted);
+    // 項目の名前とマイルストーンは、最初の段落か HTML だけから読む (1 行目がロゴか画像だけなら空で、下のブロックの文字を使わない)
+    let first_line = match &node.first_text {
+        Some(text) => describe_first_line_with(text, scope.extracted, None),
+        None => describe_first_line_with(&plain, scope.extracted, node.list_number),
+    };
     // 規則 2.1 の `a || b`: 1 行目の文字が空ならルートだけ title で補う。名前を持たないノード (1 行目が空の項目など。A-219) は
     // 内容の最初の行の文字を使わない
     let ref_text = if node.named && !first_line.ref_text.is_empty() {
@@ -2355,11 +2287,11 @@ fn visit(
         parent,
         depth,
         html,
+        milestone: scope.extracted && first_line.milestone && !ref_text.is_empty(),
         ref_text,
         ref_id,
         groups,
         tags,
-        milestone: scope.extracted && first_line.milestone,
         fold_hint: f64::from(node.fold),
         lines,
         task,
@@ -2375,10 +2307,15 @@ fn visit(
 }
 
 /// 原文: parseDocument
-/// 原文を前処理 (大文字の記号、注釈) してから木にし、先行順にノードの列にする。
+/// 原文を前処理 (注釈) してから木にし、先行順にノードの列にする。
 /// styleUrls は返さず、数式とコードの有無 (features) を返す。URL は TS の包みが作る (決定 12 (a))
 pub fn parse_document(original: &str) -> ParsedDocument {
     parse_with_icon_marks(original).0
+}
+
+/// 図に出ない項目が、名前も中身もない行に持つ印 (行末の印と折りたたみの印)。行の順
+pub(super) fn unused_marks(original: &str) -> Vec<UnusedMark> {
+    parse_with_icon_marks(original).2.unused_marks
 }
 
 /// 本文から印として取り出した `:alias:` と、その原文での位置 (文書順、同じ位置は 1 つ)。
@@ -2394,14 +2331,37 @@ pub(crate) fn body_icon_marks(original: &str) -> Vec<IconMark> {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ParseWithBlockTagsResult {
     pub(crate) parsed: ParsedDocument,
-    /// ノードごとの要素の種類。ルートの包みのように要素を持たないノードは None
+    /// ノードごとの要素の種類。名前のないルートは要素を持たないので None
     pub(crate) tags: Vec<Option<BlockTag>>,
     /// 番号付きのリストの項目の、内容の前に付けた番号 (開始の番号 + それまでの項目の数。図の名前の頭の番号)。ほかのノードは None
     pub(crate) list_numbers: Vec<Option<u64>>,
-    /// 項目が入っていた Markdown のリスト (文書の中で 1 つずつ違う番号)。ほかのノードは None
+    /// 項目が入っていた Markdown のリスト (文書の順の連番)。ほかのノードは None
     pub(crate) lists: Vec<Option<u32>>,
     /// 詳細に読んだ引用ブロックの出どころ。詳細のないノードは None
     pub(crate) quotes: Vec<Option<DetailSource>>,
+    /// 詳細として編集できる引用の行 (文書の順)。項目は、直下の引用のうち項目の 1 行目を除いた行 (markdag キーのない文書でも持つ)。
+    /// 見出しは、markdag キーのある文書の、すぐ下の引用だけ
+    pub(crate) editable_quotes: Vec<Vec<LineRange>>,
+    /// 1 行目の、原文での書かれ方
+    pub(crate) heads: Vec<WrittenHead>,
+    /// 親との間にあって図に出さなかった、いちばん内側の包み (wrappers の添字)
+    pub(crate) wrapper_of: Vec<Option<u32>>,
+    /// 図に出さなかった包みと空の子 (文書の順。nodes の順ではない)
+    pub(crate) wrappers: Vec<Wrapper>,
+    /// 最初の見出しより前に書いてあって図に出さないノード (先行順)
+    pub(crate) before_heading: Vec<SetAsideNode>,
+    /// 本文に書いた、字を持つブロックの並び (図に出ないものも。nodes の順ではない)
+    pub(crate) leaves: Vec<Leaf>,
+}
+
+/// 最初の見出しより前に書いてあって図に出さないノード。見出しが 1 つもなくなると、この形で図に出る
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SetAsideNode {
+    /// id と parent は、この並びの中での番号 (1 から。いちばん上のものの parent は 0)
+    pub(crate) node: OutlineNode,
+    pub(crate) tag: Option<BlockTag>,
+    pub(crate) list_number: Option<u64>,
+    pub(crate) head: WrittenHead,
 }
 
 /// 詳細に読んだ引用ブロックの出どころ。書き出した HTML の文字からは、書き手が書いた同じ形の HTML と見分けられないので、
@@ -2415,7 +2375,7 @@ pub(crate) struct DetailSource {
 }
 
 /// 解析の結果と、ノードごとの要素の種類、番号付きの項目の数えた番号、項目の入っていたリスト、詳細の出どころ。
-/// 書き換えの層が、ノードの種類 (見出し、項目、容器、表とコードと画像、行を持たないルート) を見分け、原文の番号を図の番号にそろえるのに使い、
+/// 書き換えの層が、ノードの種類 (見出し、項目、表とコードと画像、行を持たないルート) を見分け、原文の番号を図の番号にそろえるのに使い、
 /// 差分の層が、消えた項目の元の場所を決めるのと、詳細を内容から分けて比べるのに使う
 pub(crate) fn parse_with_block_tags(original: &str) -> ParseWithBlockTagsResult {
     let (parsed, _, facts) = parse_with_icon_marks(original);
@@ -2425,30 +2385,89 @@ pub(crate) fn parse_with_block_tags(original: &str) -> ParseWithBlockTagsResult 
         list_numbers: facts.list_numbers,
         lists: facts.lists,
         quotes: facts.quotes,
+        editable_quotes: facts.editable_quotes,
+        heads: facts.heads,
+        wrapper_of: facts.wrapper_of,
+        wrappers: facts.wrappers,
+        before_heading: facts.before_heading,
+        leaves: facts.leaves,
     }
 }
 
-// ノードごとの要素の種類と、番号付きの項目の数えた番号と、項目の入っていたリストと、詳細の出どころ (どれも nodes と同じ順)
+// 解析の結果に入れない事実。ノードごとの要素の種類、番号付きの項目の数えた番号、項目の入っていたリスト、詳細の出どころは nodes と同じ順
 struct BlockFacts {
     tags: Vec<Option<BlockTag>>,
     list_numbers: Vec<Option<u64>>,
     lists: Vec<Option<u32>>,
     quotes: Vec<Option<DetailSource>>,
+    editable_quotes: Vec<Vec<LineRange>>,
+    heads: Vec<WrittenHead>,
+    wrapper_of: Vec<Option<u32>>,
+    // 図に出さなかった包みと空の子 (ノードの順ではない)
+    wrappers: Vec<Wrapper>,
+    before_heading: Vec<SetAsideNode>,
+    // 図に出ない項目の効かない印 (ノードの順ではない)
+    unused_marks: Vec<UnusedMark>,
+    leaves: Vec<Leaf>,
 }
 
-// 木を visit と同じ先行順にたどり、ノードごとの要素の種類、番号付きの項目の数えた番号、項目の入っていたリストを並べる
-fn collect_block_facts(node: &OutlineTree, facts: &mut BlockFacts) {
+// 詳細として編集できる引用の行
+fn editable_quotes(node: &OutlineTree, extracted: bool) -> Vec<LineRange> {
+    let own_line = match node.tag {
+        Some(BlockTag::Li) => node.lines.as_ref().map(|lines| lines.start),
+        Some(BlockTag::Heading(_)) if extracted => None,
+        _ => return Vec::new(),
+    };
+    node.parts
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Quote { lines, .. } => lines.as_ref(),
+            ContentPart::Html(_) => None,
+        })
+        .map(|lines| LineRange {
+            start: own_line.map_or(lines.start, |own| lines.start.max(own + 1)),
+            end: lines.end,
+        })
+        .filter(|lines| lines.start < lines.end)
+        .collect()
+}
+
+// 木を visit と同じ先行順にたどり、ノードごとの要素の種類、番号付きの項目の数えた番号、項目の入っていたリスト、編集できる引用の行を並べる
+fn collect_block_facts(node: &OutlineTree, extracted: bool, facts: &mut BlockFacts) {
+    facts.editable_quotes.push(editable_quotes(node, extracted));
     facts.tags.push(node.tag);
     facts.list_numbers.push(node.list_number);
     facts.lists.push(node.list);
+    facts.heads.push(node.written);
+    facts.wrapper_of.push(node.wrapper);
     for child in &node.children {
-        collect_block_facts(child, facts);
+        collect_block_facts(child, extracted, facts);
     }
 }
 
+// 最初の見出しより前の木を、図に出るときと同じノードにしたもの
+fn set_aside_nodes(trees: &[OutlineTree], scope: &VisitScope<'_>) -> Vec<SetAsideNode> {
+    let mut nodes: Vec<OutlineNode> = Vec::new();
+    for tree in trees {
+        visit(tree, Some(0), 1, &mut nodes, &mut Vec::new(), scope);
+    }
+    let mut nodes = nodes.into_iter();
+    let mut found = Vec::with_capacity(nodes.len());
+    let mut stack: Vec<&OutlineTree> = trees.iter().rev().collect();
+    while let Some(tree) = stack.pop() {
+        found.extend(nodes.next().map(|node| SetAsideNode {
+            node,
+            tag: tree.tag,
+            list_number: tree.list_number,
+            head: tree.written,
+        }));
+        stack.extend(tree.children.iter().rev());
+    }
+    found
+}
+
 fn parse_with_icon_marks(original: &str) -> (ParsedDocument, Vec<IconMark>, BlockFacts) {
-    // 行と桁は変えないので、このあとの行番号は原文のものとしてそのまま使える
-    let source = normalize_task_marks(original);
+    let (_, original) = split_bom(original);
     let crate::parse::document_head::DocumentHead {
         probe: ProbeFrontmatterResult {
             frontmatter,
@@ -2456,18 +2475,23 @@ fn parse_with_icon_marks(original: &str) -> (ParsedDocument, Vec<IconMark>, Bloc
         },
         offset,
         lines: frontmatter_lines,
-    } = crate::parse::document_head::read_head(&source);
+    } = crate::parse::document_head::read_head(original);
 
-    let StripAnnotationsResult { text, annotations } = if extracted {
-        strip_annotations(&source)
+    let StripAnnotationsResult {
+        text,
+        mut annotations,
+        marks,
+    } = if extracted {
+        strip_annotations(original)
     } else {
         StripAnnotationsResult {
-            text: source.clone(),
+            text: original.to_string(),
             annotations: IndexMap::new(),
+            marks: IndexMap::new(),
         }
     };
     // frontmatter を切り取った残りを本文としてツリーを組む。ノードの行の範囲には frontmatter の行数を足すので、原文の行の番号のまま
-    // 注釈とタスクの記号を引ける。YAML として読めない frontmatter は切り取らず、本文として読む
+    // 注釈を引ける。YAML として読めない frontmatter は切り取らず、本文として読む
     let body = js_slice(&text, offset, text.len());
     let arena = Arena::new();
     let outline = build_outline(
@@ -2476,9 +2500,12 @@ fn parse_with_icon_marks(original: &str) -> (ParsedDocument, Vec<IconMark>, Bloc
         frontmatter_lines,
         Some(&frontmatter),
         extracted,
+        &marks,
     );
+    for line in &outline.unread_marks {
+        annotations.shift_remove(line);
+    }
 
-    let source_lines: Vec<&str> = source.split('\n').collect();
     let title = match &frontmatter {
         JsValue::Object(map) => match map.get("title") {
             Some(JsValue::String(title)) => title.as_str(),
@@ -2486,31 +2513,35 @@ fn parse_with_icon_marks(original: &str) -> (ParsedDocument, Vec<IconMark>, Bloc
         },
         _ => "",
     };
-    let icons = mark_icons_of();
     let scope = VisitScope {
         annotations: &annotations,
-        source_lines: &source_lines,
         extracted,
         title,
-        icons: &icons,
     };
     let mut nodes: Vec<OutlineNode> = Vec::new();
     let mut quotes = Vec::new();
     visit(&outline.root, None, 1, &mut nodes, &mut quotes, &scope);
     let mut block_facts = BlockFacts {
         quotes,
+        editable_quotes: Vec::with_capacity(nodes.len()),
         tags: Vec::with_capacity(nodes.len()),
         list_numbers: Vec::with_capacity(nodes.len()),
         lists: Vec::with_capacity(nodes.len()),
+        heads: Vec::with_capacity(nodes.len()),
+        wrapper_of: Vec::with_capacity(nodes.len()),
+        wrappers: outline.wrappers,
+        before_heading: set_aside_nodes(&outline.before_heading, &scope),
+        unused_marks: outline.unused_marks,
+        leaves: outline.leaves,
     };
-    collect_block_facts(&outline.root, &mut block_facts);
+    collect_block_facts(&outline.root, extracted, &mut block_facts);
 
     (
         ParsedDocument {
             nodes,
             frontmatter,
             extracted,
-            task_icons: Some(icons),
+            task_icons: Some(task_icons()),
             features: outline.features,
         },
         outline.icon_marks,
@@ -3379,8 +3410,6 @@ mod tests {
             &*FRONTMATTER,
             &*HEADING,
             &*LIST_ITEM,
-            &*FENCE,
-            &*SETEXT_UNDERLINE,
             &*TRAILING_TOKEN,
             &*DIGITS_ONLY,
             &*FRONTMATTER_OPEN,
@@ -3389,7 +3418,6 @@ mod tests {
         ] {
             assert!(!regex.as_str().is_empty());
         }
-        assert!(UPPER_MARK.find("- [X] a").is_some());
     }
 
     #[test]
@@ -3470,43 +3498,6 @@ mod tests {
             merged,
             vec![tag("k", &["a", "b", "c"], 1, 1, 4), tag("j", &[], 1, 6, 2)]
         );
-    }
-
-    #[test]
-    fn annotations_normalize_task_marks_matches_node() {
-        // 行頭の記号の種類、下線の見出し (=== / --- / 字下げ 4 の下線は見出しでない)、CRLF、フェンス (種類を区別しない)、frontmatter、全角の数字
-        let cases: &[(&str, &str)] = &[
-            (
-                "- [X] a\n* [X] b\n+ [X]\tc\n1. [X] d\n2) [X] e\n# [X] f\n###### [X] g\n####### [X] h",
-                "- [x] a\n* [x] b\n+ [x]\tc\n1. [x] d\n2) [x] e\n# [x] f\n###### [x] g\n####### [X] h",
-            ),
-            (
-                "[X] a\n===\n[X] b\n---\n[X] c\n\n  [X] d\n   ---\n[X] e\n    ---\n[X] f\n= = =",
-                "[x] a\n===\n[x] b\n---\n[X] c\n\n  [x] d\n   ---\n[X] e\n    ---\n[X] f\n= = =",
-            ),
-            ("[X] a\r\n---\r\n- [X] b\r\n", "[x] a\r\n---\r\n- [x] b\r\n"),
-            (
-                "- [X]x\n- [X]\n- [x] [X] a\n-  [X] [X] b\n\t- [X] c\n- a [X] b",
-                "- [X]x\n- [X]\n- [x] [X] a\n-  [x] [X] b\n\t- [x] c\n- a [X] b",
-            ),
-            (
-                "```\n- [X] a\n```\n- [X] b\n~~~\n- [X] c\n```\n- [X] d\n~~~\n- [X] e",
-                "```\n- [X] a\n```\n- [x] b\n~~~\n- [X] c\n```\n- [x] d\n~~~\n- [X] e",
-            ),
-            ("---\n- [X] a\n---\n- [X] b", "---\n- [X] a\n---\n- [x] b"),
-            (
-                "---\r\ntitle: x\r\n---\r\n- [X] a\r\n",
-                "---\r\ntitle: x\r\n---\r\n- [x] a\r\n",
-            ),
-            ("---\n---\n- [X] a", "---\n---\n- [x] a"),
-            (
-                "１. [X] a\n10. [X] b\n- [X]\u{3000}c",
-                "１. [X] a\n10. [x] b\n- [X]\u{3000}c",
-            ),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(normalize_task_marks(source), *expected, "{source:?}");
-        }
     }
 
     #[test]
@@ -3699,7 +3690,7 @@ mod tests {
         ];
         for (source, expected) in cases {
             assert_eq!(
-                rewrite_body_lines(source, |line, index, _| format!("{index}:{line}")),
+                rewrite_body_lines(source, |line, index| format!("{index}:{line}")),
                 *expected,
                 "{source:?}"
             );
@@ -4858,6 +4849,22 @@ mod tests {
         ),
         ("plain", TaskState::Done, true, "plain"),
         ("[/]a", TaskState::Done, false, "[/]a"),
+        // 名前のないタスクは、記号が文字のまま名前になる
+        ("[ ]", TaskState::Done, true, "[x]"),
+        (
+            "\n<p data-lines=\"5,6\">1. [ ]</p>",
+            TaskState::Done,
+            true,
+            "\n<p data-lines=\"5,6\">1. [x]</p>",
+        ),
+        (
+            "2. [x]\n<blockquote>",
+            TaskState::Todo,
+            true,
+            "2. [ ]\n<blockquote>",
+        ),
+        ("[ ]<br>\n続き", TaskState::Doing, false, "[/]<br>\n続き"),
+        ("[ ]<b>a</b>", TaskState::Done, false, "[ ]<b>a</b>"),
     ];
 
     // (原文, nodes の形)。nodes の形は document_nodes_shape (記号の絵は <todo> などに置き換える)。期待値は Rust の出力で、
@@ -4885,8 +4892,9 @@ mod tests {
             r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [3, 4], null, null], [2, 1, 2, "a\n<blockquote data-lines=\"6,8\" class=\"mdag-details\">\n<p data-lines=\"6,7\">outer</p>\n<blockquote data-lines=\"7,8\">\n<p data-lines=\"7,8\">inner</p>\n</blockquote>\n</blockquote>", "a", null, [], [], false, 0, [5, 8], null, "<p data-lines=\"6,7\">outer</p>\n<blockquote data-lines=\"7,8\">\n<p data-lines=\"7,8\">inner</p>\n</blockquote>"]]"##,
         ),
         (
+            // 子のリストより後ろの引用も、項目の直下なら詳細
             "---\nmarkdag: {}\n---\n# R\n\n- a\n  - child\n  > after list\n",
-            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [3, 4], null, null], [2, 1, 2, "a", "a", null, [], [], false, 0, [5, 8], null, null], [3, 2, 3, "child", "child", null, [], [], false, 0, [6, 7], null, null]]"##,
+            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [3, 4], null, null], [2, 1, 2, "a\n<blockquote data-lines=\"7,8\" class=\"mdag-details\">\n<p data-lines=\"7,8\">after list</p>\n</blockquote>", "a", null, [], [], false, 0, [5, 8], null, "<p data-lines=\"7,8\">after list</p>"], [3, 2, 3, "child", "child", null, [], [], false, 0, [6, 7], null, null]]"##,
         ),
         (
             "---\nmarkdag: {}\n---\n# R\n\n1. a\n   > q in ol\n2. b\n",
@@ -4898,7 +4906,7 @@ mod tests {
         ),
         (
             "---\nmarkdag: {}\n---\n# R\n\n- a\n  <blockquote>raw</blockquote>\n",
-            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [3, 4], null, null], [2, 1, 2, "a<blockquote>raw</blockquote>", "araw", null, [], [], false, 0, [5, 7], null, null]]"##,
+            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [3, 4], null, null], [2, 1, 2, "a<blockquote>raw</blockquote>", "a", null, [], [], false, 0, [5, 7], null, null]]"##,
         ),
         (
             "# R\n\n- a\n  > q not extracted\n",
@@ -4930,9 +4938,10 @@ mod tests {
             "---\nmarkdag: {}\n---\n# R\n\n- **a\n  b**\n- <strong>raw</strong>\n- <b>bold</b>\n- **M** <!-- c -->\n- <!-- c --> **M**\n",
             r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [3, 4], null, null], [2, 1, 2, "<strong>a<br>\nb</strong>", "a", null, [], [], true, 0, [5, 7], null, null], [3, 1, 2, "&lt;strong&gt;raw&lt;/strong&gt;", "<strong>raw</strong>", null, [], [], false, 0, [7, 8], null, null], [4, 1, 2, "&lt;b&gt;bold&lt;/b&gt;", "<b>bold</b>", null, [], [], false, 0, [8, 9], null, null], [5, 1, 2, "<strong>M</strong> &lt;!-- c --&gt;", "M <!-- c -->", null, [], [], false, 0, [9, 10], null, null], [6, 1, 2, "&lt;!-- c --&gt; <strong>M</strong>", "<!-- c --> M", null, [], [], false, 0, [10, 11], null, null]]"##,
         ),
+        // 空行のあるリストの太字の名前は、旧実装と違い、空行のないリストと同じくマイルストーン
         (
             "---\nmarkdag: {}\n---\n# R\n\n- first\n\n  **M**\n\n- **L**\n\n  x\n",
-            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [3, 4], null, null], [2, 1, 2, "\n<p data-lines=\"5,6\">first</p>\n<p data-lines=\"7,8\"><strong>M</strong></p>", "first", null, [], [], false, 0, [5, 9], null, null], [3, 1, 2, "\n<p data-lines=\"9,10\"><strong>L</strong></p>\n<p data-lines=\"11,12\">x</p>", "L", null, [], [], false, 0, [9, 12], null, null]]"##,
+            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [3, 4], null, null], [2, 1, 2, "\n<p data-lines=\"5,6\">first</p>\n<p data-lines=\"7,8\"><strong>M</strong></p>", "first", null, [], [], false, 0, [5, 9], null, null], [3, 1, 2, "\n<p data-lines=\"9,10\"><strong>L</strong></p>\n<p data-lines=\"11,12\">x</p>", "L", null, [], [], true, 0, [9, 12], null, null]]"##,
         ),
         (
             "---\nmarkdag: {}\n---\n# **H**\n\n## **H2** $id\n\n## [ ] **T**\n\n- [x] **done**\n- [/] **doing** #k\n",
@@ -4961,7 +4970,7 @@ mod tests {
         ),
         (
             "# R\n\n- [/] a\n- [-] b\n\n1. [ ] n\n2. [/] m\n",
-            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [0, 1], null, null], [2, 1, 2, "", "", null, [], [], false, 0, [2, 5], null, null], [3, 2, 3, "<doing> a", "a", null, [], [], false, 0, [2, 3], [2, "doing", false], null], [4, 2, 3, "<canceled> b", "b", null, [], [], false, 0, [3, 5], [3, "canceled", false], null], [5, 1, 2, "", "", null, [], [], false, 0, [5, 7], null, null], [6, 5, 3, "1. <todo> n", "1. n", null, [], [], false, 0, [5, 6], [5, "todo", false], null], [7, 5, 3, "2. [/] m", "2. [/] m", null, [], [], false, 0, [6, 7], [6, "doing", false], null]]"##,
+            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [0, 1], null, null], [2, 1, 2, "<doing> a", "a", null, [], [], false, 0, [2, 3], [2, "doing", false], null], [3, 1, 2, "<canceled> b", "b", null, [], [], false, 0, [3, 5], [3, "canceled", false], null], [4, 1, 2, "1. <todo> n", "1. n", null, [], [], false, 0, [5, 6], [5, "todo", false], null], [5, 1, 2, "2. <doing> m", "2. m", null, [], [], false, 0, [6, 7], [6, "doing", false], null]]"##,
         ),
         (
             "[x] Setext\n===\n\n[/] s2\n---\n\n- a\n",
@@ -4973,7 +4982,7 @@ mod tests {
         ),
         (
             "# R\n\n- [/]\n- [-]x\n- [/]\ttab\n",
-            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [0, 1], null, null], [2, 1, 2, "[/]", "[/]", null, [], [], false, 0, [2, 3], null, null], [3, 1, 2, "[-]x", "[-]x", null, [], [], false, 0, [3, 4], null, null], [4, 1, 2, "[/]\ttab", "[/] tab", null, [], [], false, 0, [4, 5], [4, "doing", false], null]]"##,
+            r##"[[1, null, 1, "R", "R", null, [], [], false, 0, [0, 1], null, null], [2, 1, 2, "[/]", "[/]", null, [], [], false, 0, [2, 3], null, null], [3, 1, 2, "[-]x", "[-]x", null, [], [], false, 0, [3, 4], null, null], [4, 1, 2, "<doing> tab", "tab", null, [], [], false, 0, [4, 5], [4, "doing", false], null]]"##,
         ),
         (
             "> - [ ] in quote\n\n# R\n",
@@ -4981,19 +4990,19 @@ mod tests {
         ),
         (
             "---\ntitle: Tee\n---\n\n- a\n- b\n",
-            r##"[[1, null, 1, "Tee", "Tee", null, [], [], false, 0, [4, 6], null, null], [2, 1, 2, "a", "a", null, [], [], false, 0, [4, 5], null, null], [3, 1, 2, "b", "b", null, [], [], false, 0, [5, 6], null, null]]"##,
+            r##"[[1, null, 1, "Tee", "Tee", null, [], [], false, 0, null, null, null], [2, 1, 2, "a", "a", null, [], [], false, 0, [4, 5], null, null], [3, 1, 2, "b", "b", null, [], [], false, 0, [5, 6], null, null]]"##,
         ),
         (
             "---\ntitle: 5\n---\n\n- a\n- b\n",
-            r##"[[1, null, 1, "5", "5", null, [], [], false, 0, [4, 6], null, null], [2, 1, 2, "a", "a", null, [], [], false, 0, [4, 5], null, null], [3, 1, 2, "b", "b", null, [], [], false, 0, [5, 6], null, null]]"##,
+            r##"[[1, null, 1, "5", "5", null, [], [], false, 0, null, null, null], [2, 1, 2, "a", "a", null, [], [], false, 0, [4, 5], null, null], [3, 1, 2, "b", "b", null, [], [], false, 0, [5, 6], null, null]]"##,
         ),
         (
             "---\ntitle: \"  spaced   title \"\nmarkdag: {}\n---\n\n- a\n- b\n",
-            r##"[[1, null, 1, "  spaced   title ", "spaced title", null, [], [], false, 0, [5, 7], null, null], [2, 1, 2, "a", "a", null, [], [], false, 0, [5, 6], null, null], [3, 1, 2, "b", "b", null, [], [], false, 0, [6, 7], null, null]]"##,
+            r##"[[1, null, 1, "  spaced   title ", "spaced title", null, [], [], false, 0, null, null, null], [2, 1, 2, "a", "a", null, [], [], false, 0, [5, 6], null, null], [3, 1, 2, "b", "b", null, [], [], false, 0, [6, 7], null, null]]"##,
         ),
         (
             "---\n- a\n---\n\n- x\n- y\n",
-            r##"[[1, null, 1, "", "", null, [], [], false, 0, [4, 6], null, null], [2, 1, 2, "x", "x", null, [], [], false, 0, [4, 5], null, null], [3, 1, 2, "y", "y", null, [], [], false, 0, [5, 6], null, null]]"##,
+            r##"[[1, null, 1, "", "", null, [], [], false, 0, null, null, null], [2, 1, 2, "x", "x", null, [], [], false, 0, [4, 5], null, null], [3, 1, 2, "y", "y", null, [], [], false, 0, [5, 6], null, null]]"##,
         ),
         (
             "---\nmarkdag: {}\n---\n# R\n\n- a\n  > q\n- **M**\n",
@@ -5182,13 +5191,14 @@ mod tests {
                     "&gt; q\n<blockquote data-lines=\"15,16\" class=\"mdag-details\">\n<p data-lines=\"15,16\">2 行目の引用</p>\n</blockquote>"
                 ),
                 ("# H", "# H"),
-                ("- a", "- a"),
+                // 入れ子のリストは文字にせず、中の項目が、そのままノードになる
+                ("a", "a"),
                 ("b", "b"),
                 ("1. one", "1. one"),
                 ("***", "***"),
                 (
                     "<b>task</b>",
-                    &format!("{UNMARKED} &lt;b&gt;task&lt;/b&gt;") as &str
+                    &format!("{} &lt;b&gt;task&lt;/b&gt;", task_icons().todo) as &str
                 ),
             ]
         );
@@ -5734,36 +5744,9 @@ mod tests {
     }
 
     #[test]
-    fn document_draw_leading_mark_uses_state_icons() {
-        let icons = mark_icons_of();
-        assert_eq!(
-            draw_leading_mark("[/] a", &icons),
-            format!("{} a", icons.doing)
-        );
-        assert_eq!(
-            draw_leading_mark("[-] ", &icons),
-            format!("{} ", icons.canceled)
-        );
-        assert_eq!(
-            draw_leading_mark("[x] a [ ] b", &icons),
-            format!("{} a [ ] b", icons.done)
-        );
-        assert_eq!(
-            draw_leading_mark("[ ] a", &icons),
-            format!("{} a", icons.todo)
-        );
-        // 記号のあとに空白がない、知らない記号、先頭でない、大文字の X は置き換えない
-        for html in ["[/]a", "[?] a", " [/] a", "[X] a", "\n<p>[/] a</p>"] {
-            assert_eq!(draw_leading_mark(html, &icons), html);
-        }
-    }
-
-    #[test]
     fn document_mark_icons_are_own_drawings() {
         // 自前で描いた絵 (A-151)。旧実装の taskIcons の絵とは違う (accepted.md の A-151 の行)
-        let icons = mark_icons_of();
-        assert_eq!(icons.todo, UNMARKED);
-        assert_eq!(icons.done, MARKED);
+        let icons = task_icons();
         assert_eq!(
             icons.doing,
             "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z\"/><path d=\"M7 6h5v12H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z\"/></svg>"
@@ -5779,62 +5762,6 @@ mod tests {
             .filter_map(|key| json.find(key))
             .collect();
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{json}");
-        assert_eq!(inside("<svg>", "x"), "<svg>");
-    }
-
-    #[test]
-    fn document_task_at_reads_items_and_headings() {
-        let lines = [
-            "- [/] a",
-            "## [-] b",
-            "[x] c",
-            "- a",
-            "- [x] d\r",
-            "  1. [ ] e",
-        ];
-        let task = |line: u32, state: TaskState| {
-            Some(TaskInfo {
-                line,
-                state,
-                checked: state == TaskState::Done,
-            })
-        };
-        assert_eq!(
-            task_at(&lines, Some(0), Some(BlockTag::Li)),
-            task(0, TaskState::Doing)
-        );
-        assert_eq!(
-            task_at(&lines, Some(1), Some(BlockTag::Heading(2))),
-            task(1, TaskState::Canceled)
-        );
-        // 下線の見出しは行が記号から始まる。項目としては読まない
-        assert_eq!(
-            task_at(&lines, Some(2), Some(BlockTag::Heading(1))),
-            task(2, TaskState::Done)
-        );
-        assert_eq!(task_at(&lines, Some(2), Some(BlockTag::Li)), None);
-        assert_eq!(task_at(&lines, Some(3), Some(BlockTag::Li)), None);
-        assert_eq!(
-            task_at(&lines, Some(4), Some(BlockTag::Li)),
-            task(4, TaskState::Done)
-        );
-        assert_eq!(
-            task_at(&lines, Some(5), Some(BlockTag::Li)),
-            task(5, TaskState::Todo)
-        );
-        // 項目と見出しでない要素、行の範囲のないノード (原文の NaN)、原文にない行はタスクでない
-        for tag in [
-            BlockTag::Ul,
-            BlockTag::Ol,
-            BlockTag::Table,
-            BlockTag::Pre,
-            BlockTag::Img,
-        ] {
-            assert_eq!(task_at(&lines, Some(0), Some(tag)), None);
-        }
-        assert_eq!(task_at(&lines, Some(0), None), None);
-        assert_eq!(task_at(&lines, None, Some(BlockTag::Li)), None);
-        assert_eq!(task_at(&lines, Some(99), Some(BlockTag::Li)), None);
     }
 
     #[test]
@@ -5991,7 +5918,7 @@ mod tests {
     fn document_parse_returns_frontmatter_icons_and_features() {
         // 記号の絵は常に返す。styleUrls は返さず features (フェンスと数式の有無) を返す (決定 12 (a))。frontmatter は読めた値のまま
         let parsed = parse_document("---\nmarkdag: {}\ntitle: T\n---\n- a $x$\n\n```js\nx\n```\n");
-        assert_eq!(parsed.task_icons, Some(mark_icons_of()));
+        assert_eq!(parsed.task_icons, Some(task_icons()));
         assert_eq!(
             parsed.features,
             crate::types::ParsedFeatures {

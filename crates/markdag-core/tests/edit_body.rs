@@ -163,7 +163,6 @@ const HEADING: Can = [true, true, true, true, true, true, true, true];
 const ROOT_HEADING: Can = [true, false, false, true, true, true, true, true];
 // 下線の見出しと行頭に空白のある ATX の見出しは、印を書く前に ATX の見出しに書き直すので印を書ける (最後の関門 原文の都合で断る 1。D-038)
 const UNMARKABLE_HEADING: Can = [true, true, true, true, true, true, true, true];
-const CONTAINER: Can = [false, true, false, false, true, false, false, false];
 const BLOCK: Can = [false, true, true, false, false, false, false, false];
 // 行を持たないルートの名前は frontmatter の title なので、名前を変えられる (例の承認のルートのタイトル)
 const LINELESS_ROOT: Can = [true, false, false, false, true, true, false, false];
@@ -209,14 +208,13 @@ const MD: &str = "---\nmarkdag:\n---\n";
 
 // 1 R / 2 h (タスクの見出し、印つき) / 3 印と詳細と子のあるタスクの項目 (refText は「太字 と code」) / 4 c
 const MARKED: &str = "---\nmarkdag:\n---\n# R\n\n## [x] h #k %g $hid\n- [ ] **太字** と `code` #k:v %g $id\n    > 1 行目\n    >\n    > **3** 行目\n    - c\n";
-// 見出しの下に種類の違うリストが 2 つ (edge-nested-lists の形)。2 は ul、5 は ol の容器 (refText は空) で、
-// 容器の lines.start は最初の項目 (3 a、6「1. c」) の行と同じ
+// 見出しの下に種類の違うリストが 2 つ (edge-nested-lists の形)。1 R / 2 a / 3 b / 4「1. c」/ 5「2. d」
 const NESTED_LISTS: &str = "# R\n\n- a\n- b\n\n1. c\n2. d\n";
 // 1 R / 2 表 / 3 コード / 4 画像
 const BLOCKS: &str = "---\nmarkdag:\n---\n# R\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n~~~js\nconst x = 1;\n~~~\n\n![img](x.png)\n";
 // 見出しがなく最上位のブロックが 2 つ: ルート (refText は title) は lines が null
 const LINELESS: &str = "---\ntitle: T\nmarkdag:\n---\n- a\n\n1. b\n";
-// リストだけの文書: ルートは ul の容器で、lines.start は最初の項目の行と同じ
+// リストだけの文書: ルートは名前が title で、lines が null
 const LIST_ROOT_TITLED: &str = "---\ntitle: 手順\nmarkdag:\n---\n- 設計\n- 実装\n";
 const LIST_ROOT: &str = "- a\n- b\n";
 // 1 R / 2 下線の見出し「設計」/ 3 画面 / 4 行頭に空白のある ATX の見出し「実装」
@@ -253,19 +251,17 @@ fn edit_inspect_node_tells_headings_and_items() {
 }
 
 #[test]
-fn edit_inspect_node_tells_containers_and_blocks() {
-    // 容器は名前、詳細、印、兄弟、付け替えを持たない。子を足すことと消すことはできる
-    for (id, first_item) in [(2, (3, "a")), (5, (6, "1. c"))] {
+fn edit_inspect_node_tells_items_of_several_lists_and_blocks() {
+    // リストが並んでも、どの項目もふつうの項目
+    for (id, ref_text, label) in [
+        (2, "a", "a"),
+        (3, "b", "b"),
+        (4, "1. c", "c"),
+        (5, "2. d", "d"),
+    ] {
         assert_eq!(
-            inspect(NESTED_LISTS, id, ""),
-            Some(inspected(id, "list", "", None, false, CONTAINER)),
-            "容器 {id}"
-        );
-        // 同じ 1 行目の最初の項目は容器でなく項目
-        let (item_id, item_ref) = first_item;
-        assert_eq!(
-            inspect(NESTED_LISTS, item_id, item_ref).map(|r| r["kind"].clone()),
-            Some(json!("item"))
+            inspect(NESTED_LISTS, id, ref_text),
+            Some(inspected(id, "item", label, None, false, ITEM))
         );
     }
     for id in [2, 3, 4] {
@@ -278,38 +274,14 @@ fn edit_inspect_node_tells_containers_and_blocks() {
 }
 
 #[test]
-fn edit_inspect_node_tells_roots_without_a_line_and_list_roots() {
-    assert_eq!(
-        inspect(LINELESS, 1, "T"),
-        Some(inspected(1, "root", "T", None, false, LINELESS_ROOT))
-    );
-    // リストだけの文書のルートは容器。ルートなので消せず動かせない。名前 (title) は変えられ、名前の入力の初めの値は今の title。
-    // 兄弟 (canAddSibling) はここでは見ない
-    for (source, ref_text) in [(LIST_ROOT_TITLED, "手順"), (LIST_ROOT, "")] {
-        let result = inspect(source, 1, ref_text).expect("ルートがある");
-        let expected = inspected(
-            1,
-            "list",
-            ref_text,
-            None,
-            false,
-            [true, false, false, false, true, false, false, false],
+fn edit_inspect_node_tells_roots_without_a_line() {
+    // リストが 2 つの文書と、リストだけの文書。名前 (title) は変えられ、名前の入力の初めの値は今の title
+    for (source, ref_text) in [(LINELESS, "T"), (LIST_ROOT_TITLED, "手順"), (LIST_ROOT, "")] {
+        assert_eq!(
+            inspect(source, 1, ref_text),
+            Some(inspected(1, "root", ref_text, None, false, LINELESS_ROOT)),
+            "{source:?}"
         );
-        for key in [
-            "id",
-            "kind",
-            "label",
-            "details",
-            "task",
-            "canRename",
-            "canDelete",
-            "canMove",
-            "canHaveDetails",
-            "canAddChild",
-            "canMark",
-        ] {
-            assert_eq!(result[key], expected[key], "{source:?} の {key}");
-        }
     }
 }
 
@@ -378,7 +350,7 @@ fn edit_inspect_node_label_keeps_trailing_marks_without_markdag_key() {
 fn edit_inspect_node_is_none_for_missing_id_or_other_ref_text() {
     assert_eq!(inspect(NESTED_LISTS, 99, "a"), None);
     assert_eq!(inspect(NESTED_LISTS, 0, ""), None);
-    assert_eq!(inspect(NESTED_LISTS, 3, "b"), None);
+    assert_eq!(inspect(NESTED_LISTS, 2, "b"), None);
     // label (Markdown の記法) は refText ではない
     assert_eq!(inspect(MARKED, 3, "**太字** と `code`"), None);
 }
@@ -633,9 +605,6 @@ fn edit_rename_refuses_nodes_without_a_name_line() {
             "{source:?}"
         );
     }
-    for id in [2, 5] {
-        assert_refused(&rename(NESTED_LISTS, id, "", "x"), "no-source-line");
-    }
     for id in [2, 3, 4] {
         assert_refused(&rename(BLOCKS, id, "", "x"), "block-node");
     }
@@ -643,7 +612,7 @@ fn edit_rename_refuses_nodes_without_a_name_line() {
 
 #[test]
 fn edit_rename_refuses_stale_targets() {
-    assert_refused(&rename(NESTED_LISTS, 3, "b", "x"), "stale-node");
+    assert_refused(&rename(NESTED_LISTS, 2, "b", "x"), "stale-node");
     assert_refused(&rename(NESTED_LISTS, 99, "a", "x"), "stale-node");
     assert_refused(&rename(NESTED_LISTS, 0, "", "x"), "stale-node");
     assert_refused(&rename(MARKED, 3, "**太字** と `code`", "x"), "stale-node");
@@ -666,19 +635,13 @@ fn edit_rename_rewrites_lone_carriage_returns_as_the_document_line_break() {
 
 #[test]
 fn edit_rename_selects_the_renamed_node_in_the_rewritten_source() {
-    // 容器と同じ行から始まる最初の項目: 容器でなく項目を選ぶ
-    let result = rename(NESTED_LISTS, 3, "a", "x");
-    assert_eq!(result["select"], selected(3, "x"));
+    let result = rename(NESTED_LISTS, 2, "a", "x");
+    assert_eq!(result["select"], selected(2, "x"));
     assert_eq!(result["rename"], Value::Null);
     assert_eq!(result["notes"], json!([]));
     assert_select_matches_reparse(NESTED_LISTS, &result);
-    let after = applied(NESTED_LISTS, &result);
-    assert_eq!(
-        node_of(&after, 2).lines.map(|lines| lines.start),
-        node_of(&after, 3).lines.map(|lines| lines.start)
-    );
 
-    // リストだけの文書: ルート (容器) と最初の項目が同じ行
+    // リストだけの文書の最初の項目
     let result = rename(LIST_ROOT, 2, "a", "x");
     assert_eq!(result["select"], selected(2, "x"));
     assert_select_matches_reparse(LIST_ROOT, &result);
@@ -777,7 +740,7 @@ fn edit_source_result_json_has_the_contract_fields() {
 // 足したノードの仮の名前。呼び出し側が label で渡す
 const NEW: &str = "新しいノード";
 
-// 見出しのない文書で最上位のリストが 2 つ (どちらも項目が 2 つ)。ルート「T」は lines が null で、子は ul (2) と ol (5) の容器
+// 見出しのない文書で最上位のリストが 2 つ (どちらも項目が 2 つ)。ルート「T」は lines が null で、2 a / 3 b / 4「1. c」/ 5「2. d」
 const LINELESS_LISTS: &str = "---\ntitle: T\n---\n- a\n- b\n\n1. c\n2. d\n";
 // 1 Root / 2 設計 / 3 画面。Root と設計は下線の見出し
 const SETEXT: &str = "---\nmarkdag:\n---\nRoot\n====\n\n設計\n----\n- 画面\n";
@@ -990,38 +953,28 @@ fn edit_add_child_follows_the_last_child_shape() {
 }
 
 #[test]
-fn edit_add_child_after_a_container_or_a_block_last_child() {
-    // 最後の子が容器なら、その容器の最後の項目の形で容器のリストの末尾に足す。足したノードの親は容器
+fn edit_add_child_after_a_list_or_a_block_last_child() {
+    // 最後の子が項目なら、その項目のリストの末尾に同じ形で足す
     assert_added(
         NESTED_LISTS,
         &add_child(NESTED_LISTS, 1, "R", NEW),
         "# R\n\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n",
-        (8, "3. 新しいノード"),
-        5,
+        (6, "3. 新しいノード"),
+        1,
     );
-    // 容器そのものの子も容器のリストの末尾
-    assert_added(
-        NESTED_LISTS,
-        &add_child(NESTED_LISTS, 2, "", NEW),
-        "# R\n\n- a\n- b\n- 新しいノード\n\n1. c\n2. d\n",
-        (5, NEW),
-        2,
-    );
-    assert_added(
-        NESTED_LISTS,
-        &add_child(NESTED_LISTS, 5, "", NEW),
-        "# R\n\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n",
-        (8, "3. 新しいノード"),
-        5,
-    );
-    // 最後の子が表かコード: 子のないときの形 (`## 新しいノード`) で書くと、解析は見出しの前の表とコードを子にしなくなる
-    // (子の段が見出しに変わると前の子を捨てる)。書き換えたあとの確かめが止め、原文を変えない
+    // 最後の子が表かコードで項目の子がなければ、子のないときの形。表とコードは子のまま残る
     for source in [
         "# R\n\n| a | b |\n| - | - |\n| 1 | 2 |\n",
         "# R\n\n~~~js\nx\n~~~\n",
     ] {
         assert_eq!(ref_texts(source).len(), 2, "{source:?}");
-        assert_refused(&add_child(source, 1, "R", NEW), "structure-changed");
+        assert_added(
+            source,
+            &add_child(source, 1, "R", NEW),
+            &format!("{source}\n## 新しいノード\n"),
+            (3, NEW),
+            1,
+        );
     }
 }
 
@@ -1054,15 +1007,15 @@ fn edit_add_child_goes_after_the_last_line_of_the_parent_block() {
         (3, NEW),
         2,
     );
-    // 行を持たないルートの子は本文の末尾。形は最上位の最後のノード (ol の容器) の最後の項目
+    // 行を持たないルートの子は本文の末尾。形は最上位の最後の項目
     assert_added(
         LINELESS_LISTS,
         &add_child(LINELESS_LISTS, 1, "T", NEW),
         "---\ntitle: T\n---\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n",
-        (8, "3. 新しいノード"),
-        5,
+        (6, "3. 新しいノード"),
+        1,
     );
-    // リストだけの文書のルート (容器) の子はリストの末尾
+    // リストだけの文書のルートの子はリストの末尾
     assert_added(
         LIST_ROOT,
         &add_child(LIST_ROOT, 1, "", NEW),
@@ -1135,7 +1088,7 @@ fn edit_add_sibling_goes_after_the_block_in_the_same_shape() {
     let source = "# R\n1. [-] a\n";
     assert_added(
         source,
-        &add_sibling(source, 2, "1. [-] a", NEW),
+        &add_sibling(source, 2, "1. a", NEW),
         "# R\n1. [-] a\n2. [ ] 新しいノード\n",
         (3, "2. 新しいノード"),
         1,
@@ -1148,20 +1101,20 @@ fn edit_add_sibling_goes_after_the_block_in_the_same_shape() {
         (3, NEW),
         1,
     );
-    // 容器の中の項目の兄弟は、同じ容器のリストに入る
+    // リストが並ぶときの項目の兄弟は、同じリストに入る
     assert_added(
         NESTED_LISTS,
-        &add_sibling(NESTED_LISTS, 3, "a", NEW),
+        &add_sibling(NESTED_LISTS, 2, "a", NEW),
         "# R\n\n- a\n- 新しいノード\n- b\n\n1. c\n2. d\n",
-        (4, NEW),
-        2,
+        (3, NEW),
+        1,
     );
     assert_added(
         NESTED_LISTS,
-        &add_sibling(NESTED_LISTS, 7, "2. d", NEW),
+        &add_sibling(NESTED_LISTS, 5, "2. d", NEW),
         "# R\n\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n",
-        (8, "3. 新しいノード"),
-        5,
+        (6, "3. 新しいノード"),
+        1,
     );
 }
 
@@ -1200,10 +1153,10 @@ fn edit_add_sibling_of_the_root_adds_a_child() {
         LINELESS_LISTS,
         &add_sibling(LINELESS_LISTS, 1, "T", NEW),
         "---\ntitle: T\n---\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n",
-        (8, "3. 新しいノード"),
-        5,
+        (6, "3. 新しいノード"),
+        1,
     );
-    // ルートでもある容器 (リストだけの文書のルート) はルートの規則が勝つ: 兄弟を足せて、子として足す
+    // リストだけの文書のルートも、兄弟を足せて、子として足す
     for (source, ref_text, expected) in [
         (LIST_ROOT, "", "- a\n- b\n- 新しいノード\n"),
         (
@@ -1272,11 +1225,7 @@ fn edit_add_to_setext_headings_writes_atx_headings() {
 }
 
 #[test]
-fn edit_add_refuses_containers_blocks_and_stale_targets() {
-    // 容器の兄弟は no-source-line
-    for id in [2, 5] {
-        assert_refused(&add_sibling(NESTED_LISTS, id, "", NEW), "no-source-line");
-    }
+fn edit_add_refuses_blocks_and_stale_targets() {
     // 表とコードと画像の子と兄弟は block-node
     for id in [2, 3, 4] {
         assert_refused(&add_child(BLOCKS, id, "", NEW), "block-node");
@@ -1284,7 +1233,7 @@ fn edit_add_refuses_containers_blocks_and_stale_targets() {
     }
     // refText が違う NodeTarget と、その id のノードがない NodeTarget は stale-node
     for (source, id, ref_text) in [
-        (NESTED_LISTS, 3, "b"),
+        (NESTED_LISTS, 2, "b"),
         (NESTED_LISTS, 99, "a"),
         (NESTED_LISTS, 0, ""),
         (MARKED, 3, "**太字** と `code`"),
@@ -1479,23 +1428,23 @@ fn edit_add_keeps_line_endings_and_the_document_end() {
 }
 
 #[test]
-fn edit_add_selects_and_renames_the_added_item_not_its_container() {
-    // select と rename は足したノード。行を持たないルートや容器のある文書でも、容器でなく足した項目を指す
+fn edit_add_selects_and_renames_the_added_item() {
+    // select と rename は足したノード。行を持たないルートやリストの並ぶ文書でも同じ
     let cases: [(&str, Value, (u32, &str)); 5] = [
         (
             NESTED_LISTS,
-            add_sibling(NESTED_LISTS, 3, "a", NEW),
-            (4, NEW),
+            add_sibling(NESTED_LISTS, 2, "a", NEW),
+            (3, NEW),
         ),
         (
             NESTED_LISTS,
             add_child(NESTED_LISTS, 1, "R", NEW),
-            (8, "3. 新しいノード"),
+            (6, "3. 新しいノード"),
         ),
         (
             LINELESS_LISTS,
             add_child(LINELESS_LISTS, 1, "T", NEW),
-            (8, "3. 新しいノード"),
+            (6, "3. 新しいノード"),
         ),
         (LIST_ROOT, add_child(LIST_ROOT, 1, "", NEW), (4, NEW)),
         (LIST_ROOT, add_sibling(LIST_ROOT, 2, "a", NEW), (3, NEW)),
@@ -1554,7 +1503,7 @@ fn edit_add_writes_the_provisional_name_by_the_name_line_rules() {
     );
 }
 
-// ---- 子を足せない所と、足すと読み方が変わる文書 (最後の子が表、コード、画像の見出し、新しい容器、空の文書、題だけの文書) ----
+// ---- 子が表、コード、画像の見出し、リストの並ぶ親、空の文書、題だけの文書 ----
 
 // 1 R / 2 A / 3 表、コード、画像 (A の子) / 4 B
 const HEADING_WITH_BLOCKS: [&str; 3] = [
@@ -1564,38 +1513,44 @@ const HEADING_WITH_BLOCKS: [&str; 3] = [
 ];
 
 #[test]
-fn edit_add_child_is_not_offered_under_a_heading_whose_last_child_is_a_block() {
-    // 見出しの最後の子が表、コード、画像なら、その見出しの canAddChild は false で、addChild は structure-changed。
+fn edit_add_child_goes_after_a_block_under_a_heading() {
+    // 見出しの最後の子が表、コード、画像でも子を足せる。項目の子がなければ子のないときの形で、空行をはさんで書く。
     // 見出しも詳細を持てるので canHaveDetails は true (D-079)
     for source in HEADING_WITH_BLOCKS {
         assert_eq!(node_of(source, 3).parent, Some(2), "{source:?}");
         assert_eq!(
             inspect(source, 2, "A"),
-            Some(inspected(
-                2,
-                "heading",
-                "A",
-                None,
-                false,
-                [true, true, true, true, false, true, true, true]
-            )),
+            Some(inspected(2, "heading", "A", None, false, HEADING)),
             "{source:?}"
         );
-        assert_refused(&add_child(source, 2, "A", NEW), "structure-changed");
+        let head = source.strip_suffix("## B\n").expect("B で終わる");
+        let result = add_child(source, 2, "A", NEW);
+        assert_added(
+            source,
+            &result,
+            &format!("{head}\n### 新しいノード\n\n## B\n"),
+            (4, NEW),
+            2,
+        );
+        assert_eq!(node_of(&applied(source, &result), 3).parent, Some(2));
     }
     // 6 段の見出し (子のないときの形は `- `) と、ルートの見出し (最後の子が画像)
     let source = "# R\n###### F\n\n~~~\nx\n~~~\n";
-    assert_eq!(
-        inspect(source, 2, "F").map(|result| result["canAddChild"].clone()),
-        Some(json!(false))
+    assert_added(
+        source,
+        &add_child(source, 2, "F", NEW),
+        &format!("{source}\n- 新しいノード\n"),
+        (4, NEW),
+        2,
     );
-    assert_refused(&add_child(source, 2, "F", NEW), "structure-changed");
-    assert_eq!(
-        inspect(BLOCKS, 1, "R").map(|result| result["canAddChild"].clone()),
-        Some(json!(false))
+    assert_added(
+        BLOCKS,
+        &add_child(BLOCKS, 1, "R", NEW),
+        &format!("{BLOCKS}\n## 新しいノード\n"),
+        (5, NEW),
+        1,
     );
-    assert_refused(&add_child(BLOCKS, 1, "R", NEW), "structure-changed");
-    // 兄弟は今までの規則のまま足せる (表やコードは A の子に残る)
+    // 兄弟は同じ段の見出し (表やコードは A の子に残る)
     let source = HEADING_WITH_BLOCKS[1];
     assert_added(
         source,
@@ -1611,20 +1566,46 @@ fn edit_add_child_is_not_offered_under_a_heading_whose_last_child_is_a_block() {
 }
 
 #[test]
-fn edit_add_refuses_when_a_new_container_would_take_existing_items() {
-    // 同じ親の下にリストが 2 つあり、項目 1 つのリストに足すと容器ができて、触らない項目の親が変わる。
-    // 容器を飛ばして比べず structure-changed で断る
+fn edit_add_to_a_list_beside_another_list_keeps_the_other_items() {
+    // 同じ親の下にリストが 2 つあっても、項目 1 つのリストに足せる。触らない項目の親と名前は変わらない
     let source = "# R\n\n- a\n\n1. c\n2. d\n";
-    assert_eq!(node_of(source, 2).parent, Some(1));
-    assert_refused(&add_sibling(source, 2, "a", NEW), "structure-changed");
-    // LINELESS の文書: ルートの子はどちらも項目 1 つのリスト (容器にならず、ルートの直下)
-    assert_eq!(node_of(LINELESS, 3).parent, Some(1));
-    assert_refused(&add_child(LINELESS, 1, "T", NEW), "structure-changed");
-    assert_refused(&add_sibling(LINELESS, 1, "T", NEW), "structure-changed");
-    assert_refused(&add_sibling(LINELESS, 2, "a", NEW), "structure-changed");
-    assert_refused(&add_sibling(LINELESS, 3, "1. b", NEW), "structure-changed");
+    assert_added(
+        source,
+        &add_sibling(source, 2, "a", NEW),
+        "# R\n\n- a\n- 新しいノード\n\n1. c\n2. d\n",
+        (3, NEW),
+        1,
+    );
+    // LINELESS の文書: ルートの子はどちらも項目 1 つのリスト
+    let head = "---\ntitle: T\nmarkdag:\n---\n";
+    for result in [
+        add_child(LINELESS, 1, "T", NEW),
+        add_sibling(LINELESS, 1, "T", NEW),
+        add_sibling(LINELESS, 3, "1. b", NEW),
+    ] {
+        assert_added(
+            LINELESS,
+            &result,
+            &format!("{head}- a\n\n1. b\n2. 新しいノード\n"),
+            (4, "2. 新しいノード"),
+            1,
+        );
+    }
+    assert_added(
+        LINELESS,
+        &add_sibling(LINELESS, 2, "a", NEW),
+        &format!("{head}- a\n- 新しいノード\n\n1. b\n"),
+        (3, NEW),
+        1,
+    );
     // タブの文書の `100. a` の兄弟 (`101. `)
-    assert_refused(&add_sibling(TABBED, 4, "100. a", NEW), "structure-changed");
+    assert_added(
+        TABBED,
+        &add_sibling(TABBED, 4, "100. a", NEW),
+        "---\nmarkdag:\n---\n- x\n\t- y\n100. a\n101. 新しいノード\n",
+        (5, "101. 新しいノード"),
+        1,
+    );
 }
 
 #[test]
@@ -1658,12 +1639,20 @@ fn edit_add_to_an_empty_document_makes_the_added_item_the_root() {
 }
 
 #[test]
-fn edit_add_to_a_title_only_document_is_structure_changed() {
-    // frontmatter の title だけがある文書は、足した項目がルートに置き換わり title が名前から消えるので断る
+fn edit_add_to_a_title_only_document_writes_a_heading_of_the_same_name() {
+    // frontmatter の title だけがある文書に項目を 1 つ書くと、その項目がルートになって title が図から消える。
+    // title と同じ名前の見出しを書いて、その下に足す
     for source in ["---\ntitle: T\n---\n", "---\ntitle: T\nmarkdag:\n---\n"] {
         assert_eq!(ref_texts(source), vec![(1, None, "T".to_string())]);
-        assert_refused(&add_child(source, 1, "T", NEW), "structure-changed");
-        assert_refused(&add_sibling(source, 1, "T", NEW), "structure-changed");
+        for result in [
+            add_child(source, 1, "T", NEW),
+            add_sibling(source, 1, "T", NEW),
+        ] {
+            let after = applied(source, &result);
+            assert_eq!(after, format!("{source}# T\n\n## {NEW}\n"), "{result}");
+            assert_eq!(result["select"], selected(2, NEW), "{result}");
+            assert_select_matches_reparse(source, &result);
+        }
     }
 }
 
@@ -1867,13 +1856,12 @@ fn edit_delete_selects_the_parent_even_when_it_has_no_line() {
 }
 
 #[test]
-fn edit_delete_removes_containers_and_blocks() {
-    // 容器の削除はリストの行の全体。リストが 3 つの文書なので、残る 2 つは容器のまま
+fn edit_delete_removes_whole_lists_and_blocks() {
+    // 1 つのリストの項目を全部消しても、ほかのリストは残る
     let source = "# R\n\n- a\n- b\n\n1. c\n2. d\n\n- e\n- f\n";
-    assert_eq!(node_of(source, 2).ref_text, "");
     assert_rewritten(
         source,
-        &delete_nodes(source, &[(2, "")]),
+        &delete_nodes(source, &[(2, "a"), (3, "b")]),
         "# R\n\n1. c\n2. d\n\n- e\n- f\n",
         (1, "R"),
     );
@@ -1901,7 +1889,7 @@ fn edit_delete_removes_containers_and_blocks() {
 
 #[test]
 fn edit_delete_refuses_the_root() {
-    // ルートは消せない。見出しのルート、行を持たないルート、リストだけの文書のルート (容器)、項目 1 つの文書のルート
+    // ルートは消せない。見出しのルート、行を持たないルート、リストだけの文書のルート、項目 1 つの文書のルート
     assert_refused(&delete_nodes("# R\n- a\n", &[(1, "R")]), "root");
     assert_refused(&delete_nodes(LINELESS, &[(1, "T")]), "root");
     assert_refused(&delete_nodes(LIST_ROOT, &[(1, "")]), "root");
@@ -1911,25 +1899,32 @@ fn edit_delete_refuses_the_root() {
 }
 
 #[test]
-fn edit_delete_refuses_when_a_container_or_the_root_would_be_replaced() {
-    // 項目 2 つのリストが 1 つになると容器がなくなり、触らない項目の親が変わる。子と兄弟の追加と同じく、容器を飛ばして比べず
-    // structure-changed (書き換えたあとの確かめで断る)
-    assert_eq!(node_of(NESTED_LISTS, 4).parent, Some(2));
-    assert_refused(
-        &delete_nodes(NESTED_LISTS, &[(3, "a")]),
-        "structure-changed",
+fn edit_delete_down_to_one_item_or_one_top_node() {
+    // 2 つ並んだリストの片方が 1 項目になっても、残る項目の親と名前は変わらない
+    assert_rewritten(
+        NESTED_LISTS,
+        &delete_nodes(NESTED_LISTS, &[(2, "a")]),
+        "# R\n\n- b\n\n1. c\n2. d\n",
+        (1, "R"),
     );
-    // 容器を消すとリストが 1 つになり、もう 1 つの容器がなくなる
-    assert_refused(&delete_nodes(NESTED_LISTS, &[(2, "")]), "structure-changed");
-    // 残る最上位のブロックが 1 つになり、ルートが残った項目か見出しに置き換わる (title も名前から消える)
-    assert_refused(&delete_nodes(LIST_ROOT, &[(2, "a")]), "structure-changed");
-    assert_refused(
+    // 残る最上位のブロックが 1 つになると、残った項目か見出しがルートになる。frontmatter の title は残す (読まれなくなる)
+    assert_rewritten(
+        LIST_ROOT,
+        &delete_nodes(LIST_ROOT, &[(2, "a")]),
+        "- b\n",
+        (1, "b"),
+    );
+    assert_rewritten(
+        LIST_ROOT_TITLED,
         &delete_nodes(LIST_ROOT_TITLED, &[(2, "設計")]),
-        "structure-changed",
+        "---\ntitle: 手順\nmarkdag:\n---\n- 実装\n",
+        (1, "実装"),
     );
-    assert_refused(
+    assert_rewritten(
+        "# A\n# B\n",
         &delete_nodes("# A\n# B\n", &[(3, "B")]),
-        "structure-changed",
+        "# A\n",
+        (1, "A"),
     );
 }
 
@@ -2102,19 +2097,9 @@ fn edit_move_numbered_items() {
 }
 
 #[test]
-fn edit_move_an_item_with_only_details_under_a_heading_writes_heading_details_and_refuses_continuation()
- {
-    // 見出しで書くことになる項目 (移す先が子のない見出しか、最後の子が見出しの見出し) が詳細 (引用) だけを持つなら、
-    // `### y` (段は付け替えの規則のまま) と見出しの詳細 `> 詳細` に書いて通す (D-078。メインの決定の細部 18)
-    let source = "# R\n## A\n## B\n- y\n    > 詳細\n";
-    assert_moved(
-        source,
-        &move_node(source, (4, "y"), (2, "A")),
-        "# R\n## A\n\n### y\n> 詳細\n\n## B\n",
-        (3, "y"),
-        2,
-    );
-    // markdag キーのある文書では、書いた引用が見出しの詳細に読まれる
+fn edit_move_an_item_with_details_or_continuation_under_a_heading() {
+    // markdag キーのある文書では、見出しで書くことになる項目 (移す先が子のない見出しか、最後の子が見出しの見出し) が
+    // 詳細 (引用) だけを持つなら、`### y` と見出しの詳細 `> 詳細` に書く (D-078)
     let source = format!("{MD}# R\n## A\n## B\n- y\n    > 詳細\n");
     let expected = format!("{MD}# R\n## A\n\n### y\n> 詳細\n\n## B\n");
     assert_moved(
@@ -2125,14 +2110,32 @@ fn edit_move_an_item_with_only_details_under_a_heading_writes_heading_details_an
         2,
     );
     assert_eq!(details_of(&expected, 3, "y"), json!("詳細"));
-    // 続きの段落を持つ項目は、見出しの下の段落が読まれず図から消えるので、今のまま heading-details で断り、原文を変えない。
-    // 続き: 空行のあとの段落と、1 行目に続く行 (1 行目のあと、最初の子の前の行)
-    for source in [
-        "# R\n## A\n### A1\n## B\n- y\n\n  続き\n",
-        "# R\n## A\n### A1\n## B\n- y\n  続き\n",
+    // キーのない文書では見出しの下の引用を読まないので、項目のまま書く
+    let source = "# R\n## A\n## B\n- y\n    > 詳細\n";
+    assert_moved(
+        source,
+        &move_node(source, (4, "y"), (2, "A")),
+        "# R\n## A\n- y\n    > 詳細\n## B\n",
+        (3, "y"),
+        2,
+    );
+    // 続きの段落 (空行のあとの段落と、1 行目に続く行) を持つ項目も、見出しの下の段落は図に出ないので、項目のまま
+    // 最初の小見出しの前に置く
+    for (source, expected) in [
+        (
+            "# R\n## A\n### A1\n## B\n- y\n\n  続き\n",
+            "# R\n## A\n\n- y\n\n  続き\n\n### A1\n## B\n",
+        ),
+        (
+            "# R\n## A\n### A1\n## B\n- y\n  続き\n",
+            "# R\n## A\n\n- y\n  続き\n\n### A1\n## B\n",
+        ),
     ] {
         assert_eq!(node_of(source, 5).ref_text, "y", "{source:?}");
-        assert_refused(&move_node(source, (5, "y"), (2, "A")), "heading-details");
+        let result = move_node(source, (5, "y"), (2, "A"));
+        assert_moved(source, &result, expected, (3, "y"), 2);
+        assert!(node_of(expected, 3).html.contains("続き"), "{expected:?}");
+        assert_eq!(node_of(expected, 4).parent, Some(2));
     }
 }
 
@@ -2270,7 +2273,7 @@ fn edit_move_a_setext_heading_writes_an_atx_heading() {
 const MOVES: &str = "# R\n## A\n- x\n## B\n### C\n";
 
 #[test]
-fn edit_move_refuses_self_descendants_root_containers_and_blocks() {
+fn edit_move_refuses_self_descendants_root_and_blocks() {
     // 自分と配下へは move-into-self
     assert_refused(&move_node(MOVES, (4, "B"), (4, "B")), "move-into-self");
     assert_refused(&move_node(MOVES, (4, "B"), (5, "C")), "move-into-self");
@@ -2278,15 +2281,6 @@ fn edit_move_refuses_self_descendants_root_containers_and_blocks() {
     assert_refused(&move_node(MOVES, (1, "R"), (3, "x")), "root");
     assert_refused(&move_node(LINELESS, (1, "T"), (2, "a")), "root");
     assert_refused(&move_node(LIST_ROOT, (1, ""), (2, "a")), "root");
-    // 容器は no-source-line
-    assert_refused(
-        &move_node(NESTED_LISTS, (2, ""), (7, "2. d")),
-        "no-source-line",
-    );
-    assert_refused(
-        &move_node(NESTED_LISTS, (5, ""), (3, "a")),
-        "no-source-line",
-    );
     // 表とコードと画像はリストの項目の下へは block-node。表とコードと画像の下へ (子として) も block-node
     for block in [
         "| a | b |\n| - | - |\n| 1 | 2 |",
@@ -2878,7 +2872,7 @@ fn edit_set_details_with_empty_text_removes_the_quote_lines() {
 // ---- 詳細を書けないノード ----
 
 #[test]
-fn edit_set_details_writes_headings_and_refuses_containers_and_blocks() {
+fn edit_set_details_writes_headings_and_refuses_roots_without_a_line_and_blocks() {
     // 見出しも詳細を持つ (ルートの見出し、下線の見出し、行頭に空白のある ATX の見出しも)。見出しの行 (下線の見出しは下線の行) の
     // すぐ次に字下げなしの `> ` で書き、すぐ次の行が空でなければ空行を 1 つはさむ (D-040)
     let source = format!("{MD}# R\n## A\n- a\n");
@@ -2917,16 +2911,13 @@ fn edit_set_details_writes_headings_and_refuses_containers_and_blocks() {
     let result = set_details(source, (2, "A"), "d");
     assert_nodes_rewritten(source, &result, expected, &[(2, "A")]);
     assert_notes_include(&result, &["frontmatter-added"]);
-    // 行を持たないルートと容器は no-source-line
+    // 行を持たないルートは no-source-line
     assert_refused(&set_details(LINELESS, (1, "T"), "d"), "no-source-line");
     assert_refused(
         &set_details(LIST_ROOT_TITLED, (1, "手順"), "d"),
         "no-source-line",
     );
     assert_refused(&set_details(LIST_ROOT, (1, ""), "d"), "no-source-line");
-    for id in [2, 5] {
-        assert_refused(&set_details(NESTED_LISTS, (id, ""), "d"), "no-source-line");
-    }
     // 表とコードと画像は block-node
     for id in [2, 3, 4] {
         assert_refused(&set_details(BLOCKS, (id, ""), "d"), "block-node");
@@ -3017,22 +3008,21 @@ fn edit_set_details_counts_names_read_differently_after_adding_markdag() {
 }
 
 #[test]
-fn edit_set_details_removes_a_bom_before_writing() {
-    // frontmatter の開きは文書の先頭の --- でしか読まれないので、BOM を外して作る (note bom-removed)
+fn edit_set_details_keeps_a_bom() {
+    // frontmatter を作っても、BOM は文書の先頭に残る
     let source = "\u{feff}# R\n- a\n";
-    let expected = "---\nmarkdag:\n---\n\n# R\n- a\n    > d\n";
+    let expected = "\u{feff}---\nmarkdag:\n---\n\n# R\n- a\n    > d\n";
     assert_details_in(expected, (2, "a"), Some("d"));
     let result = set_details(source, (2, "a"), "d");
     assert_nodes_rewritten(source, &result, expected, &[(2, "a")]);
-    assert_notes_include(&result, &["bom-removed", "frontmatter-added"]);
-    // BOM のすぐあとが --- の行の文書 (BOM のせいで frontmatter が読まれていない) も、BOM を外してその frontmatter に
-    // markdag: を足してから書く (note は bom-removed と markdag-added。D-066)
+    assert_notes_include(&result, &["frontmatter-added"]);
+    // BOM のあとの frontmatter には markdag: を足す
     let source = "\u{feff}---\ntitle: T\n---\n# R\n- a\n";
-    let expected = "---\ntitle: T\nmarkdag:\n---\n# R\n- a\n    > d\n";
+    let expected = "\u{feff}---\ntitle: T\nmarkdag:\n---\n# R\n- a\n    > d\n";
     assert_details_in(expected, (2, "a"), Some("d"));
     let result = set_details(source, (2, "a"), "d");
     assert_nodes_rewritten(source, &result, expected, &[(2, "a")]);
-    assert_notes(&result, &["bom-removed", "markdag-added"]);
+    assert_notes(&result, &["markdag-added"]);
 }
 
 // ---- CRLF とタブ ----
@@ -3638,15 +3628,12 @@ fn edit_tag_ops_rewrite_setext_and_indented_headings_and_refuse_lineless_nodes_a
             &nodes,
         );
     }
-    // 行を持たないルートと容器は no-source-line (容器と 1 行目が同じ最初の項目は避けて、2 つ目の項目と一緒に選ぶ)
+    // 行を持たないルートは no-source-line (ほかの項目と一緒に選んでも)
     let lineless = "---\ntitle: T\nmarkdag:\n---\n- a #k\n\n1. b\n";
     let list_root = "---\ntitle: 手順\nmarkdag:\n---\n- 設計\n- 実装 #k\n";
-    let nested = format!("{MD}# R\n\n- a\n- b #k\n\n1. c\n2. d #k\n");
-    let cases: [(&str, [Target; 2]); 4] = [
+    let cases: [(&str, [Target; 2]); 2] = [
         (lineless, [(2, "a"), (1, "T")]),
         (list_root, [(3, "実装"), (1, "手順")]),
-        (&nested, [(4, "b"), (2, "")]),
-        (&nested, [(7, "2. d"), (5, "")]),
     ];
     for (source, nodes) in cases {
         assert_refused(
@@ -3769,27 +3756,27 @@ fn edit_tag_ops_count_names_read_differently_after_adding_markdag() {
 }
 
 #[test]
-fn edit_tag_ops_remove_a_bom_before_writing() {
+fn edit_tag_ops_keep_a_bom() {
     let source = "\u{feff}# R\n- a\n";
-    let expected = "---\nmarkdag:\n---\n\n# R\n- a #k:v\n";
+    let expected = "\u{feff}---\nmarkdag:\n---\n\n# R\n- a #k:v\n";
     assert_tags_in(expected, 2, json!([["k", ["v"]]]));
     for result in [
         set_tag(source, &[(2, "a")], "k", Some("v"), None),
         toggle_tag(source, &[(2, "a")], "k", Some("v")),
     ] {
         assert_nodes_rewritten(source, &result, expected, &[(2, "a")]);
-        assert_notes_include(&result, &["bom-removed", "frontmatter-added"]);
+        assert_notes_include(&result, &["frontmatter-added"]);
     }
-    // BOM のすぐあとが --- の行の文書も、BOM を外してその frontmatter に markdag: を足してから付ける (D-066)
+    // BOM のあとの frontmatter には markdag: を足してから付ける
     let source = "\u{feff}---\ntitle: T\n---\n# R\n- a\n";
-    let expected = "---\ntitle: T\nmarkdag:\n---\n# R\n- a #k:v\n";
+    let expected = "\u{feff}---\ntitle: T\nmarkdag:\n---\n# R\n- a #k:v\n";
     assert_tags_in(expected, 2, json!([["k", ["v"]]]));
     for result in [
         set_tag(source, &[(2, "a")], "k", Some("v"), None),
         toggle_tag(source, &[(2, "a")], "k", Some("v")),
     ] {
         assert_nodes_rewritten(source, &result, expected, &[(2, "a")]);
-        assert_notes(&result, &["bom-removed", "markdag-added"]);
+        assert_notes(&result, &["markdag-added"]);
     }
 }
 

@@ -9,7 +9,7 @@ export interface Chip {
     text: string;
 }
 
-const KINDS: Record<NodeKind, string> = { heading: '見出し', item: '項目', root: 'ルート', list: 'リスト', block: '表・コード・画像' };
+const KINDS: Record<NodeKind, string> = { heading: '見出し', item: '項目', root: 'ルート', block: '表・コード・画像' };
 const FOLDS = ['なし', 'あり', '配下も'] as const;
 
 // hidden は、そのノードの変化のうち今の見せ方で見えていないもの。closed は、ノードが閉じた枝の親のときの、中に隠れた件数

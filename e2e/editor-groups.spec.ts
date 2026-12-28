@@ -123,13 +123,12 @@ const SETEXT_LEAF = 5;
 const DOC_SETEXT_DESIGN = docWith(EDIT, ['# Root', '', '## Design %group1', '', '- Task A', '', '## Build', '', '- Leaf', ''], [], NEW_GROUPS);
 const DOC_SETEXT_BOTH = docWith(EDIT, ['# Root', '', '## Design %group1', '', '- Task A', '', '## Build %group1', '', '- Leaf', ''], [], NEW_GROUPS);
 
-// 見出しの下にリストが 2 つある文書。Root 1、リストの入れ物 2、Task A 3、Task B 4、番号のリストの入れ物 5、1. Step 6、2. Next 7。
-// 入れ物は最初の項目と 1 行目を分け合うが、その行の印は最初の項目だけが読む (入れ物は読まない。最後の関門 B-107 / B-135)
+// 見出しの下にリストが 2 つある文書。Root 1、Task A 2、Task B 3、1. Step 4、2. Next 5
 const LISTS_BODY = ['# Root', '', '- Task A', '- Task B', '', '1. Step', '2. Next', ''];
 const DOC_LISTS = docWith(EDIT, LISTS_BODY);
-const LISTS_TASK_A = 3;
-const LISTS_TASK_B = 4;
-const LISTS_NEXT = 7;
+const LISTS_TASK_A = 2;
+const LISTS_TASK_B = 3;
+const LISTS_NEXT = 5;
 // Task A だけをまとめた文書。Task A の 1 行目の末尾に %group1
 const DOC_LISTS_A = docWith(EDIT, marked(LISTS_BODY, { '- Task A': '%group1' }), [], NEW_GROUPS);
 
@@ -879,8 +878,8 @@ test.describe('まとめる (段 18。B-046、B-106〜B-111、3.4 の groupNodes
     });
 });
 
-test.describe('リストの入れ物と 1 行目を分け合う最初の項目をまとめる (段 18。G-016、最後の関門 B-107 / B-135)', () => {
-    test('@editor リストの入れ物と 1 行目を分け合う最初の項目だけを ⌘G でまとめると、その項目の 1 行目の末尾に %group1 を付けて markdag.groups に定義を足し (onChange 1 回)、枠はその項目だけを囲み (入れ物と 2 つ目の項目はグループに入らない)、グループが選ばれて名前の入力が「グループ 1」で開き、通知 (info) が出る (B-107、B-002)', async ({ page }) => {
+test.describe('見出しの下に 2 つあるリストの、最初の項目をまとめる (段 18。G-016、最後の関門 B-107 / B-135)', () => {
+    test('@editor 1 つ目のリストの最初の項目だけを ⌘G でまとめると、その項目の 1 行目の末尾に %group1 を付けて markdag.groups に定義を足し (onChange 1 回)、枠はその項目だけを囲み (2 つ目の項目はグループに入らない)、グループが選ばれて名前の入力が「グループ 1」で開き、通知 (info) が出る (B-107、B-002)', async ({ page }) => {
         const errors = watchErrors(page);
         await open(page);
         // 空振りの防ぎ: 期待の原文は書き換えの層の結果と同じ

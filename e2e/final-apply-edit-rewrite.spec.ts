@@ -54,11 +54,11 @@ const B121_AFTER = lines(...FM, '# 計画', '', '- 設計', '    > 画面の案�
 // 中身を変えずに保存したとき: 続きの行に > を補うだけ (b121 の頁の案 (a) の見本 4-filled.png。改めた細部 9、D-081)
 const B121_FILLED = lines(...FM, '# 計画', '', '- 設計', '    > 画面の案', '    > 続きの行', '- 実装', '');
 
-// records/final-gate/b096 の文書: 見出しの下にリストが 2 つ (入れ物 2 と 5)。ノードは 計画 1、入れ物 2、設計 3、実装 4、入れ物 5、公開 6、運用 7
+// records/final-gate/b096 の文書: 見出しの下にリストが 2 つ。ノードは 計画 1、設計 2、実装 3、公開 4、運用 5
 const B096_BODY = ['# 計画', '', '- 設計', '- 実装', '', '段落', '', '- 公開', '- 運用'];
 const B096_DOC = lines(...FM, ...B096_BODY, '');
 const JOIN_LABEL = '合流点';
-const B096_AFTER = lines('---', 'markdag:', '    relations:', '        join:', `            - 設計 & 公開 --> ${JOIN_LABEL}`, '---', '', ...B096_BODY, `- ${JOIN_LABEL}`, '');
+const B096_AFTER = lines('---', 'markdag:', '    relations:', '        join:', `            - 設計 & 公開 --> ${JOIN_LABEL}`, '---', '', ...B096_BODY.slice(0, -1), `- ${JOIN_LABEL}`, '- 運用', '');
 
 // records/final-gate/refusals の文書
 const SETEXT_DOC = lines(...FM, '# 計画', '', '設計', '---', '', '- 画面', '');
@@ -68,7 +68,7 @@ const FLOW_AFTER = lines('---', 'markdag:', ...GROUP1, '---', '', '# 計画', ''
 const SCALAR_DOC = lines('---', 'markdag:', '    relations:', '        depends: |', '            設計 --> 実装', '---', '', '# 計画', '', '- 設計', '- 実装', '- テスト', '');
 const SCALAR_AFTER = lines('---', 'markdag:', '    relations:', '        depends:', '            - 設計 --> 実装', '            - 実装 --> テスト', '---', '', '# 計画', '', '- 設計', '- 実装', '- テスト', '');
 const BOM_DOC = `${BOM}${lines(...FM, '# 計画', '', '- 設計', '- 実装', '')}`;
-const BOM_AFTER = lines('---', 'markdag:', ...GROUP1, '---', '', '# 計画', '', '- 設計 %group1', '- 実装', '');
+const BOM_AFTER = `${BOM}${lines('---', 'markdag:', ...GROUP1, '---', '', '# 計画', '', '- 設計 %group1', '- 実装', '')}`;
 const HEADING_DOC = lines(...FM, '# 計画', '', '## 設計', '', '## 実装', '');
 const HEADING_AFTER = lines(...FM, '# 計画', '', '## 設計', '> メモ', '', '## 実装', '');
 // 断るままのもの
@@ -432,22 +432,22 @@ test.describe('B-121: 怠惰な続きの行を含む詳細 (plan.md の 7。reco
     });
 });
 
-test.describe('B-096: 新しい合流ノードをリストの入れ物の最後に足す (plan.md の 8。records/final-gate/b096)', () => {
-    test('@editor 設計と公開を選んで J を押すと、2 つ目のリストの最後 (運用のあと) に「合流点」を足して join を書く。合流点が選ばれて名前の入力が開き、通知 (info) が出る', async ({ page }) => {
+test.describe('B-096: 新しい合流ノードを、最後の始点の枝の次に足す (plan.md の 8。records/final-gate/b096)', () => {
+    test('@editor 設計と公開を選んで J を押すと、公開のすぐ次に、同じリストの項目として「合流点」を足して join を書く。合流点が選ばれて名前の入力が開き、通知 (info) が出る', async ({ page }) => {
         await open(page);
-        const op: EditOp = { kind: 'joinIntoNew', sources: [{ id: 3, refText: '設計' }, { id: 6, refText: '公開' }], label: JOIN_LABEL };
+        const op: EditOp = { kind: 'joinIntoNew', sources: [{ id: 2, refText: '設計' }, { id: 4, refText: '公開' }], label: JOIN_LABEL };
         expect(editedSource(await tryEdit(page, B096_DOC, op))).toBe(B096_AFTER);
         await mount(page, B096_DOC);
 
         // b096-shot.mjs の手順: 設計を押し、Shift を押しながら公開を押して、J
-        await pressLabel(page, 3);
-        await pressLabel(page, 6, 'Shift');
-        await expectSelected(page, { id: 3, refText: '設計' }, { id: 6, refText: '公開' });
+        await pressLabel(page, 2);
+        await pressLabel(page, 4, 'Shift');
+        await expectSelected(page, { id: 2, refText: '設計' }, { id: 4, refText: '公開' });
         await page.keyboard.press('j');
         await expectSource(page, B096_AFTER, [B096_AFTER]);
-        await expect(labelOf(page, 8)).toHaveText(JOIN_LABEL);
-        await expect.poll(() => relationKeys(page)).toEqual(['join:3>8', 'join:6>8']);
-        await expectSelected(page, { id: 8, refText: JOIN_LABEL });
+        await expect(labelOf(page, 5)).toHaveText(JOIN_LABEL);
+        await expect.poll(() => relationKeys(page)).toEqual(['join:2>5', 'join:4>5']);
+        await expectSelected(page, { id: 5, refText: JOIN_LABEL });
         await expectInput(page, NODE_NAME_INPUT, JOIN_LABEL);
         await expectNotice(page, 'info');
     });
@@ -490,7 +490,7 @@ test.describe('原文の都合で断っていた GUI の操作 (plan.md の 10�
         await expectNotice(page, 'info');
     });
 
-    test('@editor BOM のすぐあとが --- の行の文書でノードを選んで ⌘G を押すと、BOM を外してその frontmatter にグループの定義を書き、%group1 を付ける (bom)', async ({ page }) => {
+    test('@editor BOM のすぐあとが --- の行の文書でノードを選んで ⌘G を押すと、BOM を残してその frontmatter にグループの定義を書き、%group1 を付ける (bom)', async ({ page }) => {
         await open(page);
         expect(editedSource(await tryEdit(page, BOM_DOC, { kind: 'groupNodes', nodes: [{ id: 2, refText: '設計' }] }))).toBe(BOM_AFTER);
         await mount(page, BOM_DOC);

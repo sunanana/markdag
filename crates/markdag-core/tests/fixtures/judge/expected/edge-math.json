@@ -25,26 +25,6 @@
         "id": 2,
         "parent": 1,
         "depth": 2,
-        "html": "",
-        "refText": "",
-        "refId": null,
-        "groups": [],
-        "tags": [],
-        "milestone": false,
-        "foldHint": 0,
-        "lines": {
-          "start": 6,
-          "end": 9
-        },
-        "task": null,
-        "details": null,
-        "htmlRaw": "",
-        "leadingIcon": false
-      },
-      {
-        "id": 3,
-        "parent": 2,
-        "depth": 3,
         "html": "速度 v = \\frac{d}{t}",
         "refText": "速度 v = \\frac{d}{t}",
         "refId": null,
@@ -62,9 +42,9 @@
         "leadingIcon": false
       },
       {
-        "id": 4,
-        "parent": 2,
-        "depth": 3,
+        "id": 3,
+        "parent": 1,
+        "depth": 2,
         "html": "質量とエネルギー E = mc^2",
         "refText": "質量とエネルギー E = mc^2",
         "refId": null,
@@ -82,7 +62,7 @@
         "leadingIcon": false
       },
       {
-        "id": 5,
+        "id": 4,
         "parent": 1,
         "depth": 2,
         "html": "数式のあとの項目",
@@ -146,10 +126,6 @@
         [
           4,
           []
-        ],
-        [
-          5,
-          []
         ]
       ]
     },
@@ -170,10 +146,6 @@
         ],
         [
           4,
-          []
-        ],
-        [
-          5,
           []
         ]
       ]
@@ -211,8 +183,8 @@
         },
         {
           "id": 2,
-          "label": "",
-          "width": 0,
+          "label": "速度 v = \\frac{d}{t}",
+          "width": 160,
           "height": 20,
           "groups": [],
           "depth": 2,
@@ -221,26 +193,16 @@
         },
         {
           "id": 3,
-          "label": "速度 v = \\frac{d}{t}",
-          "width": 160,
-          "height": 20,
-          "groups": [],
-          "depth": 3,
-          "treeParent": 2,
-          "folded": false
-        },
-        {
-          "id": 4,
           "label": "質量とエネルギー E = mc^2",
           "width": 152,
           "height": 20,
           "groups": [],
-          "depth": 3,
-          "treeParent": 2,
+          "depth": 2,
+          "treeParent": 1,
           "folded": false
         },
         {
-          "id": 5,
+          "id": 4,
           "label": "数式のあとの項目",
           "width": 80,
           "height": 20,
@@ -261,7 +223,7 @@
         },
         {
           "kind": "tree",
-          "source": 2,
+          "source": 1,
           "target": 3,
           "memberRelationIndexes": [],
           "proxied": false,
@@ -269,16 +231,8 @@
         },
         {
           "kind": "tree",
-          "source": 2,
-          "target": 4,
-          "memberRelationIndexes": [],
-          "proxied": false,
-          "excludedFromLayout": false
-        },
-        {
-          "kind": "tree",
           "source": 1,
-          "target": 5,
+          "target": 4,
           "memberRelationIndexes": [],
           "proxied": false,
           "excludedFromLayout": false
@@ -292,14 +246,10 @@
           ],
           [
             3,
-            2
+            1
           ],
           [
             4,
-            2
-          ],
-          [
-            5,
             1
           ]
         ]
@@ -321,35 +271,26 @@
           2,
           {
             "x": 128,
-            "y": -32.28125,
-            "width": 0,
-            "height": 20
-          }
-        ],
-        [
-          5,
-          {
-            "x": 128,
-            "y": 12.28125,
-            "width": 96,
+            "y": -36.75,
+            "width": 176,
             "height": 20
           }
         ],
         [
           3,
           {
-            "x": 208,
-            "y": -45.46875,
-            "width": 176,
+            "x": 128,
+            "y": -10,
+            "width": 168,
             "height": 20
           }
         ],
         [
           4,
           {
-            "x": 208,
-            "y": -19.09375,
-            "width": 168,
+            "x": 128,
+            "y": 16.75,
+            "width": 96,
             "height": 20
           }
         ]
@@ -363,10 +304,6 @@
         ],
         [
           2,
-          0
-        ],
-        [
-          5,
           0
         ],
         [
@@ -395,45 +332,7 @@
         ],
         "target": [
           128,
-          -11.40625
-        ],
-        "isLayoutLink": true
-      },
-      {
-        "edge": {
-          "kind": "tree",
-          "source": 2,
-          "target": 3,
-          "memberRelationIndexes": [],
-          "proxied": false,
-          "excludedFromLayout": false
-        },
-        "source": [
-          128,
-          -11.40625
-        ],
-        "target": [
-          208,
-          -24.78125
-        ],
-        "isLayoutLink": true
-      },
-      {
-        "edge": {
-          "kind": "tree",
-          "source": 2,
-          "target": 4,
-          "memberRelationIndexes": [],
-          "proxied": false,
-          "excludedFromLayout": false
-        },
-        "source": [
-          128,
-          -11.40625
-        ],
-        "target": [
-          208,
-          1.59375
+          -15.875
         ],
         "isLayoutLink": true
       },
@@ -441,7 +340,7 @@
         "edge": {
           "kind": "tree",
           "source": 1,
-          "target": 5,
+          "target": 3,
           "memberRelationIndexes": [],
           "proxied": false,
           "excludedFromLayout": false
@@ -452,16 +351,35 @@
         ],
         "target": [
           128,
-          33.15625
+          10.875
+        ],
+        "isLayoutLink": true
+      },
+      {
+        "edge": {
+          "kind": "tree",
+          "source": 1,
+          "target": 4,
+          "memberRelationIndexes": [],
+          "proxied": false,
+          "excludedFromLayout": false
+        },
+        "source": [
+          48,
+          11.25
+        ],
+        "target": [
+          128,
+          37.625
         ],
         "isLayoutLink": true
       }
     ],
     "bounds": {
       "x": 0,
-      "y": -45.46875,
-      "width": 384,
-      "height": 77.75
+      "y": -36.75,
+      "width": 304,
+      "height": 73.5
     },
     "plannedX": {
       "$map": [
@@ -474,16 +392,12 @@
           128
         ],
         [
-          5,
+          3,
           128
         ],
         [
-          3,
-          208
-        ],
-        [
           4,
-          208
+          128
         ]
       ]
     },
@@ -500,25 +414,18 @@
           2,
           [
             20,
-            80
+            256
           ]
         ],
         [
           3,
           [
             20,
-            256
-          ]
-        ],
-        [
-          4,
-          [
-            20,
             248
           ]
         ],
         [
-          5,
+          4,
           [
             20,
             176

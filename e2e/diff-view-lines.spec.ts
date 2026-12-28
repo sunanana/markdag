@@ -371,11 +371,19 @@ test.describe('足した線と、元の線', () => {
         expect(await marked(page)).toEqual(['chain 甲 > 乙 = changed']);
     });
 
-    test('名前のない入れ物へ入る線には、印を付けない', async ({ page }) => {
-        await draw(page, doc('# 計画\n\n- 甲\n- 乙\n'), doc('# 計画\n\n- 甲\n- 乙\n\n1. 足す\n2. 足す 2\n'));
-        expect(await page.evaluate(() => document.querySelectorAll('.mdag-node[data-diff-plain]').length)).toBe(2);
-        expect(await marked(page)).toEqual(['tree  > 1. 足す = added', 'tree  > 2. 足す 2 = added']);
-        expect(await lines(page)).toHaveLength(2);
+    test('名前のないルートが足されたら、そこから出る線のうち、動いた項目と足した項目への線にだけ印を付ける', async ({ page }) => {
+        await draw(page, doc('# 計画\n\n- 甲\n    - 子\n- 乙\n'), doc('- 甲\n    - 子\n- 乙\n\n1. 足す\n'));
+        expect(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.mdag-node[data-diff-plain]')].map((element) => element.dataset.id))).toEqual(['1']);
+        expect(await marked(page)).toEqual(['tree  > 甲 = added', 'tree  > 乙 = added', 'tree  > 1. 足す = added']);
+        const found = await lines(page);
+        expect(found.filter(({ role }) => role === 'flow').map(({ from, to }) => [from.split(':')[0], to])).toEqual([['', '甲:左'], ['', '乙:左'], ['', '1. 足す:左']]);
+        expect(found.filter(({ to }) => to.startsWith(':'))).toEqual([]);
+    });
+
+    test('題のなくなったルートから出ていた関係を消すと、名前のないルートの箱から、消した線が出る', async ({ page }) => {
+        const body = '- 甲 $a\n    - 乙 $b\n- 丙\n';
+        await draw(page, `---\ntitle: 計画\nmarkdag:\n    relations:\n        depends:\n            - 計画 --> $b\n---\n\n${body}`, doc(body));
+        expect(brief(await lines(page))).toEqual(['removed 計画:右 > 乙:左']);
     });
 });
 

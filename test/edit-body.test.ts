@@ -10,14 +10,13 @@ const MD = '---\nmarkdag:\n---\n';
 
 // 1 R / 2 h (タスクの見出し、印つき) / 3 印と詳細と子のあるタスクの項目 (refText は「太字 と code」) / 4 c
 const MARKED = `${MD}# R\n\n## [x] h #k %g $hid\n- [ ] **太字** と \`code\` #k:v %g $id\n    > 1 行目\n    >\n    > **3** 行目\n    - c\n`;
-// 見出しの下に種類の違うリストが 2 つ (edge-nested-lists の形)。2 は ul、5 は ol の容器 (refText は空) で、
-// 容器の lines.start は最初の項目 (3 a、6「1. c」) の行と同じ
+// 見出しの下に種類の違うリストが 2 つ (edge-nested-lists の形)。1 R / 2 a / 3 b / 4「1. c」/ 5「2. d」
 const NESTED_LISTS = '# R\n\n- a\n- b\n\n1. c\n2. d\n';
 // 1 R / 2 表 / 3 コード / 4 画像
 const BLOCKS = `${MD}# R\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n~~~js\nconst x = 1;\n~~~\n\n![img](x.png)\n`;
 // 見出しがなく最上位のブロックが 2 つ: ルート (refText は title) は lines が null
 const LINELESS = '---\ntitle: T\nmarkdag:\n---\n- a\n\n1. b\n';
-// リストだけの文書: ルートは ul の容器で、lines.start は最初の項目の行と同じ
+// リストだけの文書: ルートは名前が title で、lines が null
 const LIST_ROOT_TITLED = '---\ntitle: 手順\nmarkdag:\n---\n- 設計\n- 実装\n';
 const LIST_ROOT = '- a\n- b\n';
 // 1 R / 2 下線の見出し「設計」/ 3 画面 / 4 行頭に空白のある ATX の見出し「実装」
@@ -88,7 +87,6 @@ const HEADING: Can = [true, true, true, true, true, true, true, true];
 const ROOT_HEADING: Can = [true, false, false, true, true, true, true, true];
 // 下線の見出しと行頭に空白のある ATX の見出しは、印を書く前に ATX の見出しに書き直すので印を書ける (最後の関門 原文の都合で断る 1。D-039)
 const UNMARKABLE_HEADING: Can = [true, true, true, true, true, true, true, true];
-const CONTAINER: Can = [false, true, false, false, true, false, false, false];
 const BLOCK: Can = [false, true, true, false, false, false, false, false];
 // 行を持たないルートの名前は frontmatter の title なので、名前を変えられる (例の承認のルートのタイトル)
 const LINELESS_ROOT: Can = [true, false, false, false, true, true, false, false];
@@ -143,7 +141,7 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
         expectTypeOf<Extract<core.EditSelection, { kind: 'nodes' }>>().toEqualTypeOf<{ kind: 'nodes'; nodes: core.NodeTarget[] }>();
         expectTypeOf<core.EditRename>().toEqualTypeOf<{ kind: 'node'; node: core.NodeTarget } | { kind: 'group'; id: string } | null>();
         expectTypeOf<core.EditNoteCode>().toEqualTypeOf<
-            'relations-removed' | 'refs-rewritten' | 'sources-cycle' | 'sources-existing' | 'id-added' | 'markdag-added' | 'frontmatter-added' | 'bom-removed'
+            'relations-removed' | 'refs-rewritten' | 'sources-cycle' | 'sources-existing' | 'id-added' | 'markdag-added' | 'frontmatter-added'
         >();
         expectTypeOf<core.EditNote>().toEqualTypeOf<{ code: core.EditNoteCode; count: number; message: string }>();
         expectTypeOf<core.EditReasonCode>().toEqualTypeOf<
@@ -183,7 +181,7 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
         >();
         expectTypeOf<core.InspectNodeResult>().toEqualTypeOf<{
             id: number;
-            kind: 'heading' | 'item' | 'root' | 'list' | 'block';
+            kind: 'heading' | 'item' | 'root' | 'block';
             label: string;
             details: string | null;
             task: boolean;
@@ -371,7 +369,7 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
             expect(rename(source, 2, 'a', '')).toEqual(refused('empty-name'));
         });
 
-        it('行を持たないルートは title を書き換え (例の承認のルートのタイトル)、容器は no-source-line、表とコードと画像は block-node', () => {
+        it('行を持たないルートは title を書き換え (例の承認のルートのタイトル)、表とコードと画像は block-node', () => {
             for (const [source, refText] of [
                 [LINELESS, 'T'],
                 [LIST_ROOT_TITLED, '手順'],
@@ -379,12 +377,11 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
             ] as const) {
                 expect(rename(source, 1, refText, 'x').status, source).toBe('edited');
             }
-            for (const id of [2, 5]) expect(rename(NESTED_LISTS, id, '', 'x'), `容器 ${id}`).toEqual(refused('no-source-line'));
             for (const id of [2, 3, 4]) expect(rename(BLOCKS, id, '', 'x'), `表とコードと画像 ${id}`).toEqual(refused('block-node'));
         });
 
         it('refText が違う NodeTarget と、その id のノードがない NodeTarget は stale-node', () => {
-            expect(rename(NESTED_LISTS, 3, 'b', 'x')).toEqual(refused('stale-node'));
+            expect(rename(NESTED_LISTS, 2, 'b', 'x')).toEqual(refused('stale-node'));
             expect(rename(NESTED_LISTS, 99, 'a', 'x')).toEqual(refused('stale-node'));
             expect(rename(NESTED_LISTS, 0, '', 'x')).toEqual(refused('stale-node'));
             // label (Markdown の記法) は refText ではない
@@ -396,14 +393,11 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
         });
 
         it('select は書き換えたあとの原文を parseDocument した id と refText に一致する', () => {
-            // 容器と同じ行から始まる最初の項目: 容器でなく項目を選ぶ
-            const nested = rename(NESTED_LISTS, 3, 'a', 'x');
-            expect(nested).toEqual(renamedTo('# R\n\n- x\n- b\n\n1. c\n2. d\n', selected(3, 'x')));
+            const nested = rename(NESTED_LISTS, 2, 'a', 'x');
+            expect(nested).toEqual(renamedTo('# R\n\n- x\n- b\n\n1. c\n2. d\n', selected(2, 'x')));
             expectSelectMatchesReparse(nested);
-            const after = edited(nested).source;
-            expect(nodeOf(after, 2).lines?.start).toBe(nodeOf(after, 3).lines?.start);
 
-            // リストだけの文書: ルート (容器) と最初の項目が同じ行
+            // リストだけの文書の最初の項目
             const listRoot = rename(LIST_ROOT, 2, 'a', 'x');
             expect(listRoot).toEqual(renamedTo('- x\n- b\n', selected(2, 'x')));
             expectSelectMatchesReparse(listRoot);
@@ -427,40 +421,28 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
             expect(core.inspectNode(MARKED, { id: 4, refText: 'c' })).toEqual(inspected(4, 'item', 'c', null, false, ITEM));
         });
 
-        it('容器 (ul / ol) と、表とコードと画像を見分ける', () => {
-            for (const [id, itemId, itemRef] of [
-                [2, 3, 'a'],
-                [5, 6, '1. c'],
+        it('並んだリストの項目はどれもふつうの項目で、表とコードと画像を見分ける', () => {
+            for (const [id, refText, label] of [
+                [2, 'a', 'a'],
+                [3, 'b', 'b'],
+                [4, '1. c', 'c'],
+                [5, '2. d', 'd'],
             ] as const) {
-                expect(core.inspectNode(NESTED_LISTS, { id, refText: '' }), `容器 ${id}`).toEqual(inspected(id, 'list', '', null, false, CONTAINER));
-                // 同じ 1 行目の最初の項目は容器でなく項目
-                expect(core.inspectNode(NESTED_LISTS, { id: itemId, refText: itemRef })?.kind).toBe('item');
+                expect(core.inspectNode(NESTED_LISTS, { id, refText })).toEqual(inspected(id, 'item', label, null, false, ITEM));
             }
             for (const id of [2, 3, 4]) {
                 expect(core.inspectNode(BLOCKS, { id, refText: '' }), `表とコードと画像 ${id}`).toEqual(inspected(id, 'block', '', null, false, BLOCK));
             }
         });
 
-        it('行を持たないルートと、リストだけの文書のルート (容器)', () => {
-            expect(core.inspectNode(LINELESS, { id: 1, refText: 'T' })).toEqual(inspected(1, 'root', 'T', null, false, LINELESS_ROOT));
-            // ルートなので消せず動かせない。名前 (title) は変えられ、名前の入力の初めの値は今の title。兄弟 (canAddSibling) はここでは見ない
+        it('行を持たないルート (リストが 2 つの文書と、リストだけの文書)', () => {
+            // ルートなので消せず動かせない。名前 (title) は変えられ、名前の入力の初めの値は今の title
             for (const [source, refText] of [
+                [LINELESS, 'T'],
                 [LIST_ROOT_TITLED, '手順'],
                 [LIST_ROOT, ''],
             ] as const) {
-                expect(core.inspectNode(source, { id: 1, refText }), source).toMatchObject({
-                    id: 1,
-                    kind: 'list',
-                    label: refText,
-                    details: null,
-                    task: false,
-                    canRename: true,
-                    canDelete: false,
-                    canMove: false,
-                    canHaveDetails: false,
-                    canAddChild: true,
-                    canMark: false,
-                });
+                expect(core.inspectNode(source, { id: 1, refText }), source).toEqual(inspected(1, 'root', refText, null, false, LINELESS_ROOT));
             }
         });
 
@@ -482,7 +464,7 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
         it('id のノードがないか refText が違えば null', () => {
             expect(core.inspectNode(NESTED_LISTS, { id: 99, refText: 'a' })).toBeNull();
             expect(core.inspectNode(NESTED_LISTS, { id: 0, refText: '' })).toBeNull();
-            expect(core.inspectNode(NESTED_LISTS, { id: 3, refText: 'b' })).toBeNull();
+            expect(core.inspectNode(NESTED_LISTS, { id: 2, refText: 'b' })).toBeNull();
             expect(core.inspectNode(MARKED, { id: 3, refText: '**太字** と `code`' })).toBeNull();
             for (const id of [Number.NaN, Number.NEGATIVE_INFINITY, 3.5]) {
                 expect(core.inspectNode(NESTED_LISTS, { id, refText: 'a' }), String(id)).toBeNull();
@@ -519,7 +501,7 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
 // 足したノードの仮の名前。呼び出し側が label で渡す
 const NEW = '新しいノード';
 
-// 見出しのない文書で最上位のリストが 2 つ (どちらも項目が 2 つ)。ルート「T」は lines が null で、子は ul (2) と ol (5) の容器
+// 見出しのない文書で最上位のリストが 2 つ (どちらも項目が 2 つ)。ルート「T」は lines が null で、2 a / 3 b / 4「1. c」/ 5「2. d」
 const LINELESS_LISTS = '---\ntitle: T\n---\n- a\n- b\n\n1. c\n2. d\n';
 // 1 Root / 2 設計 / 3 画面。Root と設計は下線の見出し
 const SETEXT = `${MD}Root\n====\n\n設計\n----\n- 画面\n`;
@@ -587,14 +569,11 @@ describe('editSource の addChild と addSibling (GUI 編集の段 3: 子と兄�
             expectAdded(addChild('# R\n- a\n    1. [/] x\n', 2, 'a'), '# R\n- a\n    1. [/] x\n    2. [ ] 新しいノード\n', [4, '2. 新しいノード'], 2);
         });
 
-        it('最後の子が容器なら容器の最後の項目の形で容器のリストの末尾。表かコードなら見出しが前の子を捨てるので structure-changed', () => {
-            expectAdded(addChild(NESTED_LISTS, 1, 'R'), '# R\n\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n', [8, '3. 新しいノード'], 5);
-            expectAdded(addChild(NESTED_LISTS, 2, ''), '# R\n\n- a\n- b\n- 新しいノード\n\n1. c\n2. d\n', [5, NEW], 2);
-            expectAdded(addChild(NESTED_LISTS, 5, ''), '# R\n\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n', [8, '3. 新しいノード'], 5);
-            // 子のないときの形 (`## 新しいノード`) で書くと、解析は表とコードを子にしなくなる。書き換えたあとの確かめが止める
+        it('最後の子が項目ならその項目のリストの末尾。表かコードだけなら子のないときの形で、表とコードは子のまま残る', () => {
+            expectAdded(addChild(NESTED_LISTS, 1, 'R'), '# R\n\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n', [6, '3. 新しいノード'], 1);
             for (const source of ['# R\n\n| a | b |\n| - | - |\n| 1 | 2 |\n', '# R\n\n~~~js\nx\n~~~\n']) {
                 expect(core.parseDocument(source).nodes).toHaveLength(2);
-                expect(addChild(source, 1, 'R'), source).toEqual(refused('structure-changed'));
+                expectAdded(addChild(source, 1, 'R'), `${source}\n## 新しいノード\n`, [3, NEW], 1);
             }
         });
 
@@ -621,7 +600,7 @@ describe('editSource の addChild と addSibling (GUI 編集の段 3: 子と兄�
         });
 
         it('行を持たないルートとリストだけの文書のルートは本文の末尾に最上位の項目', () => {
-            expectAdded(addChild(LINELESS_LISTS, 1, 'T'), '---\ntitle: T\n---\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n', [8, '3. 新しいノード'], 5);
+            expectAdded(addChild(LINELESS_LISTS, 1, 'T'), '---\ntitle: T\n---\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n', [6, '3. 新しいノード'], 1);
             expectAdded(addChild(LIST_ROOT, 1, ''), '- a\n- b\n- 新しいノード\n', [4, NEW], 1);
             expectAdded(addChild(LIST_ROOT_TITLED, 1, '手順'), '---\ntitle: 手順\nmarkdag:\n---\n- 設計\n- 実装\n- 新しいノード\n', [4, NEW], 1);
         });
@@ -636,21 +615,20 @@ describe('editSource の addChild と addSibling (GUI 編集の段 3: 子と兄�
             expectAdded(addSibling('# R\n1. a\n2. b\n3. c\n', 2, '1. a'), '# R\n1. a\n2. 新しいノード\n3. b\n4. c\n', [3, '2. 新しいノード'], 1);
             expectAdded(addSibling('# R\n1) a\n2) b\n', 3, '2. b'), '# R\n1) a\n2) b\n3) 新しいノード\n', [4, '3. 新しいノード'], 1);
             expectAdded(addSibling('# R\n- [/] a\n- b\n', 2, 'a'), '# R\n- [/] a\n- [ ] 新しいノード\n- b\n', [3, NEW], 1);
-            expectAdded(addSibling('# R\n1. [-] a\n', 2, '1. [-] a'), '# R\n1. [-] a\n2. [ ] 新しいノード\n', [3, '2. 新しいノード'], 1);
+            expectAdded(addSibling('# R\n1. [-] a\n', 2, '1. a'), '# R\n1. [-] a\n2. [ ] 新しいノード\n', [3, '2. 新しいノード'], 1);
             expectAdded(addSibling('# R\n## [x] h\n', 2, 'h'), '# R\n## [x] h\n\n## [ ] 新しいノード\n', [3, NEW], 1);
-            // 容器の中の項目の兄弟は同じ容器のリストに入る
-            expectAdded(addSibling(NESTED_LISTS, 3, 'a'), '# R\n\n- a\n- 新しいノード\n- b\n\n1. c\n2. d\n', [4, NEW], 2);
-            expectAdded(addSibling(NESTED_LISTS, 7, '2. d'), '# R\n\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n', [8, '3. 新しいノード'], 5);
+            // リストが並ぶときの項目の兄弟は同じリストに入る
+            expectAdded(addSibling(NESTED_LISTS, 2, 'a'), '# R\n\n- a\n- 新しいノード\n- b\n\n1. c\n2. d\n', [3, NEW], 1);
+            expectAdded(addSibling(NESTED_LISTS, 5, '2. d'), '# R\n\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n', [6, '3. 新しいノード'], 1);
         });
 
-        it('ルートの兄弟は子: ルートだけの文書、項目 1 つだけの文書、行を持たないルート、ルートでもある容器', () => {
+        it('ルートの兄弟は子: ルートだけの文書、項目 1 つだけの文書、行を持たないルート、リストだけの文書のルート', () => {
             expectAdded(addSibling('# R\n- a\n', 1, 'R'), '# R\n- a\n- 新しいノード\n', [3, NEW], 1);
             expectAdded(addSibling('# R\n', 1, 'R'), '# R\n\n## 新しいノード\n', [2, NEW], 1);
             // 項目 1 つだけの文書はルートがその項目
             expect(core.parseDocument('- a\n').nodes.map((node) => [node.id, node.parent, node.refText])).toEqual([[1, null, 'a']]);
             expectAdded(addSibling('- a\n', 1, 'a'), '- a\n    - 新しいノード\n', [2, NEW], 1);
-            expectAdded(addSibling(LINELESS_LISTS, 1, 'T'), '---\ntitle: T\n---\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n', [8, '3. 新しいノード'], 5);
-            // ルートでもある容器はルートの規則が勝つ
+            expectAdded(addSibling(LINELESS_LISTS, 1, 'T'), '---\ntitle: T\n---\n- a\n- b\n\n1. c\n2. d\n3. 新しいノード\n', [6, '3. 新しいノード'], 1);
             for (const [source, refText, after] of [
                 [LIST_ROOT, '', '- a\n- b\n- 新しいノード\n'],
                 [LIST_ROOT_TITLED, '手順', '---\ntitle: 手順\nmarkdag:\n---\n- 設計\n- 実装\n- 新しいノード\n'],
@@ -661,14 +639,13 @@ describe('editSource の addChild と addSibling (GUI 編集の段 3: 子と兄�
         });
     });
 
-    it('断る: 容器の兄弟は no-source-line、表とコードと画像の子と兄弟は block-node、古い NodeTarget は stale-node。単独の \\r は文書の最初の改行にそろえてから足す (D-064)', () => {
-        for (const id of [2, 5]) expect(addSibling(NESTED_LISTS, id, ''), `容器 ${id}`).toEqual(refused('no-source-line'));
+    it('断る: 表とコードと画像の子と兄弟は block-node、古い NodeTarget は stale-node。単独の \\r は文書の最初の改行にそろえてから足す (D-064)', () => {
         for (const id of [2, 3, 4]) {
             expect(addChild(BLOCKS, id, ''), `表とコードと画像 ${id}`).toEqual(refused('block-node'));
             expect(addSibling(BLOCKS, id, ''), `表とコードと画像 ${id}`).toEqual(refused('block-node'));
         }
         for (const [source, id, refText] of [
-            [NESTED_LISTS, 3, 'b'],
+            [NESTED_LISTS, 2, 'b'],
             [NESTED_LISTS, 99, 'a'],
             [NESTED_LISTS, 0, ''],
             [MARKED, 3, '**太字** と `code`'],
@@ -723,11 +700,11 @@ describe('editSource の addChild と addSibling (GUI 編集の段 3: 子と兄�
         expectAdded(addSibling('# R\n- a\n- b \ud800 c\n', 2, 'a'), '# R\n- a\n- 新しいノード\n- b \ud800 c\n', [3, NEW], 1);
     });
 
-    it('select と rename は足したノードで、行を持たないルートや容器のある文書でも容器でなく足した項目を指す (B-004、B-025、B-01)', () => {
+    it('select と rename は足したノードで、行を持たないルートやリストの並ぶ文書でも同じ (B-004、B-025、B-01)', () => {
         const cases: Array<[core.EditOutcome, number, string]> = [
-            [addSibling(NESTED_LISTS, 3, 'a'), 4, NEW],
-            [addChild(NESTED_LISTS, 1, 'R'), 8, '3. 新しいノード'],
-            [addChild(LINELESS_LISTS, 1, 'T'), 8, '3. 新しいノード'],
+            [addSibling(NESTED_LISTS, 2, 'a'), 3, NEW],
+            [addChild(NESTED_LISTS, 1, 'R'), 6, '3. 新しいノード'],
+            [addChild(LINELESS_LISTS, 1, 'T'), 6, '3. 新しいノード'],
             [addChild(LIST_ROOT, 1, ''), 4, NEW],
             [addSibling(LIST_ROOT, 2, 'a'), 3, NEW],
             [addSibling('- a\n', 1, 'a'), 2, NEW],
@@ -750,7 +727,7 @@ describe('editSource の addChild と addSibling (GUI 編集の段 3: 子と兄�
     });
 });
 
-// ---- 子を足せない所と、足すと読み方が変わる文書 (最後の子が表、コード、画像の見出し、新しい容器、空の文書、題だけの文書) ----
+// ---- 子が表、コード、画像の見出し、リストの並ぶ親、空の文書、題だけの文書 ----
 
 // 1 R / 2 A / 3 表、コード、画像 (A の子) / 4 B
 const HEADING_WITH_BLOCKS = [
@@ -760,32 +737,30 @@ const HEADING_WITH_BLOCKS = [
 ] as const;
 
 describe('editSource の addChild と addSibling (GUI 編集の段 3: メインが足した既定)', () => {
-    it('見出しの最後の子が表、コード、画像なら canAddChild は false で、addChild は structure-changed (兄弟は足せる)。見出しの canHaveDetails は true (D-079)', () => {
+    it('見出しの最後の子が表、コード、画像でも子を足せる (項目の子がなければ子のないときの形で、空行をはさむ)。見出しの canHaveDetails は true (D-079)', () => {
         for (const source of HEADING_WITH_BLOCKS) {
             expect(nodeOf(source, 3).parent, source).toBe(2);
-            expect(core.inspectNode(source, { id: 2, refText: 'A' }), source).toEqual(inspected(2, 'heading', 'A', null, false, [true, true, true, true, false, true, true, true]));
-            expect(addChild(source, 2, 'A'), source).toEqual(refused('structure-changed'));
+            expect(core.inspectNode(source, { id: 2, refText: 'A' }), source).toEqual(inspected(2, 'heading', 'A', null, false, HEADING));
+            const after = source.replace('## B\n', '\n### 新しいノード\n\n## B\n');
+            expectAdded(addChild(source, 2, 'A'), after, [4, NEW], 2);
+            expect(nodeOf(after, 3).parent, after).toBe(2);
         }
         const level6 = '# R\n###### F\n\n~~~\nx\n~~~\n';
-        expect(core.inspectNode(level6, { id: 2, refText: 'F' })?.canAddChild).toBe(false);
-        expect(addChild(level6, 2, 'F')).toEqual(refused('structure-changed'));
-        expect(core.inspectNode(BLOCKS, { id: 1, refText: 'R' })?.canAddChild).toBe(false);
-        expect(addChild(BLOCKS, 1, 'R')).toEqual(refused('structure-changed'));
+        expectAdded(addChild(level6, 2, 'F'), `${level6}\n- 新しいノード\n`, [4, NEW], 2);
+        expectAdded(addChild(BLOCKS, 1, 'R'), `${BLOCKS}\n## 新しいノード\n`, [5, NEW], 1);
         const after = '# R\n## A\n\n~~~js\nx\n~~~\n\n## 新しいノード\n\n## B\n';
         expectAdded(addSibling(HEADING_WITH_BLOCKS[1], 2, 'A'), after, [4, NEW], 1);
         expect(nodeOf(after, 3).parent).toBe(2);
     });
 
-    it('足すと新しい容器ができて触らない項目の親が変わる文書は structure-changed (容器を飛ばして比べない)', () => {
-        const source = '# R\n\n- a\n\n1. c\n2. d\n';
-        expect(nodeOf(source, 2).parent).toBe(1);
-        expect(addSibling(source, 2, 'a')).toEqual(refused('structure-changed'));
-        expect(nodeOf(LINELESS, 3).parent).toBe(1);
-        expect(addChild(LINELESS, 1, 'T')).toEqual(refused('structure-changed'));
-        expect(addSibling(LINELESS, 1, 'T')).toEqual(refused('structure-changed'));
-        expect(addSibling(LINELESS, 2, 'a')).toEqual(refused('structure-changed'));
-        expect(addSibling(LINELESS, 3, '1. b')).toEqual(refused('structure-changed'));
-        expect(addSibling(TABBED, 4, '100. a')).toEqual(refused('structure-changed'));
+    it('同じ親の下にリストが 2 つあっても、項目 1 つのリストに足せる (触らない項目は変わらない)', () => {
+        expectAdded(addSibling('# R\n\n- a\n\n1. c\n2. d\n', 2, 'a'), '# R\n\n- a\n- 新しいノード\n\n1. c\n2. d\n', [3, NEW], 1);
+        const head = '---\ntitle: T\nmarkdag:\n---\n';
+        for (const outcome of [addChild(LINELESS, 1, 'T'), addSibling(LINELESS, 1, 'T'), addSibling(LINELESS, 3, '1. b')]) {
+            expectAdded(outcome, `${head}- a\n\n1. b\n2. 新しいノード\n`, [4, '2. 新しいノード'], 1);
+        }
+        expectAdded(addSibling(LINELESS, 2, 'a'), `${head}- a\n- 新しいノード\n\n1. b\n`, [3, NEW], 1);
+        expectAdded(addSibling(TABBED, 4, '100. a'), `${TABBED}101. 新しいノード\n`, [5, '101. 新しいノード'], 1);
     });
 
     it('空の文書 (title もない) への子と兄弟は edited で、足した項目がルートになり id 1 を選ぶ', () => {
@@ -802,11 +777,18 @@ describe('editSource の addChild と addSibling (GUI 編集の段 3: メイン�
         }
     });
 
-    it('frontmatter の title だけがある文書への子と兄弟は、title が名前から消えるので structure-changed', () => {
+    it('frontmatter の title だけがある文書への子と兄弟は、title と同じ名前の見出しを書いて、その下に足す', () => {
         for (const source of ['---\ntitle: T\n---\n', '---\ntitle: T\nmarkdag:\n---\n']) {
             expect(core.parseDocument(source).nodes.map((node) => [node.id, node.parent, node.refText])).toEqual([[1, null, 'T']]);
-            expect(addChild(source, 1, 'T'), source).toEqual(refused('structure-changed'));
-            expect(addSibling(source, 1, 'T'), source).toEqual(refused('structure-changed'));
+            for (const outcome of [addChild(source, 1, 'T'), addSibling(source, 1, 'T')]) {
+                expect(outcome, source).toEqual({
+                    status: 'edited',
+                    source: `${source}# T\n\n## ${NEW}\n`,
+                    select: selected(2, NEW),
+                    rename: { kind: 'node', node: { id: 2, refText: NEW } },
+                    notes: [],
+                });
+            }
         }
     });
 });
@@ -882,8 +864,8 @@ describe('editSource の deleteNodes と moveNode (GUI 編集の段 4: ノード
             expectRewritten(deleteNodes('# R\n- a\n    - a1\n    - a2\n', [4, 'a2']), '# R\n- a\n    - a1\n', [2, 'a']);
         });
 
-        it('容器はリストの行の全体を消し、表とコードと画像は消せる', () => {
-            expectRewritten(deleteNodes('# R\n\n- a\n- b\n\n1. c\n2. d\n\n- e\n- f\n', [2, '']), '# R\n\n1. c\n2. d\n\n- e\n- f\n', [1, 'R']);
+        it('1 つのリストの項目を全部消してもほかのリストは残る。表とコードと画像は消せる', () => {
+            expectRewritten(deleteNodes('# R\n\n- a\n- b\n\n1. c\n2. d\n\n- e\n- f\n', [2, 'a'], [3, 'b']), '# R\n\n1. c\n2. d\n\n- e\n- f\n', [1, 'R']);
             expectRewritten(deleteNodes(BLOCKS, [2, '']), `${MD}# R\n\n~~~js\nconst x = 1;\n~~~\n\n![img](x.png)\n`, [1, 'R']);
             expectRewritten(deleteNodes(BLOCKS, [3, '']), `${MD}# R\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n![img](x.png)\n`, [1, 'R']);
             expectRewritten(deleteNodes(`${MD}# R\n\n![img](x.png)\n\n~~~js\nx\n~~~\n`, [2, '']), `${MD}# R\n\n~~~js\nx\n~~~\n`, [1, 'R']);
@@ -897,13 +879,11 @@ describe('editSource の deleteNodes と moveNode (GUI 編集の段 4: ノード
             expect(deleteNodes('# R\n- a\n', [2, 'a'], [1, 'R'])).toEqual(refused('root'));
         });
 
-        it('容器がなくなって触らない項目の親が変わる削除と、ルートが置き換わる削除は structure-changed', () => {
-            expect(nodeOf(NESTED_LISTS, 4).parent).toBe(2);
-            expect(deleteNodes(NESTED_LISTS, [3, 'a'])).toEqual(refused('structure-changed'));
-            expect(deleteNodes(NESTED_LISTS, [2, ''])).toEqual(refused('structure-changed'));
-            expect(deleteNodes(LIST_ROOT, [2, 'a'])).toEqual(refused('structure-changed'));
-            expect(deleteNodes(LIST_ROOT_TITLED, [2, '設計'])).toEqual(refused('structure-changed'));
-            expect(deleteNodes('# A\n# B\n', [3, 'B'])).toEqual(refused('structure-changed'));
+        it('並んだリストの片方が 1 項目になっても、残る項目は変わらない。最上位が 1 つになれば、残ったノードがルートになる (title は残す)', () => {
+            expectRewritten(deleteNodes(NESTED_LISTS, [2, 'a']), '# R\n\n- b\n\n1. c\n2. d\n', [1, 'R']);
+            expectRewritten(deleteNodes(LIST_ROOT, [2, 'a']), '- b\n', [1, 'b']);
+            expectRewritten(deleteNodes(LIST_ROOT_TITLED, [2, '設計']), '---\ntitle: 手順\nmarkdag:\n---\n- 実装\n', [1, '実装']);
+            expectRewritten(deleteNodes('# A\n# B\n', [3, 'B']), '# A\n', [1, 'A']);
         });
 
         it('古い NodeTarget (どれか 1 つでも) は stale-node。単独の \\r は文書の最初の改行にそろえてから消す (D-064)', () => {
@@ -967,14 +947,15 @@ describe('editSource の deleteNodes と moveNode (GUI 編集の段 4: ノード
             expectMoved(moveNode('# R\n1. a\n2. b\n', [3, '2. b'], [2, '1. a']), '# R\n1. a\n    - b\n', [3, 'b'], 2);
         });
 
-        it('詳細だけを持つ項目を、子のない見出しか最後の子が見出しの見出しの下へ移すと、### y と見出しの詳細 > 詳細 に書く。続きの段落を持つ項目は heading-details (A-08、B-10、D-078)', () => {
-            expectMoved(moveNode('# R\n## A\n## B\n- y\n    > 詳細\n', [4, 'y'], [2, 'A']), '# R\n## A\n\n### y\n> 詳細\n\n## B\n', [3, 'y'], 2);
+        it('詳細だけを持つ項目を、子のない見出しか最後の子が見出しの見出しの下へ移すと、markdag キーがあれば ### y と見出しの詳細 > 詳細 に書く (A-08、B-10、D-078)。キーがないか、続きの段落を持てば、項目のまま最初の小見出しの前に置く', () => {
             const marked = `${MD}# R\n## A\n\n### y\n> 詳細\n\n## B\n`;
             expectMoved(moveNode(`${MD}# R\n## A\n## B\n- y\n    > 詳細\n`, [4, 'y'], [2, 'A']), marked, [3, 'y'], 2);
             expect(detailsOf(marked, 3, 'y')).toBe('詳細');
-            for (const source of ['# R\n## A\n### A1\n## B\n- y\n\n  続き\n', '# R\n## A\n### A1\n## B\n- y\n  続き\n']) {
+            expectMoved(moveNode('# R\n## A\n## B\n- y\n    > 詳細\n', [4, 'y'], [2, 'A']), '# R\n## A\n- y\n    > 詳細\n## B\n', [3, 'y'], 2);
+            for (const body of ['- y\n\n  続き\n', '- y\n  続き\n']) {
+                const source = `# R\n## A\n### A1\n## B\n${body}`;
                 expect(nodeOf(source, 5).refText).toBe('y');
-                expect(moveNode(source, [5, 'y'], [2, 'A']), source).toEqual(refused('heading-details'));
+                expectMoved(moveNode(source, [5, 'y'], [2, 'A']), `# R\n## A\n\n${body}\n### A1\n## B\n`, [3, 'y'], 2);
             }
         });
 
@@ -1021,14 +1002,12 @@ describe('editSource の deleteNodes と moveNode (GUI 編集の段 4: ノード
             expect(nodeOf(setext, 4).parent).toBe(3);
         });
 
-        it('断る: 自分と配下へは move-into-self、ルートは root、容器は no-source-line、表とコードと画像は項目の下へも子にするのも block-node', () => {
+        it('断る: 自分と配下へは move-into-self、ルートは root、表とコードと画像は項目の下へも子にするのも block-node', () => {
             expect(moveNode(MOVES, [4, 'B'], [4, 'B'])).toEqual(refused('move-into-self'));
             expect(moveNode(MOVES, [4, 'B'], [5, 'C'])).toEqual(refused('move-into-self'));
             expect(moveNode(MOVES, [1, 'R'], [3, 'x'])).toEqual(refused('root'));
             expect(moveNode(LINELESS, [1, 'T'], [2, 'a'])).toEqual(refused('root'));
             expect(moveNode(LIST_ROOT, [1, ''], [2, 'a'])).toEqual(refused('root'));
-            expect(moveNode(NESTED_LISTS, [2, ''], [7, '2. d'])).toEqual(refused('no-source-line'));
-            expect(moveNode(NESTED_LISTS, [5, ''], [3, 'a'])).toEqual(refused('no-source-line'));
             for (const block of ['| a | b |\n| - | - |\n| 1 | 2 |', '~~~js\nx\n~~~', '![img](x.png)']) {
                 const source = `# R\n## A\n- x\n## B\n\n${block}\n`;
                 expect(nodeOf(source, 5).parent, source).toBe(4);
@@ -1297,7 +1276,7 @@ describe('editSource の setDetails、setTag、removeTag、toggleTag (GUI 編集
     });
 
     describe('詳細を書けないノード (B-124、A-01、B-02、3.1、3.2)', () => {
-        it('見出しも詳細を持ち、見出しの行のすぐ次に字下げなしの > で書く (markdag キーのない文書は markdag: を足す。D-041)。行を持たないルートと容器は no-source-line、表とコードと画像は block-node', () => {
+        it('見出しも詳細を持ち、見出しの行のすぐ次に字下げなしの > で書く (markdag キーのない文書は markdag: を足す。D-041)。行を持たないルートは no-source-line、表とコードと画像は block-node', () => {
             const source = `${MD}# R\n## A\n- a\n`;
             expectDetailsSet(source, [1, 'R'], 'd', `${MD}# R\n> d\n\n## A\n- a\n`, 'd');
             expectDetailsSet(source, [2, 'A'], 'd', `${MD}# R\n## A\n> d\n\n- a\n`, 'd');
@@ -1309,7 +1288,6 @@ describe('editSource の setDetails、setTag、removeTag、toggleTag (GUI 編集
             expect(setDetails(LINELESS, [1, 'T'], 'd')).toEqual(refused('no-source-line'));
             expect(setDetails(LIST_ROOT_TITLED, [1, '手順'], 'd')).toEqual(refused('no-source-line'));
             expect(setDetails(LIST_ROOT, [1, ''], 'd')).toEqual(refused('no-source-line'));
-            for (const id of [2, 5]) expect(setDetails(NESTED_LISTS, [id, ''], 'd')).toEqual(refused('no-source-line'));
             for (const id of [2, 3, 4]) expect(setDetails(BLOCKS, [id, ''], 'd')).toEqual(refused('block-node'));
         });
 
@@ -1356,14 +1334,14 @@ describe('editSource の setDetails、setTag、removeTag、toggleTag (GUI 編集
             expect(noteOf(outcome, 'markdag-added')?.message).toContain('2');
         });
 
-        it('先頭の BOM は外して frontmatter を作り (bom-removed)、BOM のすぐあとが --- の行の文書も BOM を外してその frontmatter に書く (D-069)', () => {
-            const after = '---\nmarkdag:\n---\n\n# R\n- a\n    > d\n';
+        it('frontmatter を作っても先頭の BOM は残り、BOM のあとの frontmatter があればそこに書く', () => {
+            const after = '\u{feff}---\nmarkdag:\n---\n\n# R\n- a\n    > d\n';
             expectDetailsIn(after, [2, 'a'], 'd');
             const outcome = expectNodesRewritten(setDetails('﻿# R\n- a\n', [2, 'a'], 'd'), after, [[2, 'a']]);
-            expect(noteCodes(outcome)).toEqual(expect.arrayContaining(['bom-removed', 'frontmatter-added']));
-            const titled = '---\ntitle: T\nmarkdag:\n---\n# R\n- a\n    > d\n';
+            expect(noteCodes(outcome)).toEqual(expect.arrayContaining(['frontmatter-added']));
+            const titled = '\u{feff}---\ntitle: T\nmarkdag:\n---\n# R\n- a\n    > d\n';
             expectDetailsIn(titled, [2, 'a'], 'd');
-            expect(noteCodes(expectNodesRewritten(setDetails('\u{feff}---\ntitle: T\n---\n# R\n- a\n', [2, 'a'], 'd'), titled, [[2, 'a']]))).toEqual(['bom-removed', 'markdag-added']);
+            expect(noteCodes(expectNodesRewritten(setDetails('\u{feff}---\ntitle: T\n---\n# R\n- a\n', [2, 'a'], 'd'), titled, [[2, 'a']]))).toEqual(['markdag-added']);
         });
     });
 
@@ -1607,13 +1585,10 @@ describe('editSource の setDetails、setTag、removeTag、toggleTag (GUI 編集
             }
         });
 
-        it('行を持たないルートと容器を含めると no-source-line、表とコードと画像を含めると block-node (外す操作も)', () => {
-            const nested = `${MD}# R\n\n- a\n- b #k\n\n1. c\n2. d #k\n`;
+        it('行を持たないルートを含めると no-source-line、表とコードと画像を含めると block-node (外す操作も)', () => {
             const cases: Array<[string, Target[]]> = [
                 ['---\ntitle: T\nmarkdag:\n---\n- a #k\n\n1. b\n', [[2, 'a'], [1, 'T']]],
                 ['---\ntitle: 手順\nmarkdag:\n---\n- 設計\n- 実装 #k\n', [[3, '実装'], [1, '手順']]],
-                [nested, [[4, 'b'], [2, '']]],
-                [nested, [[7, '2. d'], [5, '']]],
             ];
             for (const [source, nodes] of cases) {
                 expect(setTag(source, nodes, 'k', 'v')).toEqual(refused('no-source-line'));
@@ -1672,17 +1647,17 @@ describe('editSource の setDetails、setTag、removeTag、toggleTag (GUI 編集
             }
         });
 
-        it('先頭の BOM は外して frontmatter を作り (bom-removed)、BOM のすぐあとが --- の行の文書も BOM を外してその frontmatter に書く (D-069)', () => {
-            const after = '---\nmarkdag:\n---\n\n# R\n- a #k:v\n';
+        it('frontmatter を作っても先頭の BOM は残り、BOM のあとの frontmatter があればそこに書く', () => {
+            const after = '\u{feff}---\nmarkdag:\n---\n\n# R\n- a #k:v\n';
             expectTagsIn(after, 2, [['k', ['v']]]);
             for (const run of [() => setTag('﻿# R\n- a\n', [[2, 'a']], 'k', 'v'), () => toggleTag('﻿# R\n- a\n', [[2, 'a']], 'k', 'v')]) {
-                expect(noteCodes(expectNodesRewritten(run(), after, [[2, 'a']]))).toEqual(expect.arrayContaining(['bom-removed', 'frontmatter-added']));
+                expect(noteCodes(expectNodesRewritten(run(), after, [[2, 'a']]))).toEqual(expect.arrayContaining(['frontmatter-added']));
             }
             const fenced = '\u{feff}---\ntitle: T\n---\n# R\n- a\n';
-            const titled = '---\ntitle: T\nmarkdag:\n---\n# R\n- a #k:v\n';
+            const titled = '\u{feff}---\ntitle: T\nmarkdag:\n---\n# R\n- a #k:v\n';
             expectTagsIn(titled, 2, [['k', ['v']]]);
             for (const run of [() => setTag(fenced, [[2, 'a']], 'k', 'v'), () => toggleTag(fenced, [[2, 'a']], 'k', 'v')]) {
-                expect(noteCodes(expectNodesRewritten(run(), titled, [[2, 'a']]))).toEqual(['bom-removed', 'markdag-added']);
+                expect(noteCodes(expectNodesRewritten(run(), titled, [[2, 'a']]))).toEqual(['markdag-added']);
             }
         });
 

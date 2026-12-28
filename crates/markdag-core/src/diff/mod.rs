@@ -22,7 +22,7 @@ use self::sequence::Work;
 use self::settings::{
     compare_definitions, compare_diagnostics, compare_external, compare_relations, compare_values,
 };
-use self::shape::{CompareTree, ListPlace};
+use self::shape::CompareTree;
 use self::types::{DiffInput, DiffSummary, DocumentDiff, RelationDiffs};
 use crate::edit::blocks::ParsedSource;
 use crate::model::model::{ModelOptions, build_model_with_own_groups};
@@ -46,8 +46,8 @@ pub struct ComparedDocument {
     names: Vec<NodeName>,
     // ノードごとの、比べた本体の HTML (番号・タスクの記号・詳細を外したもの)。名前と残りを分けて比べ直すときに読む
     bodies: Vec<String>,
-    // ノードごとの、入っているリストの場所 (リストの項目でなければ None)
-    list_places: Vec<Option<ListPlace>>,
+    // ノードごとの、入っているリストが同じ親の下で何番目に出てくるか (リストの項目でなければ None)
+    list_orders: Vec<Option<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,7 +227,7 @@ impl<'i> Reading<'i> {
     }
 
     fn into_document(self) -> ComparedDocument {
-        let list_places = self.tree.list_places();
+        let list_orders = self.tree.list_orders();
         let entries = self.tree.entries.into_iter().map(|entry| {
             let name = NodeName {
                 is_name: entry.shape.name.nameless.is_none(),
@@ -242,7 +242,7 @@ impl<'i> Reading<'i> {
             model: self.model,
             names,
             bodies,
-            list_places,
+            list_orders,
         }
     }
 

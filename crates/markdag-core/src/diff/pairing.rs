@@ -2,7 +2,7 @@
 // 画像、の順に決め、決めた組は取り消さない。
 // 1 つのノードは 1 回だけ組になる。計算の量が上限を超えたら、同じもの探しは目印を使う粗い形にし、似たもの探しは残りをやめる。
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 
@@ -22,10 +22,6 @@ const SIMILAR_TEXT: f64 = 0.5;
 const SIMILAR_CHILDREN: f64 = 0.5;
 // 別の親へ動いた、似たものとみなす文字の下限
 const MOVED_TEXT: f64 = 0.75;
-// 入れ物どうしを組にする、中の項目の重なりの下限
-const SHARED_ITEMS: f64 = 0.5;
-// 入れ物どうしの重なりを数える計算の量の上限 (入れ物が深く続くときだけ効く)
-const CONTAINER_WORK: u64 = 4_000_000;
 // 似ている見込みを見積もらずに、全部の相手と比べる、相手の数
 const FEW: usize = 4;
 // 似たものの候補を 1 つ持って、取り出す計算の量
@@ -305,7 +301,7 @@ impl<'t, 'w> Matcher<'t, 'w> {
         self.pair_below();
         self.pair_moved();
         self.pair_last_blocks();
-        self.pair_containers();
+        self.pair_unwritten_roots();
         self.work.forget();
     }
 
@@ -950,88 +946,20 @@ impl<'t, 'w> Matcher<'t, 'w> {
         }
     }
 
-    // 入れ物どうしを組にする。ルートの入れ物はルートの入れ物と、リストの入れ物は中の項目の組が半分以上重なるものと
-    fn pair_containers(&mut self) {
-        let containers = |side: &Side<'_>| -> Vec<usize> {
-            let entries = &side.tree.entries;
-            (0..entries.len())
-                .filter(|&at| entries[at].container)
-                .collect()
+    // 行を持たないルートどうしを組にする (図のルートは先頭のノード)
+    fn pair_unwritten_roots(&mut self) {
+        let is_unwritten = |side: &Side<'_>| {
+            let root = side.tree.entries.first();
+            root.is_some_and(|root| root.container)
         };
-        let (base_containers, next_containers) = (containers(&self.base), containers(&self.next));
-        let reason = |matcher: &Self, base: usize, next: usize| {
-            if matcher.base.ids[base].0 == matcher.next.ids[next].0 {
+        if is_unwritten(&self.base) && is_unwritten(&self.next) {
+            let same = self.base.ids[0].0 == self.next.ids[0].0;
+            let reason = if same {
                 MatchReason::Exact
             } else {
                 MatchReason::Similar
-            }
-        };
-        // 図のルートは先頭のノード
-        if let (Some(0), Some(0)) = (base_containers.first(), next_containers.first()) {
-            let reason = reason(self, 0, 0);
-            self.pair(0, 0, reason);
-        }
-        // 入れ物の中の入れ物の項目は、外の入れ物の項目にも数える。中の入れ物は外の入れ物より後ろにあるので、終わりから足していく
-        let item_counts = |side: &Side<'_>| {
-            let mut counts = vec![0; side.tree.entries.len()];
-            for at in (0..counts.len()).rev() {
-                if let Some(outer) = side.tree.container_of(at) {
-                    counts[outer] += if side.entry(at).container {
-                        counts[at]
-                    } else {
-                        1
-                    };
-                }
-            }
-            counts
-        };
-        let (base_counts, next_counts) = (item_counts(&self.base), item_counts(&self.next));
-        // 前の入れ物ごとの、後の入れ物ごとの、組になった項目の数
-        let mut shared: HashMap<usize, BTreeMap<usize, usize>> = HashMap::new();
-        for at in self.base.nodes() {
-            let next = self.pairing.next_of[at].and_then(|next| self.next.tree.container_of(next));
-            if let (Some(base), Some(next)) = (self.base.tree.container_of(at), next) {
-                *shared.entry(base).or_default().entry(next).or_default() += 1;
-            }
-        }
-        let mut overlaps: Vec<(f64, usize, usize)> = Vec::new();
-        let mut work = Work::new(CONTAINER_WORK);
-        for &base in base_containers.iter().rev() {
-            let Some(mut within) = shared.remove(&base) else {
-                continue;
             };
-            if !work.take(within.len() as u64) {
-                break;
-            }
-            if let Some(outer) = self.base.tree.container_of(base) {
-                let outer = shared.entry(outer).or_default();
-                for (next, count) in &within {
-                    *outer.entry(*next).or_default() += count;
-                }
-            }
-            while let Some((next, count)) = within.pop_last() {
-                if !work.take(1) {
-                    break;
-                }
-                if let Some(outer) = self.next.tree.container_of(next) {
-                    *within.entry(outer).or_default() += count;
-                }
-                let total = base_counts[base] + next_counts[next];
-                let overlap = 2.0 * count as f64 / total as f64;
-                if overlap >= SHARED_ITEMS {
-                    overlaps.push((overlap, base, next));
-                }
-            }
-        }
-        self.work.limited |= work.limited;
-        overlaps.sort_unstable_by(|a, b| {
-            (b.0.total_cmp(&a.0)).then_with(|| (a.1, a.2).cmp(&(b.1, b.2)))
-        });
-        for (_, base, next) in overlaps {
-            if self.pairing.next_of[base].is_none() && self.pairing.base_of[next].is_none() {
-                let reason = reason(self, base, next);
-                self.pair(base, next, reason);
-            }
+            self.pair(0, 0, reason);
         }
     }
 }
@@ -1482,17 +1410,15 @@ mod tests {
     }
 
     #[test]
-    fn list_containers_do_not_move_their_items() {
-        // 見出しの下のリストが 1 つから 2 つになると、図にリストの入れ物が増える
+    fn lists_side_by_side_are_one_row_of_siblings() {
         assert_eq!(
             outcome("# R\n\n- a\n- b\n", "# R\n\n- a\n- b\n\n1. c\n2. d\n"),
-            ["+ 入れ物", "+ 入れ物", "+ c", "+ d"]
+            ["+ c", "+ d"]
         );
         assert_eq!(
             outcome("# R\n\n- a\n- b\n\n1. c\n2. d\n", "# R\n\n- a\n- b\n"),
-            ["- 入れ物", "- 入れ物", "- c", "- d"]
+            ["- c", "- d"]
         );
-        // 中の項目が半分以上同じなら、入れ物も組になる
         assert_eq!(
             outcome(
                 "# R\n\n- a\n- b\n\n1. c\n2. d\n",
@@ -1505,14 +1431,7 @@ mod tests {
                 "# R\n\n- a\n- b\n\n1. c\n2. d\n",
                 "# R\n\n- a\n- b\n\n1. 別の項目\n2. 新しい手順\n"
             ),
-            [
-                "- 入れ物",
-                "- c",
-                "- d",
-                "+ 入れ物",
-                "+ 別の項目",
-                "+ 新しい手順"
-            ]
+            ["- c", "- d", "+ 別の項目", "+ 新しい手順"]
         );
     }
 

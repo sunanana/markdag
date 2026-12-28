@@ -11,7 +11,7 @@ import type { OutlineNode } from '../core';
 // 木の形は parent だけで受け取る。文書の順は配列の順 (parsed.nodes をそのまま渡せる)
 export type FoldNode = Pick<OutlineNode, 'id' | 'parent' | 'refText'>;
 
-// 番号付きの項目の名前の頭の番号 (解析が並びの位置から付けるもの)。項目の間に空行のあるリストでは、名前が番号だけになる
+// 番号付きの項目の名前の頭の番号 (解析が並びの位置から付けるもの)。1 行目に名前のない項目では、名前が番号だけになる
 const LIST_NUMBER = /^[0-9]+\.(?: |$)/;
 
 // 親ごとの子 (文書の順)。ルートは null の下

@@ -94,7 +94,7 @@ test.describe('見出しの印', () => {
         const task = (html: string): string => `<span class="task-label">${html}</span>`;
         expect(found).toEqual([
             `1. 版 ${del('1')}${ins('2')}`,
-            `1. ⏎<p>版 ${del('1')}${ins('2')}</p>⏎<p>続き${ins(' 2')}</p>`,
+            `⏎<p>1. 版 ${del('1')}${ins('2')}</p>⏎<p>続き${ins(' 2')}</p>`,
             task(`□ 版 ${del('1')}${ins('2')}`),
             task(`⏎<p>□ 版 ${del('1')}${ins('2')}</p>⏎<p>続き${ins(' 2')}</p>`),
             task(`□ 版 ${del('1')}${ins('2')}`),

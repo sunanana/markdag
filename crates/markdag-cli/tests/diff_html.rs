@@ -125,6 +125,21 @@ fn only_what_each_document_refers_to_is_embedded() {
     assert_eq!(data["diff"]["result"]["sourceChanged"], json!(false));
 }
 
+// 並んだリストのノードも、先頭の BOM も、ページの差分には出ない
+#[test]
+fn lists_side_by_side_and_a_bom_add_no_marks_of_their_own() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    write(dir.path(), "a.md", "\u{feff}- a\n\n1. b\n2. c\n");
+    write(dir.path(), "b.md", "- a\n\n1. b x\n2. c\n");
+    let data = embedded_data(&page_of(dir.path(), "a.md", "b.md"));
+    let nodes = data["diff"]["result"]["nodes"].as_array();
+    let labels: Vec<_> = (nodes.expect("ノードの差分").iter())
+        .map(|node| node["label"].clone())
+        .collect();
+    assert_eq!(labels, [json!("b x")]);
+    assert_eq!(data["diff"]["result"]["removed"], json!([]));
+}
+
 // 標準入力の文書は、外のファイルもフックも、もう片方の文書の場所から読む
 #[test]
 fn a_dash_reads_either_document_from_the_standard_input() {

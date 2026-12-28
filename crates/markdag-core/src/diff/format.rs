@@ -7,7 +7,6 @@ use indexmap::IndexMap;
 
 use super::content::{Content, NameStep, content_diff, name_end};
 use super::sequence::{Interner, Work, degree};
-use super::shape::ListPlace;
 use super::types::{
     ChangeStatus, CodeLine, CodeOp, ContentPart, CountedDiff, DetailsDiff, DiffInput, DiffSummary,
     Enclosure, ExternalKind, FromTo, IconChange, MoveKind, NodeDiff, NodeMove, NodeRef, NodeSide,
@@ -22,7 +21,6 @@ use crate::types::{Diagnostic, NodeKind, NodeTag, SourcePosition};
 
 const NOTHING: &str = "差分はありません";
 const ONLY_SOURCE: &str = "差分はありません (原文の文字は違いますが、図と設定に関わる所は同じです)";
-const ONLY_LISTS: &str = "差分はありません (リストの分け方だけが違います)";
 const LIMITED: &str = "大きいので、一部を粗く比べました (動いた・変わったが、削除と追加になっていることなどがあります)";
 const ONLY_BREAKS: &str = "改行や段落の切れ目だけが違う";
 const ONLY_EMPTY_CELLS: &str = "空のセルだけが違う";
@@ -68,8 +66,6 @@ pub fn format_diff(comparison: &Comparison, visible: &VisibleDiff) -> String {
         let mut counts = writer.counts();
         counts.append(&mut lines);
         lines = counts;
-    } else if only_lists_differ(comparison) {
-        lines.push(ONLY_LISTS.to_string());
     } else if comparison.diff.source_changed {
         lines.push(ONLY_SOURCE.to_string());
     } else {
@@ -79,19 +75,6 @@ pub fn format_diff(comparison: &Comparison, visible: &VisibleDiff) -> String {
         lines.push(LIMITED.to_string());
     }
     lines.join("\n")
-}
-
-// 書く違いがないときに、リストの分け方が違うか。件数に入れない名前のない入れ物が増えたか減ったか、組になったノードの、
-// 図の木での親 (項目が 1 つのリストには入れ物がないので、つなぐと変わる) が組になっていない
-fn only_lists_differ(comparison: &Comparison) -> bool {
-    let Comparison { diff, base, next } = comparison;
-    let next_of: HashMap<u32, u32> = diff.matches.iter().copied().collect();
-    let kept = |&(before, after): &(u32, u32)| match (base.parent_of(before), next.parent_of(after))
-    {
-        (Some(before), Some(after)) => next_of.get(&before) == Some(&after),
-        (before, after) => before == after,
-    };
-    !(diff.nodes.is_empty() && diff.removed.is_empty() && diff.matches.iter().all(kept))
 }
 
 // ノードの場所。親 (None なら一番上) と、同じ親の 1 つ前の兄弟
@@ -291,42 +274,23 @@ impl Writer<'_> {
 
     // 動く前と後の場所。前は前のドキュメントの、後は後のドキュメントのノードで書く (moved.from は、後の図に残像を置く場所で、
     // 後で足したノードを指すことがあるので使わない)。親の名前で見分けられなければ、直前の兄弟か、いちばん上にあることで書く。
-    // それも同じ文字になるなら、見分けられるまで上の名前を足す。一番上まで足しても同じなら、同じ親の下では何番目のリストかを、
-    // それも同じなら、すぐ前のリストの最後の項目を添える。どれも同じなら番号を添える
+    // それも同じ文字になるなら、見分けられるまで上の名前を足す。一番上まで足しても同じなら、同じ親の下では何番目のリストかを添え、
+    // それも同じなら番号を添える
     fn places(&self, node: u32, base_id: u32, moved: &NodeMove) -> String {
         let base = self.place_before(base_id);
         let next = Spot {
             parent: moved.to.parent.as_ref().map(NodeRef::node),
             after: moved.to.after.as_ref().map(NodeRef::node),
         };
-        let mut lists = (None, None);
-        match moved.kind {
-            MoveKind::Reparent => {
-                let (from, to) = (self.under(base), self.under(next));
-                if from != to {
-                    return arrow(&from, &to);
-                }
-            }
-            MoveKind::Reorder => {
-                lists = (
-                    self.comparison.base.list_place(base_id),
-                    self.comparison.next.list_place(node),
-                );
+        if moved.kind == MoveKind::Reparent {
+            let (from, to) = (self.under(base), self.under(next));
+            if from != to {
+                return arrow(&from, &to);
             }
         }
-        let is_head = base.after.is_none() && next.after.is_none();
-        let other_list = matches!(lists, (Some(from), Some(to)) if from.order != to.order);
-        // 先頭には、ほかにもリストがあれば、いつも何番目のリストかを添える
-        let place = |spot: Spot, list: Option<ListPlace>, levels: usize| {
-            let place = self.landmark(spot, levels);
-            match list.filter(|list| spot.after.is_none() && !list.only) {
-                Some(list) => format!("{place} ({} 番目のリスト)", list.order),
-                None => place,
-            }
-        };
         let (from, to) = (self.landmark(base, 0), self.landmark(next, 0));
-        if from != to || (is_head && other_list) {
-            return arrow(&place(base, lists.0, 0), &place(next, lists.1, 0));
+        if from != to {
+            return arrow(&from, &to);
         }
         // 上の名前が先に尽きた側は None
         let above = |spot: Spot| {
@@ -339,39 +303,23 @@ impl Writer<'_> {
         let mut names =
             (above(base).zip(above(next))).take_while(|(from, to)| from.is_some() || to.is_some());
         if let Some(level) = names.position(|(from, to)| from != to) {
-            let level = level + 1;
-            return arrow(&place(base, lists.0, level), &place(next, lists.1, level));
-        }
-        if let (Some(before), Some(after)) = lists {
-            if other_list {
-                let of_list =
-                    |place: &str, list: ListPlace| format!("{place} ({} 番目のリスト)", list.order);
-                return arrow(&of_list(&from, before), &of_list(&to, after));
-            }
-            let last = |document: &ComparedDocument, list: ListPlace| {
-                let item = list.before.filter(|_| is_head)?;
-                Some(document.quoted(to_u32(item) + 1, ""))
-            };
-            let items = (
-                last(&self.comparison.base, before),
-                last(&self.comparison.next, after),
+            return arrow(
+                &self.landmark(base, level + 1),
+                &self.landmark(next, level + 1),
             );
-            if let (Some(before_item), Some(after_item)) = items
-                && before_item != after_item
-            {
-                let of_list = |place: &str, list: ListPlace, item: &str| {
-                    format!("{place} ({} 番目のリスト、{item}の次)", list.order)
-                };
-                return arrow(
-                    &of_list(&from, before, &before_item),
-                    &of_list(&to, after, &after_item),
-                );
-            }
         }
-        arrow(
-            &self.numbered_landmark(base, self.comparison.base.list_place(base_id)),
-            &self.numbered_landmark(next, self.comparison.next.list_place(node)),
-        )
+        let lists = (
+            self.comparison.base.list_order(base_id),
+            self.comparison.next.list_order(node),
+        );
+        if moved.kind == MoveKind::Reorder
+            && let (Some(before), Some(after)) = lists
+            && before != after
+        {
+            let of_list = |place: &str, order: u32| format!("{place} ({order} 番目のリスト)");
+            return arrow(&of_list(&from, before), &of_list(&to, after));
+        }
+        arrow(&self.numbered_landmark(base), &self.numbered_landmark(next))
     }
 
     // 前のドキュメントの中の場所。親と、同じ親の 1 つ前の兄弟
@@ -419,40 +367,21 @@ impl Writer<'_> {
         }
     }
 
-    // 番号を添えて書いた場所。ふつうは目印の番号。名前のないリストの先頭なら、そのリストの番号を、ほかにもリストがあれば
-    // 何番目かと一緒に書く
-    fn numbered_landmark(&self, place: Spot, order: Option<ListPlace>) -> String {
-        let (landmark, at) = self.landmark_of(place);
-        let list = place.parent.filter(|parent| {
-            place.after.is_none() && self.document(parent.side).is_unnamed_list(parent.id)
-        });
-        let Some(node) = list.or(landmark).or(place.parent) else {
-            return at.to_string();
-        };
-        let number = numbered(node.side, node.id);
-        match (landmark, list) {
-            (Some(named), Some(_)) => {
-                let order = order.filter(|order| !order.only);
-                let order = order.map(|order| format!("{} 番目のリスト、", order.order));
-                let order = order.unwrap_or_default();
-                format!("{}の{at} ({order}{number})", self.quoted(named))
+    // 目印の番号を添えて書いた場所
+    fn numbered_landmark(&self, place: Spot) -> String {
+        match self.landmark_of(place) {
+            (Some(node), at) => {
+                let number = numbered(node.side, node.id);
+                format!("{}({number}) の{at}", self.quoted(node))
             }
-            (Some(named), None) => format!("{}({number}) の{at}", self.quoted(named)),
-            (None, _) if self.document(node.side).parent_of(node.id).is_some() => {
-                format!("リスト ({number}) の{at}")
-            }
-            (None, _) => format!("一番上 ({number}) の{at}"),
+            (None, at) => at.to_string(),
         }
     }
 
-    // 場所の親。名前のないリストの入れ物なら、それを持つノード
+    // 場所の親。名前のないルートなら None
     fn named_parent(&self, place: Spot) -> Option<NodeSide> {
-        let mut parent = place.parent?;
-        let document = self.document(parent.side);
-        while document.is_unnamed_list(parent.id) {
-            parent.id = document.parent_of(parent.id)?;
-        }
-        Some(parent)
+        let is_named = |parent: &NodeSide| !self.document(parent.side).is_unnamed_root(parent.id);
+        place.parent.filter(is_named)
     }
 
     fn document(&self, side: Side) -> &ComparedDocument {
@@ -641,10 +570,10 @@ impl ComparedDocument {
         levels
     }
 
-    // ノードの上の、名前のないリストの入れ物を除いたノード。近いものから順
+    // ノードの上の、名前のないルートを除いたノード。近いものから順
     fn named_above(&self, id: u32) -> impl Iterator<Item = u32> + use<'_> {
         std::iter::successors(self.parent_of(id), |&id| self.parent_of(id))
-            .filter(|&id| !self.is_unnamed_list(id))
+            .filter(|&id| !self.is_unnamed_root(id))
     }
 
     // 上の名前を levels 個足した、ノードの名前
@@ -662,15 +591,15 @@ impl ComparedDocument {
         nodes.get((id as usize).wrapping_sub(1))?.parent
     }
 
-    // 項目の入っているリストの場所
-    fn list_place(&self, id: u32) -> Option<ListPlace> {
-        let places = &self.list_places;
-        places.get((id as usize).wrapping_sub(1)).copied().flatten()
+    // 項目の入っているリストが、同じ親の下で何番目に出てくるか
+    fn list_order(&self, id: u32) -> Option<u32> {
+        let orders = &self.list_orders;
+        orders.get((id as usize).wrapping_sub(1)).copied().flatten()
     }
 
-    // ノードを呼ぶ名前。名前のないリストの入れ物は最初の項目で、ほかの名前のないノードは中身の最初の文字で呼ぶ
+    // ノードを呼ぶ名前。名前のないルートは最初の子で、ほかの名前のないノードは中身の最初の文字で呼ぶ
     fn title(&self, id: u32) -> String {
-        if self.is_unnamed_list(id) {
+        if self.is_unnamed_root(id) {
             return self.quoted(id, "");
         }
         let Some(name) = self.names.get((id as usize).wrapping_sub(1)) else {
@@ -686,9 +615,9 @@ impl ComparedDocument {
         format!("{start}…")
     }
 
-    // 名前をかぎ括弧で囲んだもの。above は、名前の前に足す文字。リストの入れ物は、最初の項目の名前だけを囲む
+    // 名前をかぎ括弧で囲んだもの。above は、名前の前に足す文字。名前のないルートは、最初の子の名前だけを囲む
     fn quoted(&self, id: u32, above: &str) -> String {
-        if self.is_unnamed_list(id) {
+        if self.is_unnamed_root(id) {
             return format!("「{above}{}」のリスト", self.title(id + 1));
         }
         format!("「{above}{}」", self.title(id))
@@ -706,8 +635,8 @@ impl ComparedDocument {
         name.is_some_and(|name| name.is_name)
     }
 
-    // 名前のないリストの入れ物か。いつも中に項目があり、最初の項目は次の番号
-    fn is_unnamed_list(&self, id: u32) -> bool {
+    // 子のある、名前のないルートか。最初の子は次の番号
+    fn is_unnamed_root(&self, id: u32) -> bool {
         let name = self.names.get((id as usize).wrapping_sub(1));
         name.is_some_and(|name| name.container && !name.is_name)
             && (self.parsed.nodes.get(id as usize)).is_some_and(|child| child.parent == Some(id))
@@ -766,7 +695,6 @@ fn kind_text(kind: NodeKind) -> &'static str {
         NodeKind::Heading => "見出し",
         NodeKind::Item => "項目",
         NodeKind::Root => "ルート",
-        NodeKind::List => "リスト",
         NodeKind::Block => "表・コード・画像",
     }
 }

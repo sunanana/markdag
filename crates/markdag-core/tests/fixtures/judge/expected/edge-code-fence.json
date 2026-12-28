@@ -45,6 +45,46 @@
         "id": 3,
         "parent": 2,
         "depth": 3,
+        "html": "\n<p data-lines=\"8,9\">準備</p>\n<pre data-lines=\"10,13\"><code class=\"language-js\">const x = 1; // - [ ] これはタスクではない\n</code></pre>",
+        "refText": "準備",
+        "refId": null,
+        "groups": [],
+        "tags": [],
+        "milestone": false,
+        "foldHint": 0,
+        "lines": {
+          "start": 8,
+          "end": 14
+        },
+        "task": null,
+        "details": null,
+        "htmlRaw": "\n<p data-lines=\"8,9\">準備</p>\n<pre data-lines=\"10,13\"><code class=\"language-js\">const x = 1; // - [ ] これはタスクではない\n</code></pre>",
+        "leadingIcon": false
+      },
+      {
+        "id": 4,
+        "parent": 2,
+        "depth": 3,
+        "html": "\n<p data-lines=\"14,15\">実行</p>",
+        "refText": "実行",
+        "refId": null,
+        "groups": [],
+        "tags": [],
+        "milestone": false,
+        "foldHint": 0,
+        "lines": {
+          "start": 14,
+          "end": 16
+        },
+        "task": null,
+        "details": null,
+        "htmlRaw": "\n<p data-lines=\"14,15\">実行</p>",
+        "leadingIcon": false
+      },
+      {
+        "id": 5,
+        "parent": 2,
+        "depth": 3,
         "html": "<pre data-lines=\"16,20\"><code data-lines=\"16,20\"># これも見出しではない\n- [ ] これもタスクではない\n</code></pre>",
         "refText": "# これも見出しではない - [ ] これもタスクではない",
         "refId": null,
@@ -59,6 +99,26 @@
         "task": null,
         "details": null,
         "htmlRaw": "<pre data-lines=\"16,20\"><code data-lines=\"16,20\"># &#x3053;&#x308c;&#x3082;&#x898b;&#x51fa;&#x3057;&#x3067;&#x306f;&#x306a;&#x3044;\n- [ ] &#x3053;&#x308c;&#x3082;&#x30bf;&#x30b9;&#x30af;&#x3067;&#x306f;&#x306a;&#x3044;\n</code></pre>",
+        "leadingIcon": false
+      },
+      {
+        "id": 6,
+        "parent": 2,
+        "depth": 3,
+        "html": "後片付け <code>- [ ] インラインのコード</code>",
+        "refText": "後片付け - [ ] インラインのコード",
+        "refId": null,
+        "groups": [],
+        "tags": [],
+        "milestone": false,
+        "foldHint": 0,
+        "lines": {
+          "start": 21,
+          "end": 23
+        },
+        "task": null,
+        "details": null,
+        "htmlRaw": "後片付け <code>- [ ] インラインのコード</code>",
         "leadingIcon": false
       }
     ],
@@ -102,6 +162,18 @@
         [
           3,
           []
+        ],
+        [
+          4,
+          []
+        ],
+        [
+          5,
+          []
+        ],
+        [
+          6,
+          []
         ]
       ]
     },
@@ -118,6 +190,18 @@
         ],
         [
           3,
+          []
+        ],
+        [
+          4,
+          []
+        ],
+        [
+          5,
+          []
+        ],
+        [
+          6,
           []
         ]
       ]
@@ -165,9 +249,39 @@
         },
         {
           "id": 3,
+          "label": "準備",
+          "width": 32,
+          "height": 62,
+          "groups": [],
+          "depth": 3,
+          "treeParent": 2,
+          "folded": false
+        },
+        {
+          "id": 4,
+          "label": "実行",
+          "width": 32,
+          "height": 34,
+          "groups": [],
+          "depth": 3,
+          "treeParent": 2,
+          "folded": false
+        },
+        {
+          "id": 5,
           "label": "# これも見出しではない - [ ] これもタスクではない",
           "width": 248,
           "height": 48,
+          "groups": [],
+          "depth": 3,
+          "treeParent": 2,
+          "folded": false
+        },
+        {
+          "id": 6,
+          "label": "後片付け - [ ] インラインのコード",
+          "width": 176,
+          "height": 20,
           "groups": [],
           "depth": 3,
           "treeParent": 2,
@@ -190,6 +304,30 @@
           "memberRelationIndexes": [],
           "proxied": false,
           "excludedFromLayout": false
+        },
+        {
+          "kind": "tree",
+          "source": 2,
+          "target": 4,
+          "memberRelationIndexes": [],
+          "proxied": false,
+          "excludedFromLayout": false
+        },
+        {
+          "kind": "tree",
+          "source": 2,
+          "target": 5,
+          "memberRelationIndexes": [],
+          "proxied": false,
+          "excludedFromLayout": false
+        },
+        {
+          "kind": "tree",
+          "source": 2,
+          "target": 6,
+          "memberRelationIndexes": [],
+          "proxied": false,
+          "excludedFromLayout": false
         }
       ],
       "layoutParent": {
@@ -200,6 +338,18 @@
           ],
           [
             3,
+            2
+          ],
+          [
+            4,
+            2
+          ],
+          [
+            5,
+            2
+          ],
+          [
+            6,
             2
           ]
         ]
@@ -230,9 +380,36 @@
           3,
           {
             "x": 264,
-            "y": -24,
+            "y": -91.5625,
+            "width": 48,
+            "height": 62
+          }
+        ],
+        [
+          4,
+          {
+            "x": 264,
+            "y": -23.1875,
+            "width": 48,
+            "height": 34
+          }
+        ],
+        [
+          5,
+          {
+            "x": 264,
+            "y": 17.1875,
             "width": 264,
             "height": 48
+          }
+        ],
+        [
+          6,
+          {
+            "x": 264,
+            "y": 71.5625,
+            "width": 192,
+            "height": 20
           }
         ]
       ]
@@ -249,6 +426,18 @@
         ],
         [
           3,
+          0
+        ],
+        [
+          4,
+          0
+        ],
+        [
+          5,
+          0
+        ],
+        [
+          6,
           0
         ]
       ]
@@ -288,16 +477,73 @@
         ],
         "target": [
           264,
-          24.6875
+          -28.875
+        ],
+        "isLayoutLink": true
+      },
+      {
+        "edge": {
+          "kind": "tree",
+          "source": 2,
+          "target": 4,
+          "memberRelationIndexes": [],
+          "proxied": false,
+          "excludedFromLayout": false
+        },
+        "source": [
+          184,
+          10.875
+        ],
+        "target": [
+          264,
+          11.5
+        ],
+        "isLayoutLink": true
+      },
+      {
+        "edge": {
+          "kind": "tree",
+          "source": 2,
+          "target": 5,
+          "memberRelationIndexes": [],
+          "proxied": false,
+          "excludedFromLayout": false
+        },
+        "source": [
+          184,
+          10.875
+        ],
+        "target": [
+          264,
+          65.875
+        ],
+        "isLayoutLink": true
+      },
+      {
+        "edge": {
+          "kind": "tree",
+          "source": 2,
+          "target": 6,
+          "memberRelationIndexes": [],
+          "proxied": false,
+          "excludedFromLayout": false
+        },
+        "source": [
+          184,
+          10.875
+        ],
+        "target": [
+          264,
+          92.25
         ],
         "isLayoutLink": true
       }
     ],
     "bounds": {
       "x": 0,
-      "y": -24,
+      "y": -91.5625,
       "width": 528,
-      "height": 48
+      "height": 183.125
     },
     "plannedX": {
       "$map": [
@@ -311,6 +557,18 @@
         ],
         [
           3,
+          264
+        ],
+        [
+          4,
+          264
+        ],
+        [
+          5,
+          264
+        ],
+        [
+          6,
           264
         ]
       ]
@@ -334,8 +592,29 @@
         [
           3,
           [
+            62,
+            128
+          ]
+        ],
+        [
+          4,
+          [
+            34,
+            128
+          ]
+        ],
+        [
+          5,
+          [
             48,
             344
+          ]
+        ],
+        [
+          6,
+          [
+            20,
+            272
           ]
         ]
       ]

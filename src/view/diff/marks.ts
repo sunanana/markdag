@@ -10,7 +10,7 @@ import { iconMark } from '../icon-mark';
 import { canDrawLogo, IconSvgStore, nodeIconRefs, type IconRenderContext } from '../icons';
 import { chipsOf, type Chip } from './chips';
 import { type ContentMarks, goneContent, keepContent, markContent } from './content';
-import { addClass, DELETED, deletedSpan, FRAMED, GONE, goneSpace, insertBefore, NEW_LOGO, type Undo, wrapText } from './dom-marks';
+import { addClass, DELETED, deletedSpan, FRAMED, GONE, goneSpace, insertBefore, KEPT, NEW_LOGO, type Undo, wrapText } from './dom-marks';
 import type { CanDrawIcon, ViewDiff } from './prepare';
 import { staticContent } from './static-content';
 import { markTags } from './tag-marks';
@@ -120,14 +120,16 @@ export class NodeMarks {
         if (change.format) this.onEnd(keepContent([content], true));
         if (change.details?.format) this.onEnd(keepContent([...content.querySelectorAll<HTMLElement>(':scope > .mdag-details')], false));
         for (const { undo } of marks) this.onEnd(undo);
-        if (change.task) this.task(content, change);
+        if (change.task) this.task(node, content, change);
         return marks.flatMap(({ held }) => held);
     }
 
-    // 外したマイルストーンの ◆。今のマイルストーンの ◆ と同じく、タスクの記号より前に置く
+    // 外したマイルストーンの ◆。今のマイルストーンの ◆ と同じく、タスクの記号より前で、名前と同じ行 (名前を包む段落があれば、その中) に置く
     milestone(id: number, content: HTMLElement): void {
         const milestone = this.source.changeOf(id)?.milestone;
-        if (milestone && !milestone.to) this.onEnd(insertBefore(content, deletedSpan('◆ '), content.firstChild));
+        if (!milestone || milestone.to) return;
+        const line = content.querySelector(NAME_PARAGRAPH) ?? content;
+        this.onEnd(insertBefore(line, deletedSpan('◆ '), line.firstChild));
     }
 
     // 色帯。外れたグループは、前の色の枠だけの帯にして、今の帯の後ろに置く
@@ -281,9 +283,10 @@ export class NodeMarks {
         return { base: groupsOfNode(this.diff.base.model, change.baseId), effective: change.groups.effective };
     }
 
-    private task(content: HTMLElement, { task, baseId }: NodeDiff): void {
+    private task(after: OutlineNode, content: HTMLElement, change: NodeDiff): void {
+        const { task, baseId } = change;
         if (task?.to) {
-            const { node, at } = leadOf(content, true);
+            const { node, at } = leadOf(content, { number: true, gone: true });
             if (node instanceof SVGElement && node.localName === 'svg') {
                 this.onEnd(addClass(node, FRAMED));
                 // ほかの囲んだ絵と違い、ふくらむ動きを付ける
@@ -297,13 +300,19 @@ export class NodeMarks {
         const html = baseId === null ? undefined : this.diff.base.parsed.nodes[baseId - 1]?.html;
         const found = html === undefined ? null : TASK_MARK.exec(html);
         if (!found) return;
-        const [, number, icon, written] = found;
+        const [, icon, written] = found;
         const gone = deletedSpan(icon === undefined ? (written ?? '') : staticContent(icon), ' ');
-        const { parent, node, at } = leadOf(content, number !== undefined);
+        const { parent, node, at } = leadOf(content, { number: isNumbered(after, change), gone: false });
         const next = node instanceof Text && at > 0 ? node.splitText(at) : node;
         this.onEnd(insertBefore(parent, gone, next));
     }
 }
+
+// 空行のあるリストの項目の、名前を包む段落 (詳細を除いた最初の子)。タスクでは、状態の絵と文字を包む span の中にある
+const NAME_PARAGRAPH = [
+    ':scope > p:nth-child(1 of :not(.mdag-details, [data-diff-only]))',
+    ':scope > .mdag-task-label:nth-child(1 of .mdag-task-label) > p:nth-child(1 of :not([data-diff-only]))',
+].join(', ');
 
 const redefinedOn = ({ icons }: NodeDiff, surface: 'node' | 'details'): readonly string[] => icons?.find((change) => change.surface === surface)?.redefined ?? [];
 
@@ -315,20 +324,30 @@ function keepRedefined(logos: Iterable<HTMLElement>, change: NodeDiff, surface: 
     return () => runAll(undos);
 }
 
-// 解析が中身の頭に書くタスクの記号。前に来るのは、番号付きの項目の番号と、1 行目を包む段落だけ。絵にならなかった記号は、文字のまま
-const TASK_MARK = /^\s*(\d+\.\s+)?(?:<p(?:\s[^>]*)?>\s*)?(?:(<svg[\s>][\s\S]*?<\/svg>)|(\[.\]))/;
+// 解析が中身の頭に書くタスクの記号。前に来るのは、1 行目を包む段落と、番号付きの項目の番号だけ。絵にならなかった記号は、文字のまま
+const TASK_MARK = /^\s*(?:<p(?:\s[^>]*)?>\s*)?(?:\d+\.\s+)?(?:(<svg[\s>][\s\S]*?<\/svg>)|(\[.\]))/;
 
-// 中身の頭の場所。段落に包まれていれば段落の中で、skipsNumber なら番号付きの項目の番号の後ろ。node が文字なら、at はその中での場所
-function leadOf(content: HTMLElement, skipsNumber: boolean): { parent: Node; node: Node | null; at: number } {
-    const { firstChild } = content;
-    let node: Node | null = firstChild;
-    if (firstChild instanceof Text) {
-        const [lead] = (skipsNumber ? /^\s*(?:\d+\.(?:\s+|$))?/ : /^\s*/).exec(firstChild.data) ?? [''];
-        if (lead.length < firstChild.length) return { parent: content, node: firstChild, at: lead.length };
-        node = firstChild.nextSibling;
-    }
-    if (node instanceof HTMLParagraphElement) return { parent: node, node: node.firstChild, at: 0 };
-    return { parent: content, node, at: 0 };
+// 後のノードが、番号付きの項目か。番号は refText の頭にだけ入り、変化の label (1 行目の文字) には入らない
+const isNumbered = ({ refText }: OutlineNode, { label }: NodeDiff): boolean => refText !== label && refText.replace(/^\d+\.\s*/, '') === label;
+
+// 中身の頭の場所。段落に包まれていれば段落の中。number なら番号付きの項目の番号を、gone なら先に足した消えた中身を飛ばす。
+// node が文字なら、at はその中での場所
+function leadOf(content: HTMLElement, skips: { number: boolean; gone: boolean }): { parent: Node; node: Node | null; at: number } {
+    const isSkipped = (node: Node): boolean => (node instanceof Text ? node.data.trim() === '' : skips.gone && node instanceof Element && node.hasAttribute('data-diff-only'));
+    const drawnFrom = (start: Node | null): Node | null => {
+        let node = start;
+        while (node !== null && isSkipped(node)) node = node.nextSibling;
+        return node;
+    };
+    const first = drawnFrom(content.firstChild);
+    const parent = first instanceof HTMLParagraphElement ? first : content;
+    const node = parent === content ? first : drawnFrom(parent.firstChild);
+    // ぼかさないで残すために包んだ文字は、包みの中を見る
+    const text = node instanceof HTMLSpanElement && node.classList.contains(KEPT) ? node.firstChild : node;
+    if (!(text instanceof Text)) return { parent, node, at: 0 };
+    const [lead] = (skips.number ? /^\s*(?:\d+\.(?:\s+|$))?/ : /^\s*/).exec(text.data) ?? [''];
+    if (lead.length < text.length) return { parent: text.parentNode as Node, node: text, at: lead.length };
+    return { parent, node: drawnFrom((node as Node).nextSibling), at: 0 };
 }
 
 function framedSpan(): HTMLSpanElement {

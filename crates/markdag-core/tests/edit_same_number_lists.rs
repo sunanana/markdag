@@ -381,21 +381,26 @@ fn edit_same_number_add_to_items_with_details_and_nested_lists_keeps_both_lists(
 }
 
 #[test]
-fn edit_same_number_add_to_a_list_in_a_container_keeps_the_number() {
-    // 見出しの下に種類の違うリストが 2 つ: 1 R / 2 ul の容器 / 3 p / 4 q / 5 ol の容器 / 6 a / 7 b
+fn edit_same_number_add_to_a_list_beside_another_list_keeps_the_number() {
+    // 見出しの下に種類の違うリストが 2 つ: 1 R / 2 p / 3 q / 4 a / 5 b
     for list in STYLES {
+        let assert_children = |source: &str, names: &[&str]| {
+            let mut expected = vec!["p".to_string(), "q".to_string()];
+            expected.extend(list.ref_texts(names));
+            assert_eq!(children_of(source, 1), expected, "{source:?}");
+        };
         let source = format!("# R\n\n- p\n- q\n\n{}", list.items("", &["a", "b"]));
-        assert_counted(&source, 5, list, &["a", "b"]);
+        assert_children(&source, &["a", "b"]);
 
         let expected = format!("# R\n\n- p\n- q\n\n{}", list.items("", &["a", NEW, "b"]));
-        assert_counted(&expected, 5, list, &["a", NEW, "b"]);
-        let result = add_sibling(&source, (6, &list.ref_text(0, "a")), NEW);
-        assert_added(&source, &result, &expected, (7, &list.ref_text(1, NEW)), 5);
+        assert_children(&expected, &["a", NEW, "b"]);
+        let result = add_sibling(&source, (4, &list.ref_text(0, "a")), NEW);
+        assert_added(&source, &result, &expected, (5, &list.ref_text(1, NEW)), 1);
 
         let expected = format!("# R\n\n- p\n- q\n\n{}", list.items("", &["a", "b", NEW]));
-        assert_counted(&expected, 5, list, &["a", "b", NEW]);
-        let result = add_child(&source, (5, ""), NEW);
-        assert_added(&source, &result, &expected, (8, &list.ref_text(2, NEW)), 5);
+        assert_children(&expected, &["a", "b", NEW]);
+        let result = add_child(&source, (1, "R"), NEW);
+        assert_added(&source, &result, &expected, (6, &list.ref_text(2, NEW)), 1);
     }
 }
 

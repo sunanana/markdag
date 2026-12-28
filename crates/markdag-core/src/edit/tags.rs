@@ -7,18 +7,19 @@
 // toggleTag は、選んだノードの全部にそのキー (値を渡せばその値) があれば外し、なければ持たないノードに足す。複数の値を持てるキー
 // (定義がないか multiple: true) には `,` で値を足し、持てないキーは値を置き換える。
 // 印を読まない見出し (下線の見出しと行頭に空白のある見出し) は、ATX の見出しに書き直してから書く (外すときは書き直さない)。
-// 印を書けないノード (容器と行のないルート、表とコードと画像、書き直すと名前が変わる見出し) を含めば全体を断る。markdag キーのない文書では、
+// 中の項目と行を分け合う外側の項目は、自分だけの行に分けてから書く。
+// 印を書けないノード (行のないルート、表とコードと画像、書き直すと名前が変わる見出し) を含めば全体を断る。markdag キーのない文書では、
 // タグを書くときだけ markdag: を足す (印が読まれていないのでタグはなく、外す操作は何も変えない)。
 // 書いたあとの原文を解析し直し、選んだノードのタグがねらいのキーと値の並びに読まれ、本文の形と、ほかのノードの印が変わらないことを確かめる
-// (リストの容器と 1 行目を分け合う最初の項目も、その行の印は項目だけが読む (容器は読まない) ので、ほかの項目と同じく書ける)。
 use std::collections::{HashMap, HashSet};
 
-use super::blocks::{ParsedSource, display_name, model_of, start_line};
+use super::blocks::{FirstLine, ParsedSource, display_name, model_of, start_line};
+use super::first_line::close_gaps;
 use super::frontmatter::Marking;
-use super::headings::with_atx_headings;
+use super::headings::with_markable_lines;
 use super::lines::{LinePlan, split_carriage};
 use super::names::normalize_label;
-use super::verify::{Expectation, keeps_structure, target_of};
+use super::verify::{Expectation, LineMap, keeps_structure, target_of};
 use super::{STALE_NODE, STRUCTURE_CHANGED, refused, unchanged};
 use crate::model::tags::format_tag;
 use crate::parse::{is_mark_line, merge_tags, parse_tag, trailing_marks};
@@ -45,7 +46,7 @@ pub(super) fn set_tag(
     };
     // 印を読まない見出しは、ATX の見出しに書き直した原文で付ける
     let chosen: Vec<&OutlineNode> = nodes.iter().collect();
-    if let Some(result) = with_atx_headings(source, &before, &chosen, |text| {
+    if let Some(result) = with_markable_lines(source, &before, &chosen, |text| {
         set_tag(text, targets, key, value, replace_key)
     }) {
         return result;
@@ -124,7 +125,7 @@ pub(super) fn toggle_tag(
     };
     // 印を読まない見出しは、ATX の見出しに書き直した原文で付け外す (そういう見出しはタグを持たないので、いつも足す側になる)
     let chosen: Vec<&OutlineNode> = nodes.iter().collect();
-    if let Some(result) = with_atx_headings(source, &before, &chosen, |text| {
+    if let Some(result) = with_markable_lines(source, &before, &chosen, |text| {
         toggle_tag(text, targets, key, value)
     }) {
         return result;
@@ -257,11 +258,11 @@ fn markable(
                     ),
                 ));
             }
-            NodeKind::List | NodeKind::Root => {
+            NodeKind::Root => {
                 return Err(refused(
                     EditReasonCode::NoSourceLine,
                     &format!(
-                        "「{name}」は原文に印を書く行を持たない (リストの入れ物か、行のないルート) ので、タグを書けません"
+                        "「{name}」は原文に印を書く行を持たない (行のないルート) ので、タグを書けません"
                     ),
                 ));
             }
@@ -290,7 +291,8 @@ fn rewrite_marks(
     mut change: impl FnMut(&mut MarkedLine, &GraphModel),
 ) -> EditSourceResult {
     let marking = if adds_markdag && !before.parsed.extracted {
-        match Marking::of(source, before) {
+        let nodes: Vec<&OutlineNode> = nodes.iter().collect();
+        match Marking::of(source, before, &nodes) {
             Ok(marking) => Some(marking),
             Err(result) => return result,
         }
@@ -314,22 +316,24 @@ fn rewrite_marks(
     let model = model_of(&marked);
     let mut plan = LinePlan::new(&marked.lines);
     let mut aims: Vec<(u32, Vec<TagRow>)> = Vec::with_capacity(ids.len());
+    let mut rewritten: Vec<u32> = Vec::with_capacity(ids.len());
     for id in &ids {
-        let Some(index) = marked
-            .node(*id)
-            .and_then(|node| marked.first_line(node))
-            .map(|first| first.index as usize)
-        else {
+        let found = marked.node(*id).and_then(|node| {
+            let first = marked.first_line(node)?;
+            let text = plan.line(first.index as usize)?;
+            Some((node, first, text))
+        });
+        let Some((node, first, text)) = found else {
             return refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED);
         };
-        let Some(text) = plan.line(index) else {
-            return refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED);
-        };
-        let mut line = MarkedLine::read(text, marked.parsed.extracted);
+        let kept = marked.with_box_as_text(node, text);
+        let mut line = MarkedLine::read(kept.as_deref().unwrap_or(text), marked.parsed.extracted);
         change(&mut line, &model);
         aims.push((*id, tag_rows(&line.tags())));
-        plan.rewrite(index, line.text());
+        plan.rewrite(first.index as usize, line.text(&first));
+        rewritten.push(first.index);
     }
+    close_gaps(&marked, &mut plan, rewritten);
     if marking.is_none() && plan.splices().is_empty() {
         return unchanged(
             EditReasonCode::NothingToChange,
@@ -354,7 +358,8 @@ fn rewrite_marks(
 }
 
 // 書き換えたあとの原文を解析し直し、選んだノードのタグがねらいのキーと値の並びに読まれ、本文の形 (ノードの数、親子、名前、種類) と、
-// ほかのノードのタグと、全部のノードのグループ、$id、タスクの状態が変わらないか。通れば、選んだノード (aims の順) を指すもの
+// ほかのノードのタグと、全部のノードのグループ、$id、タスクの状態が変わらないか。印がなくなって図に出なくなった見出しは、
+// 代わりのノードを選ぶ。通れば、選んだノード (aims の順) を指すもの
 fn verified(
     before: &ParsedSource<'_>,
     plan: &LinePlan<'_>,
@@ -362,24 +367,36 @@ fn verified(
 ) -> Result<Vec<NodeTarget>, EditSourceResult> {
     let text = plan.text();
     let after = ParsedSource::read(&text);
-    // 1 行目は同じ位置で書き換えるだけなので、形が変わらなければ同じ id のノードが同じ行から始まる
+    let splices = plan.splices();
+    let lines = LineMap::new(&splices);
+    // 1 行目の字を書き換えるだけなので、形が変わらなければ、同じノードが、書き換えた行から始まる
     for (id, aim) in aims {
-        let (Some(old), Some(new)) = (before.node(*id), after.node(*id)) else {
-            return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
-        };
-        if start_line(old) != start_line(new) || &tag_rows(&new.tags) != aim {
-            return Err(refused(
-                EditReasonCode::StructureChanged,
-                &format!(
-                    "「{}」に書いたタグが、書いたとおりのキーと値に読まれないので、書き換えません",
-                    display_name(old)
-                ),
-            ));
+        let found = before.node(*id).and_then(|old| {
+            let line = lines.get(start_line(old)?)?;
+            let new = after.node_at(line, before.order_of(old));
+            Some((old, new))
+        });
+        match found {
+            Some((_, None)) if aim.is_empty() => {}
+            Some((_, Some(new))) if &tag_rows(&new.tags) == aim => {}
+            Some((old, Some(_))) => {
+                return Err(refused(
+                    EditReasonCode::StructureChanged,
+                    &format!(
+                        "「{}」に書いたタグが、書いたとおりのキーと値に読まれないので、書き換えません",
+                        display_name(old)
+                    ),
+                ));
+            }
+            _ => return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED)),
         }
     }
-    let Some(correspondence) =
-        keeps_structure(before, &after, &plan.splices(), &Expectation::default())
-    else {
+    let expectation = Expectation {
+        removes_marks: aims.iter().any(|(_, aim)| aim.is_empty()),
+        marked: aims.iter().map(|(id, _)| *id).collect(),
+        ..Expectation::default()
+    };
+    let Some(correspondence) = keeps_structure(before, &after, &splices, &expectation) else {
         return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
     };
     let aim_of: HashMap<u32, &Vec<TagRow>> = aims.iter().map(|(id, aim)| (*id, aim)).collect();
@@ -388,6 +405,9 @@ fn verified(
             .new_id(old.id)
             .and_then(|new_id| after.node(new_id))
         else {
+            if aim_of.get(&old.id).is_some_and(|aim| aim.is_empty()) {
+                continue;
+            }
             return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
         };
         let expected = aim_of
@@ -407,7 +427,7 @@ fn verified(
     aims.iter()
         .map(|(id, _)| {
             correspondence
-                .new_id(*id)
+                .selectable(*id)
                 .and_then(|new_id| after.node(new_id))
                 .map(target_of)
         })
@@ -556,7 +576,8 @@ impl MarkedLine {
         });
     }
 
-    fn text(&self) -> String {
+    // first は、書き換える前の行
+    fn text(&self, first: &FirstLine<'_>) -> String {
         let mut content = self.head.clone();
         for mark in &self.marks {
             content.push_str(&mark.gap);
@@ -564,8 +585,7 @@ impl MarkedLine {
         }
         content.push_str(&self.tail);
         if self.trim_end {
-            let end = content.trim_end_matches([' ', '\t']).len();
-            content.truncate(end);
+            content = first.trimmed(&content);
         }
         format!("{content}{}", self.carriage)
     }

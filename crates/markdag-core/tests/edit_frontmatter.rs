@@ -265,10 +265,6 @@ fn edit_frontmatter_add_relation_creates_frontmatter_when_there_is_none() {
         3,
     );
     assert_notes_include(&result, &["frontmatter-added"]);
-    assert!(
-        !note_codes(&result).contains(&"bom-removed".to_string()),
-        "{result}"
-    );
 
     // もとの 1 行目が空なら空行を足さない (その空行が閉じの --- のあとに残る)
     let source = "\n# R\n- a\n- b\n";
@@ -680,19 +676,10 @@ fn edit_frontmatter_reference_refuses_duplicated_ids_without_a_unique_name() {
 
 #[test]
 fn edit_frontmatter_reference_refuses_n_on_nodes_without_a_line() {
-    // 見出しのない文書の行を持たないルート (title がなく名前は空) と、ul と ol の容器 (名前は空) は、名前で決まらず
-    // $n を書く 1 行目もないので no-source-line
-    // 1 ルート / 2 ul / 3 a / 4 b / 5 ol / 6「1. c」/ 7「2. d」
-    let source = "---\nmarkdag:\n---\n- a\n- b\n\n1. c\n2. d\n";
-    assert_refused(
-        &add_relation(source, (1, ""), (6, "1. c")),
-        "no-source-line",
-    );
-    assert_refused(&add_relation(source, (3, "a"), (5, "")), "no-source-line");
-    assert_refused(
-        &add_relation(source, (2, ""), (7, "2. d")),
-        "no-source-line",
-    );
+    // 見出しのない文書の行を持たないルート (title がなく名前は空) は、名前で決まらず $n を書く 1 行目もないので no-source-line
+    // 1 ルート / 2 a / 3 b / 4「1. c」/ 5「2. d」
+    let source = "---\nmarkdag:\n---\n- a\n- b\n\n1. c\n    - e\n2. d\n";
+    assert_refused(&add_relation(source, (1, ""), (5, "e")), "no-source-line");
 }
 
 #[test]
@@ -827,44 +814,43 @@ fn edit_frontmatter_add_relation_counts_names_read_differently_after_adding_mark
 // ---- BOM ----
 
 #[test]
-fn edit_frontmatter_add_relation_removes_a_leading_bom_to_create_frontmatter() {
-    // frontmatter の開きは文書の先頭の --- でしか読まれないので、BOM を外して作る (note bom-removed)
+fn edit_frontmatter_add_relation_keeps_a_leading_bom() {
+    // frontmatter を作っても、BOM は文書の先頭に残る
     let source = "\u{feff}# R\n- a\n- b\n";
     let result = add_relation(source, (2, "a"), (3, "b"));
     assert_drawn(
         source,
         &result,
-        &format!("{CREATED_AB}\n# R\n- a\n- b\n"),
+        &format!("\u{feff}{CREATED_AB}\n# R\n- a\n- b\n"),
         2,
         3,
     );
-    assert_notes_include(&result, &["bom-removed", "frontmatter-added"]);
+    assert_notes_include(&result, &["frontmatter-added"]);
 }
 
 #[test]
-fn edit_frontmatter_add_relation_removes_a_bom_right_before_a_fence() {
-    // BOM のすぐあとが --- の行の文書 (BOM のせいで frontmatter が読まれていない) は、BOM を外してその frontmatter に書く。
-    // markdag キーがなければ足す。note は bom-removed (D-068)
+fn edit_frontmatter_add_relation_writes_the_frontmatter_after_a_bom() {
+    // BOM のあとの frontmatter も読んで、そこに書く。markdag キーがなければ足す
     let source = "\u{feff}---\nmarkdag:\n---\n# R\n- a\n- b\n";
     let result = add_relation(source, (2, "a"), (3, "b"));
     assert_drawn(
         source,
         &result,
-        &format!("{CREATED_AB}# R\n- a\n- b\n"),
+        &format!("\u{feff}{CREATED_AB}# R\n- a\n- b\n"),
         2,
         3,
     );
-    assert_notes(&result, &["bom-removed"]);
+    assert_notes(&result, &[]);
     let source = "\u{feff}---\ntitle: T\n---\n# R\n- a\n- b\n";
     let result = add_relation(source, (2, "a"), (3, "b"));
     assert_drawn(
         source,
         &result,
-        "---\ntitle: T\nmarkdag:\n    relations:\n        depends:\n            - a --> b\n---\n# R\n- a\n- b\n",
+        "\u{feff}---\ntitle: T\nmarkdag:\n    relations:\n        depends:\n            - a --> b\n---\n# R\n- a\n- b\n",
         2,
         3,
     );
-    assert_notes(&result, &["bom-removed", "markdag-added"]);
+    assert_notes(&result, &["markdag-added"]);
 }
 
 // ---- 書き足せない frontmatter ----
@@ -2814,8 +2800,6 @@ fn assert_ungrouped(source: &str, result: &Value, expected: &str) {
 const GROUP_NESTED: &str = "# R\n- a\n    - a1\n        - a2\n- b\n- c\n";
 // 1 R / 2 設計 (下線の見出し) / 3 画面 / 4 実装 (行頭に空白のある ATX の見出し)
 const GROUP_UNMARKABLE: &str = "# R\n\n設計\n---\n\n- 画面\n\n ## 実装\n";
-// 1 R / 2 ul / 3 a / 4 b / 5 ol / 6「1. c」/ 7「2. d」
-const GROUP_LISTS: &str = "# R\n\n- a\n- b\n\n1. c\n2. d\n";
 // 1 R / 2 表 / 3 コード / 4 画像
 const GROUP_BLOCKS: &str =
     "# R\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n~~~js\nconst x = 1;\n~~~\n\n![img](x.png)\n";
@@ -3234,31 +3218,34 @@ fn edit_frontmatter_group_nodes_follows_indent_comments_and_crlf() {
 }
 
 #[test]
-fn edit_frontmatter_group_nodes_removes_a_bom() {
-    // BOM で始まる文書は BOM を外して frontmatter を作る (bom-removed)。BOM のすぐあとが --- の行の文書も、BOM を外して
-    // その frontmatter に書く (bom-removed。D-068)
+fn edit_frontmatter_group_nodes_keeps_a_bom() {
+    // frontmatter を作っても、BOM は文書の先頭に残る。BOM のあとの frontmatter があれば、そこに書く
     let source = "\u{feff}# R\n- a\n";
-    let expected = format!("---\nmarkdag:\n{}---\n\n# R\n- a %group1\n", new_groups(1));
-    assert_groups(&expected, &[created("group1", 1)], &[(2, &["group1"])]);
-    let result = group_nodes(source, &[(2, "a")]);
-    assert_group_edited(source, &result, &expected, "group1", true);
-    assert_notes_include(&result, &["bom-removed", "frontmatter-added"]);
-
-    let source = "\u{feff}---\nmarkdag:\n---\n# R\n- a\n- b\n";
     let expected = format!(
-        "---\nmarkdag:\n{}---\n# R\n- a %group1\n- b\n",
+        "\u{feff}---\nmarkdag:\n{}---\n\n# R\n- a %group1\n",
         new_groups(1)
     );
     assert_groups(&expected, &[created("group1", 1)], &[(2, &["group1"])]);
     let result = group_nodes(source, &[(2, "a")]);
     assert_group_edited(source, &result, &expected, "group1", true);
-    assert_notes(&result, &["bom-removed"]);
+    assert_notes_include(&result, &["frontmatter-added"]);
+
+    let source = "\u{feff}---\nmarkdag:\n---\n# R\n- a\n- b\n";
+    let expected = format!(
+        "\u{feff}---\nmarkdag:\n{}---\n# R\n- a %group1\n- b\n",
+        new_groups(1)
+    );
+    assert_groups(&expected, &[created("group1", 1)], &[(2, &["group1"])]);
+    let result = group_nodes(source, &[(2, "a")]);
+    assert_group_edited(source, &result, &expected, "group1", true);
+    assert_notes(&result, &[]);
 }
 
 // ---- groupNodes: 断る ----
 
 #[test]
-fn edit_frontmatter_group_nodes_rewrites_unmarkable_headings_and_refuses_containers_and_blocks() {
+fn edit_frontmatter_group_nodes_rewrites_unmarkable_headings_and_refuses_lineless_nodes_and_blocks()
+{
     // 下線の見出しと行頭に空白のある ATX の見出しは、同じ段の ATX の見出しに書き直してから %印を付ける (D-046)。
     // 画面は設計の配下なので、設計と一緒に選ぶと印を付けない
     let source = format!("{MARKDAG_ONLY}{GROUP_UNMARKABLE}");
@@ -3284,14 +3271,15 @@ fn edit_frontmatter_group_nodes_rewrites_unmarkable_headings_and_refuses_contain
     );
     let result = group_nodes(&source, &[(3, "画面"), (4, "実装")]);
     assert_group_edited(&source, &result, &expected, "group1", true);
-    // 印を書けないノードを含めてまとめると全体を断り、原文を変えない
-    // 容器は no-source-line
-    let source = format!("{MARKDAG_ONLY}{GROUP_LISTS}");
-    assert_refused(
-        &group_nodes(&source, &[(5, ""), (3, "a")]),
-        "no-source-line",
+    // 行を持たないルートだけは root。ほかのノードと一緒に選べば、そのノードだけに印を付ける
+    let source = format!("{MARKDAG_ONLY}- a\n\n1. b\n");
+    assert_refused(&group_nodes(&source, &[(1, "")]), "root");
+    let result = group_nodes(&source, &[(1, ""), (2, "a")]);
+    assert!(
+        applied(&source, &result).ends_with("---\n- a %group1\n\n1. b\n"),
+        "{result}"
     );
-    assert_refused(&group_nodes(&source, &[(2, "")]), "no-source-line");
+    // 印を書けないノードを含めてまとめると全体を断り、原文を変えない
     // 表、コード、画像は block-node
     let source = format!("{MARKDAG_ONLY}{GROUP_BLOCKS}");
     for id in [2, 3, 4] {
@@ -3447,8 +3435,8 @@ fn edit_frontmatter_define_group_adds_a_definition_without_members() {
 }
 
 #[test]
-fn edit_frontmatter_define_group_rewrites_flow_style_and_a_bom_and_refuses_invalid_yaml() {
-    // フロー形式は字下げの形に書き直してから足す。BOM のすぐあとが --- の行の文書は BOM を外してから足す (bom-removed)。
+fn edit_frontmatter_define_group_rewrites_flow_style_keeps_a_bom_and_refuses_invalid_yaml() {
+    // フロー形式は字下げの形に書き直してから足す。BOM のあとの frontmatter にも、BOM を残して足す。
     // YAML の誤りは今のまま frontmatter-invalid (D-051)
     let body = "# R\n- a\n";
     let expected = format!("---\nmarkdag:\n{}---\n{body}", new_groups(1));
@@ -3462,8 +3450,9 @@ fn edit_frontmatter_define_group_rewrites_flow_style_and_a_bom_and_refuses_inval
     assert_refused(&define_group(&source), "frontmatter-invalid");
     let source = "\u{feff}---\nmarkdag:\n---\n# R\n- a\n";
     let result = define_group(source);
+    let expected = format!("\u{feff}{expected}");
     assert_group_edited(source, &result, &expected, "group1", true);
-    assert_notes(&result, &["bom-removed"]);
+    assert_notes(&result, &[]);
 }
 
 // ---- addToGroup: あとから入れる ----
@@ -3573,12 +3562,14 @@ fn edit_frontmatter_add_to_group_refuses_unknown_groups_and_lineless_nodes_and_r
     assert_groups(&expected, &[defined("g", "G", None, false)], &[(4, &["g"])]);
     let result = add_to_group(&source, "g", &[(4, "実装")]);
     assert_nodes_kept(&source, &result, &expected, &[(4, "実装")]);
-    // 印を書けないノードを含めると全体を断る: no-source-line、block-node
-    let source = format!("{DEFINED_G}{GROUP_LISTS}");
-    assert_refused(
-        &add_to_group(&source, "g", &[(3, "a"), (5, "")]),
-        "no-source-line",
+    // ルートは入らないので、一緒に選んだほかのノードだけに印を付ける (行を持たないルートも同じ)
+    let source = format!("{DEFINED_G}- a\n\n1. b\n");
+    let result = add_to_group(&source, "g", &[(2, "a"), (1, "")]);
+    assert_eq!(
+        applied(&source, &result),
+        format!("{DEFINED_G}- a %g\n\n1. b\n")
     );
+    // 印を書けないノードを含めると全体を断る: block-node
     let source = format!("{DEFINED_G}{GROUP_BLOCKS}");
     for id in [2, 3, 4] {
         assert_refused(&add_to_group(&source, "g", &[(id, "")]), "block-node");

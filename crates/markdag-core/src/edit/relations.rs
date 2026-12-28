@@ -2,8 +2,7 @@
 // relations を書き足す操作。線を引く (addRelation) は、markdag.relations.depends の一覧の末尾に「始点 --> 終点」を 1 つ足す。
 // 既存のノードへの合流 (joinInto) は、合流先へもう線がある始点と、合流先から線をたどって届く始点 (引くと閉路になる) を外し、
 // 残りが 2 つ以上なら join に「始点 & … --> 合流先」を 1 つ、1 つなら depends に「始点 --> 合流先」を足す。
-// 新しいノードへの合流 (joinIntoNew) は、文書でいちばん後ろの始点を含む最上位の枝のすぐあとに最上位の兄弟を足し、そこへ join を書く
-// (枝がリストの入れ物なら、そのリストの最後に項目として足す)。
+// 新しいノードへの合流 (joinIntoNew) は、文書でいちばん後ろの始点を含む最上位の枝のすぐあとに最上位の兄弟を足し、そこへ join を書く。
 // 線のつながり (届くかの判定) は、木の親から子への線と、解析し直したモデルの relations の線で見る (図に描かれる線と同じ)。
 // markdag キーのない文書には先に markdag: を (frontmatter のない文書には frontmatter ごと) 足し、参照の書き方は足したあとの原文で決める。
 // 書き足しと書いたあとの確かめは参照の書き直しの側が行う (名前で 1 つに決まらないノードは 1 行目の末尾に $n<番号> を足して指す)。
@@ -12,7 +11,7 @@ use std::collections::HashSet;
 use indexmap::IndexMap;
 
 use super::blocks::ParsedSource;
-use super::body::{child_edit, sibling_edit};
+use super::body::sibling_edit;
 use super::frontmatter::Marking;
 use super::refs::{Follow, Guard, NewRelation, rewrite_references};
 use super::shape::Side;
@@ -22,7 +21,7 @@ use crate::layout::project::VisibleEdgeKind;
 use crate::model::model::{ModelOptions, build_model};
 use crate::types::{
     EdgeTarget, EditNote, EditNoteCode, EditReasonCode, EditRename, EditSelection,
-    EditSourceResult, LineSplice, NodeKind, NodeTarget, OutlineNode, RelationKind,
+    EditSourceResult, LineSplice, NodeTarget, OutlineNode, RelationKind,
 };
 
 /// from から to への線を引く。markdag.relations.depends の末尾に足し、引いた線を選ぶ
@@ -129,7 +128,7 @@ pub(super) fn join_into(
 }
 
 /// sources から新しいノード (名前は label) へ合流する。新しいノードは、文書でいちばん後ろの始点を含む最上位の枝のすぐあとに、
-/// 最上位の兄弟として足す (枝がリストの入れ物なら、そのリストの最後の項目のあと。枝が番号付きの項目なら、足したあとの兄弟の番号を振り直す)。
+/// 最上位の兄弟として足す (枝が番号付きの項目なら、足したあとの兄弟の番号を振り直す)。
 /// 新しいノードを選び、名前の入力を開く
 pub(super) fn join_into_new(source: &str, sources: &[NodeTarget], label: &str) -> EditSourceResult {
     let before = ParsedSource::read(source);
@@ -142,7 +141,7 @@ pub(super) fn join_into_new(source: &str, sources: &[NodeTarget], label: &str) -
             "合流するには始点が 2 つ以上いります",
         );
     }
-    let marking = match Marking::of(source, &before) {
+    let marking = match Marking::of(source, &before, &nodes) {
         Ok(marking) => marking,
         Err(result) => return result,
     };
@@ -159,14 +158,7 @@ pub(super) fn join_into_new(source: &str, sources: &[NodeTarget], label: &str) -
     {
         branch = parent;
     }
-    // 枝がリストの入れ物 (容器) なら、そのリストの最後に、入れ物に子を足すのと同じ形の項目として足す
-    // (容器は自分の行を持たず、見出しで足すと前のリストが読まれなくなるため)
-    let edit = if marked.kind_of(branch) == NodeKind::List {
-        child_edit(&marking.text, &marked, branch, label)
-    } else {
-        sibling_edit(&marking.text, &marked, branch, label, Side::After)
-    };
-    let edit = match edit {
+    let edit = match sibling_edit(&marking.text, &marked, branch, label, Side::After) {
         Ok(edit) => edit,
         Err(result) => return result,
     };
@@ -327,9 +319,9 @@ fn draw(
     target: &OutlineNode,
     kind: RelationKind,
 ) -> Result<Drawn, EditSourceResult> {
-    let marking = Marking::of(source, before)?;
-    let marked = ParsedSource::read(&marking.text);
     let ends: Vec<&OutlineNode> = sources.iter().copied().chain([target]).collect();
+    let marking = Marking::of(source, before, &ends)?;
+    let marked = ParsedSource::read(&marking.text);
     let Some((target_id, source_ids)) = marking
         .ids(before, &marked, &ends)
         .and_then(|ids| ids.split_last().map(|(last, rest)| (*last, rest.to_vec())))

@@ -162,7 +162,7 @@ fn relation_indexes_point_into_the_models() {
 }
 
 #[test]
-fn lines_of_a_removed_list_container_find_their_end() {
+fn lines_of_removed_items_find_their_end() {
     let relations = "  depends:\n    - A/** --> $z";
     let base = lines(
         relations,
@@ -177,12 +177,12 @@ fn lines_of_a_removed_list_container_find_their_end() {
         .iter()
         .map(|line| &line.source)
         .collect();
-    assert_eq!(ends.len(), 4);
+    assert_eq!(ends.len(), 2);
     for end in ends {
         assert_eq!(end.side, Side::Base);
         assert!(removed.contains(&end.id), "{end:?}");
     }
-    assert!(diff.removed.iter().any(|node| !node.counted));
+    assert!(diff.removed.iter().all(|node| node.counted));
 }
 
 // ---- frontmatter ----
@@ -1668,7 +1668,7 @@ fn differences_outside_the_diagram_only_mark_the_source() {
     }
 }
 
-// 名前のない項目、リストだけの項目、項目が空のリストと、その入れ子。リストの入れ物が、入れ物の中に続く
+// 名前のない項目、リストだけの項目、項目が空のリストと、その入れ子
 const ODD_LISTS: &[&str] = &[
     "",
     "# R\n",
@@ -1749,7 +1749,7 @@ fn assert_every_node_has_its_place(compared: &Comparison) {
     }
 }
 
-// 図を先頭から読んだ順。残像を after の後ろに差し込む (名前のない入れ物の残像は並びに入れない)
+// 図を先頭から読んだ順。残像を after の後ろに差し込む (名前のないルートの残像は並びに入れない)
 fn reading_order(compared: &Comparison) -> HashMap<(Side, u32), usize> {
     type End = (Side, u32);
     let end = |node: &Option<NodeRef>| node.as_ref().map(|node| (node.side, node.id));
@@ -1790,8 +1790,8 @@ fn reading_order(compared: &Comparison) -> HashMap<(Side, u32), usize> {
 }
 
 // 残像を差し込んで先頭から読むと、前に同じ親の下にあったノードが、前の順のまま並ぶこと (動いたノードは元の場所の残像で見る)。
-// containers は前のドキュメントの入れ物の番号
-fn assert_ghosts_keep_the_order(compared: &Comparison, containers: &HashSet<u32>, context: &str) {
+// unnamed は前のドキュメントの、名前のないルートの番号
+fn assert_ghosts_keep_the_order(compared: &Comparison, unnamed: Option<u32>, context: &str) {
     let diff = &compared.diff;
     let moved: HashSet<u32> = (diff.nodes.iter())
         .filter(|node| node.moved.is_some())
@@ -1803,11 +1803,8 @@ fn assert_ghosts_keep_the_order(compared: &Comparison, containers: &HashSet<u32>
     let order = reading_order(compared);
     let nodes = &compared.base.parsed.nodes;
     let mut last: HashMap<Option<u32>, usize> = HashMap::new();
-    for node in nodes.iter().filter(|node| !containers.contains(&node.id)) {
-        let mut parent = node.parent;
-        while let Some(list) = parent.filter(|parent| containers.contains(parent)) {
-            parent = nodes[list as usize - 1].parent;
-        }
+    for node in nodes.iter().filter(|node| unnamed != Some(node.id)) {
+        let parent = node.parent.filter(|parent| unnamed != Some(*parent));
         let shown = match kept.get(&node.id) {
             Some(&id) => (Side::Next, id),
             None => (Side::Base, node.id),
@@ -1819,19 +1816,17 @@ fn assert_ghosts_keep_the_order(compared: &Comparison, containers: &HashSet<u32>
     }
 }
 
-// 入れ物 (リストの入れ物と、行を持たないルート) の番号
-fn containers_of(source: &str) -> HashSet<u32> {
-    // 入れ物のないドキュメントと比べれば、前の入れ物は全部消えたものになる
+// 行を持たない、名前のないルートの番号
+fn unnamed_root_of(source: &str) -> Option<u32> {
+    // 見出し 1 つのドキュメントと比べれば、前の名前のないルートは消えたものになる
     let removed = diff(source, "# R\n").removed;
-    let containers = (removed.iter())
-        .filter(|node| matches!(node.kind, NodeKind::List | NodeKind::Root))
-        .map(|node| node.base_id);
-    containers.collect()
+    let unnamed = removed.iter().find(|node| node.kind == NodeKind::Root);
+    unnamed.map(|node| node.base_id)
 }
 
-// 入れ物の中に入れ物があると、残像は、手前とあとの残ったノードが両方入っている一番内側の入れ物に置く
+// リストだけの項目は図に出ないので、項目を包んでも外しても、間で消えたものの残像は、手前の兄弟の後ろに置く
 #[test]
-fn ghosts_between_nested_lists_stay_inside_them() {
+fn ghosts_between_wrapped_lists_follow_the_sibling_before() {
     let base = format!(
         "{M}# R
 
@@ -1872,7 +1867,7 @@ fn ghosts_between_nested_lists_stay_inside_them() {
             gone["at"][end]["id"].clone(),
         )
     };
-    assert_eq!(ids("parent"), (json!("next"), json!(2)));
+    assert_eq!(ids("parent"), (json!("next"), json!(1)));
     assert_eq!(ids("after"), (json!("next"), json!(3)));
     let nodes = (compared.next.parsed.nodes.iter())
         .map(|node| NodeParent {
@@ -1884,11 +1879,11 @@ fn ghosts_between_nested_lists_stay_inside_them() {
         &CountedDiff::from(&compared.diff),
         &DiffVisibility {
             nodes,
-            folded: vec![2],
+            folded: vec![1],
             ..DiffVisibility::default()
         },
     );
-    assert_eq!((closed.closed[0].id, closed.closed[0].removed), (2, 1));
+    assert_eq!((closed.closed[0].id, closed.closed[0].removed), (1, 1));
 }
 
 #[test]
@@ -1905,11 +1900,11 @@ fn lists_directly_inside_list_items_are_compared() {
             );
         }
     }
-    // 入れ物の中の入れ物ごと消えても、線の端点になる場所を持つ
+    // 項目の中のリストごと消えても、どの残像も見出しの下に並ぶ
     let gone = diff(ODD_LISTS[3], "# R\n");
     let places = json_of(&gone.removed);
     assert_eq!(gone.summary.removed, 6);
-    assert_eq!(gone.removed.len(), 10);
+    assert_eq!(gone.removed.len(), 6);
     for node in places.as_array().expect("並び") {
         assert_eq!(node["at"]["parent"]["label"], json!("R"), "{node}");
     }
@@ -1924,15 +1919,15 @@ fn any_pair_of_documents_can_be_compared() {
     let odd_pairs = odd
         .clone()
         .flat_map(|base| odd.clone().map(move |next| (base, next)));
-    let mut containers: HashMap<&str, HashSet<u32>> = HashMap::new();
+    let mut roots: HashMap<&str, Option<u32>> = HashMap::new();
     for (base, next) in neighbors.chain(odd_pairs) {
         let context = format!("{base:?} → {next:?}");
-        let lists = (containers.entry(base)).or_insert_with(|| containers_of(base));
+        let unnamed = *(roots.entry(base)).or_insert_with(|| unnamed_root_of(base));
         let (base, next) = (input(base), input(next));
         let compared = compare(&base, &next);
         let diff = &compared.diff;
         assert_every_node_has_its_place(&compared);
-        assert_ghosts_keep_the_order(&compared, lists, &context);
+        assert_ghosts_keep_the_order(&compared, unnamed, &context);
         // 線の数は、残った・足した・種類の変わった・消したの合計と合う
         let relations = &diff.relations;
         let kept = relations.unchanged as usize + relations.changed.len();
@@ -1976,7 +1971,7 @@ fn compare_deep_and_strange() {
         let _ = diff(source, "# R\n\n- a0\n");
         let _ = diff("# R\n\n- a0\n", source);
     }
-    // 入れ物の中に入れ物が 200 段続くもの
+    // 図に出ない項目が 200 段続くもの
     let indent = |depth: usize| "  ".repeat(depth);
     let starts: String = (0..200).map(|at| format!("{}-\n", indent(at))).collect();
     let ends: String = (0..200)
@@ -1987,7 +1982,7 @@ fn compare_deep_and_strange() {
     let compared = compare(&input(&nested), &input(&format!("{nested}\n")));
     assert_nothing_changed(&compared.diff);
     let nodes = compared.base.parsed.nodes.len();
-    assert_eq!((nodes, compared.diff.matches.len()), (403, 403));
+    assert_eq!((nodes, compared.diff.matches.len()), (203, 203));
 }
 
 // JavaScript の境界は、欄が 1 つで印に似たキーの写像を `$object` に包んで送る。利用者のキーのまま比べられるように、読むときに外れること

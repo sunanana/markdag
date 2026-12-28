@@ -4,9 +4,13 @@ use indexmap::IndexMap;
 
 use crate::model::locator::FRONTMATTER_CLOSE;
 use crate::model::util::{JsValue, js_to_string};
-use crate::parse::document::{DetailSource, FRONTMATTER, ProbeFrontmatterResult, read_frontmatter};
+use crate::parse::document::{
+    DetailSource, FRONTMATTER, ProbeFrontmatterResult, SetAsideNode, read_frontmatter,
+};
 use crate::parse::icon_marks::icons_declared;
-use crate::types::{OutlineNode, ParsedDocument};
+use crate::parse::leaves::Leaf;
+use crate::parse::outline::{Wrapper, WrittenHead};
+use crate::types::{LineRange, OutlineNode, ParsedDocument};
 
 pub(super) struct DocumentHead {
     pub(super) probe: ProbeFrontmatterResult,
@@ -85,28 +89,86 @@ fn move_lines(node: &mut OutlineNode, moved: impl Fn(u32) -> Option<u32> + Copy)
     Some(())
 }
 
-// 詳細の出どころの行の番号を moved で替える。替えられないものがあれば None
-fn move_quote(quote: &mut DetailSource, moved: impl Fn(u32) -> Option<u32> + Copy) -> Option<()> {
-    for lines in &mut quote.lines {
+// 引用の行の範囲を moved で替える。替えられないものがあれば None
+fn move_ranges(ranges: &mut [LineRange], moved: impl Fn(u32) -> Option<u32>) -> Option<()> {
+    for lines in ranges {
         (lines.start, lines.end) = (moved(lines.start)?, moved(lines.end)?);
     }
+    Some(())
+}
+
+// 詳細の出どころの行の番号を moved で替える。替えられないものがあれば None
+fn move_quote(quote: &mut DetailSource, moved: impl Fn(u32) -> Option<u32> + Copy) -> Option<()> {
+    move_ranges(&mut quote.lines, moved)?;
     if quote.plain.contains(LINES_ATTRIBUTE) {
         quote.plain = with_moved_lines(&quote.plain, moved)?;
     }
     Some(())
 }
 
-/// 前に解析した文書 (known と quotes は known_source の結果) と本文が同じなら、本文を読み直さずに作った、source の解析の結果と
-/// 詳細の出どころ。
+// 1 行目の書かれ方の行の番号を moved で替える。替えられないものがあれば None
+fn move_head(head: &mut WrittenHead, moved: impl Fn(u32) -> Option<u32> + Copy) -> Option<()> {
+    let marker = head.marker.iter_mut().map(|marker| &mut marker.line);
+    let mark = head.task_mark.iter_mut().map(|mark| &mut mark.line);
+    let name = head.name_line.iter_mut().chain(&mut head.name_end);
+    let content = head.text_end.iter_mut().chain(&mut head.body_end);
+    for line in marker.chain(mark).chain(name).chain(content) {
+        *line = moved(*line)?;
+    }
+    Some(())
+}
+
+// 図に出さなかった包みの行の番号を moved で替える。替えられないものがあれば None
+fn move_wrapper(wrapper: &mut Wrapper, moved: impl Fn(u32) -> Option<u32> + Copy) -> Option<()> {
+    let lines = wrapper.lines.iter_mut();
+    let marker = wrapper.marker.iter_mut().map(|marker| &mut marker.line);
+    for line in lines
+        .flat_map(|lines| [&mut lines.start, &mut lines.end])
+        .chain(marker)
+    {
+        *line = moved(*line)?;
+    }
+    Some(())
+}
+
+/// 解析の結果のうち、行の番号を持つもの
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Beside {
+    pub(crate) parsed: ParsedDocument,
+    pub(crate) quotes: Vec<Option<DetailSource>>,
+    pub(crate) editable_quotes: Vec<Vec<LineRange>>,
+    pub(crate) heads: Vec<WrittenHead>,
+    pub(crate) wrappers: Vec<Wrapper>,
+    pub(crate) before_heading: Vec<SetAsideNode>,
+    pub(crate) leaves: Vec<Leaf>,
+}
+
+/// 前に解析した文書の結果のうち、行の番号を持つもの
+#[derive(Clone, Copy)]
+pub(crate) struct Known<'k> {
+    pub(crate) parsed: &'k ParsedDocument,
+    pub(crate) quotes: &'k [Option<DetailSource>],
+    pub(crate) editable_quotes: &'k [Vec<LineRange>],
+    pub(crate) heads: &'k [WrittenHead],
+    pub(crate) wrappers: &'k [Wrapper],
+    pub(crate) before_heading: &'k [SetAsideNode],
+    pub(crate) leaves: &'k [Leaf],
+}
+
+/// 前に解析した文書 (known は known_source の結果) と本文が同じなら、本文を読み直さずに作った、source の結果。
 /// 本文の読み方に frontmatter が効くのは、行数、markdag のキーの有無、title、markdag.icons の宣言だけで、行数はノードの持つ行の番号を
 /// ずらすだけなので、残りと本文の文字が同じなら、ノードも行の番号のほかは同じになる。
 /// 1 つでも違うか、markdag の文書でなければ None (文書の全体を読む)
-pub(crate) fn parse_beside(
-    source: &str,
-    known_source: &str,
-    known: &ParsedDocument,
-    quotes: &[Option<DetailSource>],
-) -> Option<(ParsedDocument, Vec<Option<DetailSource>>)> {
+pub(crate) fn parse_beside(source: &str, known_source: &str, known: Known<'_>) -> Option<Beside> {
+    let Known {
+        parsed: known,
+        quotes,
+        editable_quotes,
+        heads,
+        wrappers,
+        before_heading,
+        leaves,
+    } = known;
     if !known.extracted {
         return None;
     }
@@ -136,6 +198,11 @@ pub(crate) fn parse_beside(
     }
     let mut nodes = known.nodes.clone();
     let mut quotes = quotes.to_vec();
+    let mut editable_quotes = editable_quotes.to_vec();
+    let mut heads = heads.to_vec();
+    let mut wrappers = wrappers.to_vec();
+    let mut before_heading = before_heading.to_vec();
+    let mut leaves = leaves.to_vec();
     if lines != known_lines {
         let shift = i64::try_from(lines).ok()? - i64::try_from(known_lines).ok()?;
         let moved = |line: u32| u32::try_from(i64::from(line) + shift).ok();
@@ -145,6 +212,22 @@ pub(crate) fn parse_beside(
         for quote in quotes.iter_mut().flatten() {
             move_quote(quote, moved)?;
         }
+        for ranges in &mut editable_quotes {
+            move_ranges(ranges, moved)?;
+        }
+        for head in &mut heads {
+            move_head(head, moved)?;
+        }
+        for wrapper in &mut wrappers {
+            move_wrapper(wrapper, moved)?;
+        }
+        for aside in &mut before_heading {
+            move_lines(&mut aside.node, moved)?;
+            move_head(&mut aside.head, moved)?;
+        }
+        for leaf in &mut leaves {
+            leaf.lines = moved(leaf.lines.start)?..moved(leaf.lines.end)?;
+        }
     }
     let parsed = ParsedDocument {
         nodes,
@@ -153,7 +236,15 @@ pub(crate) fn parse_beside(
         task_icons: known.task_icons.clone(),
         features: known.features.clone(),
     };
-    Some((parsed, quotes))
+    Some(Beside {
+        parsed,
+        quotes,
+        editable_quotes,
+        heads,
+        wrappers,
+        before_heading,
+        leaves,
+    })
 }
 
 #[cfg(test)]
@@ -161,9 +252,30 @@ mod tests {
     use super::*;
     use crate::parse::parse_with_block_tags;
 
-    fn read(source: &str) -> (ParsedDocument, Vec<Option<DetailSource>>) {
+    fn read(source: &str) -> Beside {
         let read = parse_with_block_tags(source);
-        (read.parsed, read.quotes)
+        Beside {
+            parsed: read.parsed,
+            quotes: read.quotes,
+            editable_quotes: read.editable_quotes,
+            heads: read.heads,
+            wrappers: read.wrappers,
+            before_heading: read.before_heading,
+            leaves: read.leaves,
+        }
+    }
+
+    fn beside(source: &str, known_source: &str, known: &Beside) -> Option<Beside> {
+        let known = Known {
+            parsed: &known.parsed,
+            quotes: &known.quotes,
+            editable_quotes: &known.editable_quotes,
+            heads: &known.heads,
+            wrappers: &known.wrappers,
+            before_heading: &known.before_heading,
+            leaves: &known.leaves,
+        };
+        parse_beside(source, known_source, known)
     }
 
     // 頭と本文の組をすべての相手と比べる。使い回した結果は、いつも文書の全体を読んだ結果と同じになる
@@ -193,6 +305,7 @@ mod tests {
             "---\nmarkdag: {}\nother: 1\n --- \n---\n",
         ];
         let bodies = [
+            "# %g\n> q\n\n- a\n",
             "",
             "- a %g #k:v $x\n- b\n",
             "- [X] a %g\n    - :star: b\n\n    > 詳細\n",
@@ -203,6 +316,10 @@ mod tests {
             "- a\n\n    | x | y |\n    |---|---|\n    | 1 | 2 |\n\n    > 詳細 &quot; data-lines\n    >\n    > 続き\n- [/] b #k:v #m:w\n\n    ```js\n    1\n    ```\n\n1. c\n\n    続き\n",
             "- a\n\n    <div data-lines=\"1,2\">b</div>\n\n    続き\n",
             "- a\n\n    <p>続き</p>\n\n    ![data-line](x.png \"y\")\n\n    - b\n\n        > c\n",
+            "-\n  設計\n- [x]: /here\n  [/] b\n- 1. [-] c [d][x]\n",
+            "- [x]: /here\n  - - a\n    - b\n\n##\n\n- c\n",
+            "- [ ] a #k:v\n  - - b\n\n![i](i.png)\n\n# c\n\n- d\n  - -\n",
+            "- 1. a\n\n  > 詳細\n続き\n\n  段落\n\n      > コード\n\n# c\n\n> 見出しの詳細\n",
         ];
         let sources: Vec<String> = heads
             .iter()
@@ -212,7 +329,7 @@ mod tests {
         let mut reused = 0;
         for (source, expected) in sources.iter().zip(&whole) {
             for (known_source, known) in sources.iter().zip(&whole) {
-                if let Some(found) = parse_beside(source, known_source, &known.0, &known.1) {
+                if let Some(found) = beside(source, known_source, known) {
                     assert_eq!(found, *expected, "{source:?} を {known_source:?} から");
                     reused += usize::from(source != known_source);
                 }
@@ -226,28 +343,28 @@ mod tests {
     fn parse_beside_refuses_a_head_that_changes_the_body() {
         let body = "- a :star: %g\n- b\n";
         let known_source = format!("---\ntitle: T\nmarkdag: {{}}\n---\n{body}");
-        let (known, quotes) = read(&known_source);
-        let beside = |head: &str, body: &str| {
+        let known = read(&known_source);
+        let reads = |head: &str, body: &str| {
             let source = format!("---\n{head}\n---\n{body}");
-            parse_beside(&source, &known_source, &known, &quotes).is_some()
+            beside(&source, &known_source, &known).is_some()
         };
-        assert!(beside("title: T\nmarkdag: {branches: [a]}", body));
-        assert!(!beside("title: U\nmarkdag: {}", body));
-        assert!(!beside("title: T\nmarkdag: {icons: {}}", body));
-        assert!(!beside("title: T\nother: {}", body));
-        assert!(beside("title: T\nmarkdag: {}\nother: 1", body));
-        assert!(!beside("title: T\nmarkdag: [", body));
-        assert!(!beside("title: T\nmarkdag: {}", "- a :star: %g\n- c\n"));
+        assert!(reads("title: T\nmarkdag: {branches: [a]}", body));
+        assert!(!reads("title: U\nmarkdag: {}", body));
+        assert!(!reads("title: T\nmarkdag: {icons: {}}", body));
+        assert!(!reads("title: T\nother: {}", body));
+        assert!(reads("title: T\nmarkdag: {}\nother: 1", body));
+        assert!(!reads("title: T\nmarkdag: [", body));
+        assert!(!reads("title: T\nmarkdag: {}", "- a :star: %g\n- c\n"));
 
         // 書いた人の data-lines は、行がずれなければそのまま、ずれるなら見分けられないので読み直す
         let body = "- a\n\n    <p data-lines=\"1,2\">b</p>\n";
         let known_source = format!("---\nmarkdag: {{}}\n---\n{body}");
-        let (known, quotes) = read(&known_source);
-        let beside = |head: &str| {
+        let known = read(&known_source);
+        let reads = |head: &str| {
             let source = format!("---\n{head}\n---\n{body}");
-            parse_beside(&source, &known_source, &known, &quotes).is_some()
+            beside(&source, &known_source, &known).is_some()
         };
-        assert!(beside("markdag: {branches: [a]}"));
-        assert!(!beside("markdag: {}\nother: 1"));
+        assert!(reads("markdag: {branches: [a]}"));
+        assert!(!reads("markdag: {}\nother: 1"));
     }
 }

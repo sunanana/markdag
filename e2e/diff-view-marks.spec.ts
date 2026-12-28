@@ -79,9 +79,10 @@ const del = (text: string): string => `<span class="del">${text}</span>`;
 // 消えたものの前の空白。検索と文字の選択から外すので、普通の文字ではない
 const GAP = '<span> </span>';
 
-test('ノードの要素に、足した・動いた・変わったの目印が付く。名前のない入れ物は、足しても枠を付けない。既読で全部なくなる', async ({ page }) => {
-    const before = doc('- 設計\n    - 画面\n- 作る\n    - 部品\n    - 残る\n');
-    const after = doc('- 設計\n    - 部品\n- 作る 版\n    - 残る\n    - 新しい\n\n1. 中 新しい\n');
+test('ノードの要素に、足した・動いた・変わったの目印が付く。名前のないルートは、足しても枠を付けない。既読で全部なくなる', async ({ page }) => {
+    // 最上位の見出しがなくなり、項目が 2 つ並ぶので、名前のないルートが足される
+    const before = doc('- 設計\n    - 画面\n- 作る\n    - 部品\n    - 残る\n    - 色 $a\n');
+    const after = doc('- 設計\n    - 部品\n- 作る\n    - 残る\n    - 色 版 $a\n    - 新しい\n', HEAD.replace('# 計画\n\n', ''));
     await draw(page, before, after);
     const found = await page.evaluate(async () => {
         const { diagram } = window as unknown as MarksPage;
@@ -141,17 +142,17 @@ test.describe('タスクとマイルストーン', () => {
         expect(await html(page, nth(5, '.mdag-content'))).toBe('<span class="task-label">□(mdag-diff-new) 足す</span>');
         expect(await html(page, nth(6, '.mdag-content'))).toBe(`${del('□ ')}消す`);
         expect(await html(page, nth(7, '.mdag-content'))).toBe(`<span class="task-label">□ そのまま${ins(' 版')}</span>`);
-        // 番号の付いた項目では、番号の後ろ。絵にならない記号は、文字のまま囲む
+        // 番号の付いた項目では、番号の後ろ
         const numbered = await page.evaluate(() => {
             const { texts } = window as unknown as MarksPage;
             return texts('.mdag-content').slice(-2);
         });
-        expect(numbered).toEqual(['1.  番号', '2. [/] 印']);
+        expect(numbered).toEqual(['1.  番号', '2.  印']);
         expect(await html(page, nth(9, '.mdag-content'))).toBe(`1. ${del('□ ')}番号`);
-        expect(await html(page, nth(10, '.mdag-content'))).toBe('<span class="task-label">2. <span class="new">[/]</span> 印</span>');
+        expect(await html(page, nth(10, '.mdag-content'))).toBe('<span class="task-label">2. □(mdag-diff-new) 印</span>');
         await clear(page);
         expect(await html(page, nth(6, '.mdag-content'))).toBe('消す');
-        expect(await html(page, nth(10, '.mdag-content'))).toBe('<span class="task-label">2. [/] 印</span>');
+        expect(await html(page, nth(10, '.mdag-content'))).toBe('<span class="task-label">2. □ 印</span>');
     });
 
     test('マイルストーンは、付けたら目印、外したら取り消し線の ◆ を前に置く。GUI 編集では、記号のクリックでタスクを進められる', async ({ page }) => {

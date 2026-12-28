@@ -7,7 +7,7 @@ import { LAYOUT_DEFAULTS, type PlacedAggregate, type PlacedEdge, type Rect } fro
 import type { Direction } from '../../model/model';
 import { arrowMarker, placeAfter, svgElement } from '../svg';
 import { type Curve, curveBetween, curveD, outsideOf, type Point } from './curves';
-import { idOf, placedEndOf } from './ghosts';
+import { idOf } from './ghosts';
 import type { ViewDiff } from './prepare';
 
 // 図の線の印。added は全部が足したもの。changed は、まとまった関係の一部だけが変わったか、種類だけが変わったもの
@@ -286,8 +286,7 @@ export class DiffLines {
             const { kind, source, target, memberRelationIndexes } = placed.edge;
             if (kind === 'tree') {
                 const change = this.source.changeOf(target);
-                // 名前のない入れ物は、足しても印を付けない
-                if (change?.counted && (change.status === 'added' || change.status === 'moved')) set(key, 'added');
+                if (change?.status === 'added' || change?.status === 'moved') set(key, 'added');
             } else set(key, this.relationMark(memberRelationIndexes) ?? (gone.has(`${source}>${target}`) ? 'changed' : null));
         }
         for (const aggregate of aggregates) set(aggregate.key, this.relationMark(aggregate.edges.flatMap((index) => edges[index]?.placed.edge.memberRelationIndexes ?? [])));
@@ -323,12 +322,11 @@ export class DiffLines {
 
     private goneLines({ edges, seen, isPlaced }: LineLayout): Line[] {
         const drawn = new Set(edges.filter(({ placed }) => placed.edge.kind !== 'tree').map(({ placed: { edge } }) => `${edge.source}>${edge.target}`));
-        const { nodes } = this.diff.base.parsed;
         const lines: Line[] = [];
         for (const { status, source, target } of seen.relations) {
             if (status !== 'removed') continue;
-            const [from, to] = [placedEndOf(source, nodes, isPlaced), placedEndOf(target, nodes, isPlaced)];
-            if (from === null || to === null || from === to) continue;
+            const [from, to] = [idOf(source), idOf(target)];
+            if (!isPlaced(from) || !isPlaced(to)) continue;
             const pair = `${from}>${to}`;
             if (drawn.has(pair)) continue;
             drawn.add(pair);

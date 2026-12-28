@@ -25,26 +25,6 @@
         "id": 2,
         "parent": 1,
         "depth": 2,
-        "html": "",
-        "refText": "",
-        "refId": null,
-        "groups": [],
-        "tags": [],
-        "milestone": false,
-        "foldHint": 0,
-        "lines": {
-          "start": 6,
-          "end": 17
-        },
-        "task": null,
-        "details": null,
-        "htmlRaw": "",
-        "leadingIcon": false
-      },
-      {
-        "id": 3,
-        "parent": 2,
-        "depth": 3,
         "html": "\n<p data-lines=\"6,7\"><svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M6 5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1zM3 6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-5z\" clip-rule=\"evenodd\"></path></svg> 親 1</p>",
         "refText": "親 1",
         "refId": null,
@@ -66,9 +46,9 @@
         "leadingIcon": false
       },
       {
-        "id": 4,
-        "parent": 3,
-        "depth": 4,
+        "id": 3,
+        "parent": 2,
+        "depth": 3,
         "html": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M6 5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1zM3 6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-5z\" clip-rule=\"evenodd\"></path></svg> 子 1-1",
         "refText": "子 1-1",
         "refId": null,
@@ -90,9 +70,9 @@
         "leadingIcon": true
       },
       {
-        "id": 5,
-        "parent": 4,
-        "depth": 5,
+        "id": 4,
+        "parent": 3,
+        "depth": 4,
         "html": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path d=\"M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2m-9 14-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8z\"></path></svg> 孫 1-1-1",
         "refText": "孫 1-1-1",
         "refId": null,
@@ -114,9 +94,9 @@
         "leadingIcon": true
       },
       {
-        "id": 6,
-        "parent": 4,
-        "depth": 5,
+        "id": 5,
+        "parent": 3,
+        "depth": 4,
         "html": "孫 1-1-2",
         "refText": "孫 1-1-2",
         "refId": null,
@@ -134,9 +114,9 @@
         "leadingIcon": false
       },
       {
-        "id": 7,
-        "parent": 3,
-        "depth": 4,
+        "id": 6,
+        "parent": 2,
+        "depth": 3,
         "html": "子 1-2",
         "refText": "子 1-2",
         "refId": null,
@@ -154,9 +134,9 @@
         "leadingIcon": false
       },
       {
-        "id": 8,
-        "parent": 2,
-        "depth": 3,
+        "id": 7,
+        "parent": 1,
+        "depth": 2,
         "html": "\n<p data-lines=\"11,12\">親 2</p>\n<p data-lines=\"13,14\">ゆるい項目の段落</p>",
         "refText": "親 2 ゆるい項目の段落",
         "refId": null,
@@ -174,9 +154,9 @@
         "leadingIcon": false
       },
       {
-        "id": 9,
-        "parent": 8,
-        "depth": 4,
+        "id": 8,
+        "parent": 7,
+        "depth": 3,
         "html": "子 2-1",
         "refText": "子 2-1",
         "refId": null,
@@ -194,29 +174,9 @@
         "leadingIcon": false
       },
       {
-        "id": 10,
+        "id": 9,
         "parent": 1,
         "depth": 2,
-        "html": "",
-        "refText": "",
-        "refId": null,
-        "groups": [],
-        "tags": [],
-        "milestone": false,
-        "foldHint": 0,
-        "lines": {
-          "start": 17,
-          "end": 22
-        },
-        "task": null,
-        "details": null,
-        "htmlRaw": "",
-        "leadingIcon": false
-      },
-      {
-        "id": 11,
-        "parent": 10,
-        "depth": 3,
         "html": "1. 番号 1",
         "refText": "1. 番号 1",
         "refId": null,
@@ -234,9 +194,9 @@
         "leadingIcon": false
       },
       {
-        "id": 12,
-        "parent": 10,
-        "depth": 3,
+        "id": 10,
+        "parent": 1,
+        "depth": 2,
         "html": "2. 番号 2",
         "refText": "2. 番号 2",
         "refId": null,
@@ -254,9 +214,9 @@
         "leadingIcon": false
       },
       {
-        "id": 13,
-        "parent": 12,
-        "depth": 4,
+        "id": 11,
+        "parent": 10,
+        "depth": 3,
         "html": "1. 番号 2-1",
         "refText": "1. 番号 2-1",
         "refId": null,
@@ -274,9 +234,9 @@
         "leadingIcon": false
       },
       {
-        "id": 14,
-        "parent": 10,
-        "depth": 3,
+        "id": 12,
+        "parent": 1,
+        "depth": 2,
         "html": "3. 番号 3",
         "refText": "3. 番号 3",
         "refId": null,
@@ -368,14 +328,6 @@
         [
           12,
           []
-        ],
-        [
-          13,
-          []
-        ],
-        [
-          14,
-          []
         ]
       ]
     },
@@ -429,14 +381,6 @@
         [
           12,
           []
-        ],
-        [
-          13,
-          []
-        ],
-        [
-          14,
-          []
         ]
       ]
     },
@@ -473,9 +417,9 @@
         },
         {
           "id": 2,
-          "label": "",
-          "width": 0,
-          "height": 20,
+          "label": "親 1",
+          "width": 40,
+          "height": 34,
           "groups": [],
           "depth": 2,
           "treeParent": 1,
@@ -483,9 +427,9 @@
         },
         {
           "id": 3,
-          "label": "親 1",
-          "width": 40,
-          "height": 34,
+          "label": "子 1-1",
+          "width": 56,
+          "height": 20,
           "groups": [],
           "depth": 3,
           "treeParent": 2,
@@ -493,8 +437,8 @@
         },
         {
           "id": 4,
-          "label": "子 1-1",
-          "width": 56,
+          "label": "孫 1-1-1",
+          "width": 72,
           "height": 20,
           "groups": [],
           "depth": 4,
@@ -503,28 +447,8 @@
         },
         {
           "id": 5,
-          "label": "孫 1-1-1",
-          "width": 72,
-          "height": 20,
-          "groups": [],
-          "depth": 5,
-          "treeParent": 4,
-          "folded": false
-        },
-        {
-          "id": 6,
           "label": "孫 1-1-2",
           "width": 72,
-          "height": 20,
-          "groups": [],
-          "depth": 5,
-          "treeParent": 4,
-          "folded": false
-        },
-        {
-          "id": 7,
-          "label": "子 1-2",
-          "width": 56,
           "height": 20,
           "groups": [],
           "depth": 4,
@@ -532,29 +456,49 @@
           "folded": false
         },
         {
-          "id": 8,
-          "label": "親 2 ゆるい項目の段落",
-          "width": 112,
-          "height": 48,
+          "id": 6,
+          "label": "子 1-2",
+          "width": 56,
+          "height": 20,
           "groups": [],
           "depth": 3,
           "treeParent": 2,
           "folded": false
         },
         {
-          "id": 9,
+          "id": 7,
+          "label": "親 2 ゆるい項目の段落",
+          "width": 112,
+          "height": 48,
+          "groups": [],
+          "depth": 2,
+          "treeParent": 1,
+          "folded": false
+        },
+        {
+          "id": 8,
           "label": "子 2-1",
           "width": 56,
           "height": 20,
           "groups": [],
-          "depth": 4,
-          "treeParent": 8,
+          "depth": 3,
+          "treeParent": 7,
+          "folded": false
+        },
+        {
+          "id": 9,
+          "label": "1. 番号 1",
+          "width": 72,
+          "height": 20,
+          "groups": [],
+          "depth": 2,
+          "treeParent": 1,
           "folded": false
         },
         {
           "id": 10,
-          "label": "",
-          "width": 0,
+          "label": "2. 番号 2",
+          "width": 72,
           "height": 20,
           "groups": [],
           "depth": 2,
@@ -563,8 +507,8 @@
         },
         {
           "id": 11,
-          "label": "1. 番号 1",
-          "width": 72,
+          "label": "1. 番号 2-1",
+          "width": 88,
           "height": 20,
           "groups": [],
           "depth": 3,
@@ -573,32 +517,12 @@
         },
         {
           "id": 12,
-          "label": "2. 番号 2",
-          "width": 72,
-          "height": 20,
-          "groups": [],
-          "depth": 3,
-          "treeParent": 10,
-          "folded": false
-        },
-        {
-          "id": 13,
-          "label": "1. 番号 2-1",
-          "width": 88,
-          "height": 20,
-          "groups": [],
-          "depth": 4,
-          "treeParent": 12,
-          "folded": false
-        },
-        {
-          "id": 14,
           "label": "3. 番号 3",
           "width": 72,
           "height": 20,
           "groups": [],
-          "depth": 3,
-          "treeParent": 10,
+          "depth": 2,
+          "treeParent": 1,
           "folded": false
         }
       ],
@@ -629,7 +553,7 @@
         },
         {
           "kind": "tree",
-          "source": 4,
+          "source": 3,
           "target": 5,
           "memberRelationIndexes": [],
           "proxied": false,
@@ -637,7 +561,7 @@
         },
         {
           "kind": "tree",
-          "source": 4,
+          "source": 2,
           "target": 6,
           "memberRelationIndexes": [],
           "proxied": false,
@@ -645,7 +569,7 @@
         },
         {
           "kind": "tree",
-          "source": 3,
+          "source": 1,
           "target": 7,
           "memberRelationIndexes": [],
           "proxied": false,
@@ -653,7 +577,7 @@
         },
         {
           "kind": "tree",
-          "source": 2,
+          "source": 7,
           "target": 8,
           "memberRelationIndexes": [],
           "proxied": false,
@@ -661,7 +585,7 @@
         },
         {
           "kind": "tree",
-          "source": 8,
+          "source": 1,
           "target": 9,
           "memberRelationIndexes": [],
           "proxied": false,
@@ -685,24 +609,8 @@
         },
         {
           "kind": "tree",
-          "source": 10,
+          "source": 1,
           "target": 12,
-          "memberRelationIndexes": [],
-          "proxied": false,
-          "excludedFromLayout": false
-        },
-        {
-          "kind": "tree",
-          "source": 12,
-          "target": 13,
-          "memberRelationIndexes": [],
-          "proxied": false,
-          "excludedFromLayout": false
-        },
-        {
-          "kind": "tree",
-          "source": 10,
-          "target": 14,
           "memberRelationIndexes": [],
           "proxied": false,
           "excludedFromLayout": false
@@ -724,23 +632,23 @@
           ],
           [
             5,
-            4
-          ],
-          [
-            6,
-            4
-          ],
-          [
-            7,
             3
           ],
           [
-            8,
+            6,
             2
           ],
           [
+            7,
+            1
+          ],
+          [
+            8,
+            7
+          ],
+          [
             9,
-            8
+            1
           ],
           [
             10,
@@ -752,15 +660,7 @@
           ],
           [
             12,
-            10
-          ],
-          [
-            13,
-            12
-          ],
-          [
-            14,
-            10
+            1
           ]
         ]
       }
@@ -781,8 +681,26 @@
           2,
           {
             "x": 136,
-            "y": -58.6953125,
-            "width": 0,
+            "y": -89.90625,
+            "width": 56,
+            "height": 34
+          }
+        ],
+        [
+          7,
+          {
+            "x": 136,
+            "y": -38.34375,
+            "width": 128,
+            "height": 48
+          }
+        ],
+        [
+          9,
+          {
+            "x": 136,
+            "y": 16.40625,
+            "width": 88,
             "height": 20
           }
         ],
@@ -790,34 +708,7 @@
           10,
           {
             "x": 136,
-            "y": 38.6953125,
-            "width": 0,
-            "height": 20
-          }
-        ],
-        [
-          3,
-          {
-            "x": 216,
-            "y": -98.3359375,
-            "width": 56,
-            "height": 34
-          }
-        ],
-        [
-          8,
-          {
-            "x": 216,
-            "y": -47.0546875,
-            "width": 128,
-            "height": 48
-          }
-        ],
-        [
-          11,
-          {
-            "x": 216,
-            "y": 12.3203125,
+            "y": 43.15625,
             "width": 88,
             "height": 20
           }
@@ -825,71 +716,62 @@
         [
           12,
           {
-            "x": 216,
-            "y": 38.6953125,
+            "x": 136,
+            "y": 69.90625,
             "width": 88,
             "height": 20
           }
         ],
         [
-          14,
+          3,
           {
-            "x": 216,
-            "y": 65.0703125,
-            "width": 88,
-            "height": 20
-          }
-        ],
-        [
-          4,
-          {
-            "x": 352,
-            "y": -104.4296875,
+            "x": 272,
+            "y": -96.09375,
             "width": 72,
-            "height": 20
-          }
-        ],
-        [
-          7,
-          {
-            "x": 352,
-            "y": -78.2421875,
-            "width": 72,
-            "height": 20
-          }
-        ],
-        [
-          9,
-          {
-            "x": 424,
-            "y": -33.0546875,
-            "width": 72,
-            "height": 20
-          }
-        ],
-        [
-          13,
-          {
-            "x": 384,
-            "y": 38.6953125,
-            "width": 104,
-            "height": 20
-          }
-        ],
-        [
-          5,
-          {
-            "x": 504,
-            "y": -117.4765625,
-            "width": 88,
             "height": 20
           }
         ],
         [
           6,
           {
-            "x": 504,
-            "y": -91.3828125,
+            "x": 272,
+            "y": -69.71875,
+            "width": 72,
+            "height": 20
+          }
+        ],
+        [
+          8,
+          {
+            "x": 344,
+            "y": -24.34375,
+            "width": 72,
+            "height": 20
+          }
+        ],
+        [
+          11,
+          {
+            "x": 304,
+            "y": 43.15625,
+            "width": 104,
+            "height": 20
+          }
+        ],
+        [
+          4,
+          {
+            "x": 424,
+            "y": -109.1875,
+            "width": 88,
+            "height": 20
+          }
+        ],
+        [
+          5,
+          {
+            "x": 424,
+            "y": -83,
             "width": 88,
             "height": 20
           }
@@ -907,11 +789,27 @@
           0
         ],
         [
+          7,
+          0
+        ],
+        [
+          9,
+          0
+        ],
+        [
           10,
           0
         ],
         [
+          12,
+          0
+        ],
+        [
           3,
+          0
+        ],
+        [
+          6,
           0
         ],
         [
@@ -923,35 +821,11 @@
           0
         ],
         [
-          12,
-          0
-        ],
-        [
-          14,
-          0
-        ],
-        [
           4,
           0
         ],
         [
-          7,
-          0
-        ],
-        [
-          9,
-          0
-        ],
-        [
-          13,
-          0
-        ],
-        [
           5,
-          0
-        ],
-        [
-          6,
           0
         ]
       ]
@@ -972,7 +846,7 @@
         ],
         "target": [
           136,
-          -37.8203125
+          -55.03125
         ],
         "isLayoutLink": true
       },
@@ -986,12 +860,12 @@
           "excludedFromLayout": false
         },
         "source": [
-          136,
-          -37.8203125
+          192,
+          -55.03125
         ],
         "target": [
-          216,
-          -63.6484375
+          272,
+          -75.40625
         ],
         "isLayoutLink": true
       },
@@ -1005,50 +879,12 @@
           "excludedFromLayout": false
         },
         "source": [
-          272,
-          -63.6484375
+          344,
+          -75.40625
         ],
         "target": [
-          352,
-          -83.8359375
-        ],
-        "isLayoutLink": true
-      },
-      {
-        "edge": {
-          "kind": "tree",
-          "source": 4,
-          "target": 5,
-          "memberRelationIndexes": [],
-          "proxied": false,
-          "excludedFromLayout": false
-        },
-        "source": [
           424,
-          -83.8359375
-        ],
-        "target": [
-          504,
-          -96.9296875
-        ],
-        "isLayoutLink": true
-      },
-      {
-        "edge": {
-          "kind": "tree",
-          "source": 4,
-          "target": 6,
-          "memberRelationIndexes": [],
-          "proxied": false,
-          "excludedFromLayout": false
-        },
-        "source": [
-          424,
-          -83.8359375
-        ],
-        "target": [
-          504,
-          -70.8359375
+          -88.59375
         ],
         "isLayoutLink": true
       },
@@ -1056,18 +892,18 @@
         "edge": {
           "kind": "tree",
           "source": 3,
-          "target": 7,
+          "target": 5,
           "memberRelationIndexes": [],
           "proxied": false,
           "excludedFromLayout": false
         },
         "source": [
-          272,
-          -63.6484375
+          344,
+          -75.40625
         ],
         "target": [
-          352,
-          -57.6484375
+          424,
+          -62.40625
         ],
         "isLayoutLink": true
       },
@@ -1075,37 +911,75 @@
         "edge": {
           "kind": "tree",
           "source": 2,
-          "target": 8,
+          "target": 6,
           "memberRelationIndexes": [],
           "proxied": false,
           "excludedFromLayout": false
         },
         "source": [
-          136,
-          -37.8203125
+          192,
+          -55.03125
         ],
         "target": [
-          216,
-          1.6328125
+          272,
+          -49.03125
         ],
         "isLayoutLink": true
       },
       {
         "edge": {
           "kind": "tree",
-          "source": 8,
+          "source": 1,
+          "target": 7,
+          "memberRelationIndexes": [],
+          "proxied": false,
+          "excludedFromLayout": false
+        },
+        "source": [
+          56,
+          11.25
+        ],
+        "target": [
+          136,
+          10.53125
+        ],
+        "isLayoutLink": true
+      },
+      {
+        "edge": {
+          "kind": "tree",
+          "source": 7,
+          "target": 8,
+          "memberRelationIndexes": [],
+          "proxied": false,
+          "excludedFromLayout": false
+        },
+        "source": [
+          264,
+          10.53125
+        ],
+        "target": [
+          344,
+          -3.65625
+        ],
+        "isLayoutLink": true
+      },
+      {
+        "edge": {
+          "kind": "tree",
+          "source": 1,
           "target": 9,
           "memberRelationIndexes": [],
           "proxied": false,
           "excludedFromLayout": false
         },
         "source": [
-          344,
-          1.6328125
+          56,
+          11.25
         ],
         "target": [
-          424,
-          -12.4609375
+          136,
+          37.28125
         ],
         "isLayoutLink": true
       },
@@ -1124,7 +998,7 @@
         ],
         "target": [
           136,
-          59.5703125
+          64.03125
         ],
         "isLayoutLink": true
       },
@@ -1138,78 +1012,40 @@
           "excludedFromLayout": false
         },
         "source": [
-          136,
-          59.5703125
+          224,
+          64.03125
         ],
         "target": [
-          216,
-          33.0078125
+          304,
+          63.84375
         ],
         "isLayoutLink": true
       },
       {
         "edge": {
           "kind": "tree",
-          "source": 10,
+          "source": 1,
           "target": 12,
           "memberRelationIndexes": [],
           "proxied": false,
           "excludedFromLayout": false
         },
         "source": [
+          56,
+          11.25
+        ],
+        "target": [
           136,
-          59.5703125
-        ],
-        "target": [
-          216,
-          59.3828125
-        ],
-        "isLayoutLink": true
-      },
-      {
-        "edge": {
-          "kind": "tree",
-          "source": 12,
-          "target": 13,
-          "memberRelationIndexes": [],
-          "proxied": false,
-          "excludedFromLayout": false
-        },
-        "source": [
-          304,
-          59.3828125
-        ],
-        "target": [
-          384,
-          59.2890625
-        ],
-        "isLayoutLink": true
-      },
-      {
-        "edge": {
-          "kind": "tree",
-          "source": 10,
-          "target": 14,
-          "memberRelationIndexes": [],
-          "proxied": false,
-          "excludedFromLayout": false
-        },
-        "source": [
-          136,
-          59.5703125
-        ],
-        "target": [
-          216,
-          85.7578125
+          90.78125
         ],
         "isLayoutLink": true
       }
     ],
     "bounds": {
       "x": 0,
-      "y": -117.4765625,
-      "width": 592,
-      "height": 202.546875
+      "y": -109.1875,
+      "width": 512,
+      "height": 199.09375
     },
     "plannedX": {
       "$map": [
@@ -1222,52 +1058,44 @@
           136
         ],
         [
+          7,
+          136
+        ],
+        [
+          9,
+          136
+        ],
+        [
           10,
           136
         ],
         [
-          11,
-          216
-        ],
-        [
           12,
-          216
+          136
         ],
         [
-          14,
-          216
-        ],
-        [
-          13,
-          384
-        ],
-        [
-          3,
-          216
+          11,
+          304
         ],
         [
           8,
-          216
+          344
         ],
         [
-          9,
-          424
-        ],
-        [
-          4,
-          352
-        ],
-        [
-          7,
-          352
-        ],
-        [
-          5,
-          504
+          3,
+          272
         ],
         [
           6,
-          504
+          272
+        ],
+        [
+          4,
+          424
+        ],
+        [
+          5,
+          424
         ]
       ]
     },
@@ -1283,22 +1111,22 @@
         [
           2,
           [
-            20,
-            80
+            34,
+            136
           ]
         ],
         [
           3,
           [
-            34,
-            136
+            20,
+            152
           ]
         ],
         [
           4,
           [
             20,
-            152
+            168
           ]
         ],
         [
@@ -1312,60 +1140,46 @@
           6,
           [
             20,
-            168
-          ]
-        ],
-        [
-          7,
-          [
-            20,
             152
           ]
         ],
         [
-          8,
+          7,
           [
             48,
             208
           ]
         ],
         [
-          9,
+          8,
           [
             20,
             152
           ]
         ],
         [
+          9,
+          [
+            20,
+            168
+          ]
+        ],
+        [
           10,
           [
             20,
-            80
+            168
           ]
         ],
         [
           11,
           [
             20,
-            168
-          ]
-        ],
-        [
-          12,
-          [
-            20,
-            168
-          ]
-        ],
-        [
-          13,
-          [
-            20,
             184
           ]
         ],
         [
-          14,
+          12,
           [
             20,
             168

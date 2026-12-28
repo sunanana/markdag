@@ -180,20 +180,15 @@ describe('命令の部品が引くノードの原文の事実', () => {
         expect(taken()).toEqual([node.id]);
     });
 
-    it('親の名前の入力へ移るとき、飛ばす入れ物の判定も控えを使う', () => {
+    it('親の名前の入力へ移るときも控えを使う (リストが並んでも、親は見出し)', () => {
         const lists = '---\nmarkdag: {}\n---\n# R\n\n- a\n- b\n\n1. c\n2. d\n';
-        const nodes = core.parseDocument(lists).nodes;
         const node = target(lists, '1. c');
-        const container = nodes.find((item) => item.id === nodes.find((found) => found.id === node.id)?.parent);
-        expect(container?.refText).toBe('');
         const { commands, notices } = harness(lists, [node]);
         for (let round = 0; round < 3; round += 1) {
             commands.renameToward('parent', node);
             commands.closeInput();
         }
-        const found = taken();
-        expect(found.filter((id) => id === container?.id)).toHaveLength(1);
-        expect(found.filter((id) => id === 1)).toHaveLength(1);
+        expect(taken()).toEqual([1]);
         expect(notices).toEqual([]);
     });
 

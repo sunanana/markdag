@@ -68,6 +68,7 @@ export function planGhosts({ diff, base }: ViewDiff, nodes: readonly OutlineNode
         ghosts.set(-baseId, { id: -baseId, kind, nextId, node, groups: base.model.groupsOf.get(baseId) ?? [], parent: refId(place.parent) });
         spots.set(spotOf(refId(place.parent), refId(place.after)), -baseId);
     };
+    // 名前のないルートは、描くものがないので残像にしない
     for (const node of diff.removed) if (node.counted) put(node.baseId, 'removed', null, node.at);
     for (const node of diff.nodes) if (node.move && node.baseId !== null) put(node.baseId, 'moved', node.id, node.move.from);
     if (ghosts.size === 0) return null;
@@ -119,10 +120,7 @@ export function planGhosts({ diff, base }: ViewDiff, nodes: readonly OutlineNode
     const nextIds = new Map(diff.matches);
     const relations = base.model.relations.flatMap(({ kind, source, target }, index): LayoutInputRelation[] => {
         if (!placed.has(-target)) return [];
-        const from = nextIds.get(source) ?? -source;
-        // 描かない入れ物から出ていた線は、端を置く場所がない
-        if (from < 0 && !placed.has(from)) return [];
-        return [{ kind, source: from, target: -target, origin: `diff-ghost:${index}` }];
+        return [{ kind, source: nextIds.get(source) ?? -source, target: -target, origin: `diff-ghost:${index}` }];
     });
     const suppressRootLine = base.model.suppressRootLine.map((id) => -id).filter((id) => placed.has(id));
     return { ghosts: placed, order, hasHiddenRoot, groupsOf, relations, suppressRootLine };
@@ -167,21 +165,6 @@ export function planWithout(plan: GhostPlan, dropped: ReadonlySet<number>): Ghos
 // 今の開閉で図に出ている残像
 export function shownGhosts(plan: GhostPlan, { removed, movedFrom }: Pick<VisibleDiff, 'removed' | 'movedFrom'>): Set<number> {
     return new Set([...removed, ...movedFrom].map((baseId) => -baseId).filter((id) => plan.ghosts.has(id)));
-}
-
-// 消した線の端を置くノードか残像の番号。残像を描かない入れ物なら、前の木でその配下にある最初の残像。どちらも図に出ていなければ null
-export function placedEndOf(side: NodeSide, baseNodes: readonly OutlineNode[], isPlaced: (id: number) => boolean): number | null {
-    const id = idOf(side);
-    if (isPlaced(id)) return id;
-    if (side.side === 'next') return null;
-    const inside = new Set([side.id]);
-    // 番号はドキュメントの順なので、配下は親のすぐ後ろに続く
-    for (const node of baseNodes.slice(side.id)) {
-        if (node.parent === null || !inside.has(node.parent)) break;
-        if (isPlaced(-node.id)) return -node.id;
-        inside.add(node.id);
-    }
-    return null;
 }
 
 // 残像を入れて配置する。input は後のドキュメントの入力で、folded は、後のドキュメントに子のあるノードだけにして渡す

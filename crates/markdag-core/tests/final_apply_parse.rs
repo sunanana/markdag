@@ -1,5 +1,5 @@
 // 最後の関門で決まった解析の読み方 (records/final-apply/plan.md の 5、9、10) を、直す前に落ちるテストとして書く。
-// 1. リストの入れ物と最初の項目が 1 行目を分け合うとき、その行の末尾の印 (%グループ、#タグ、$id) は最初の項目だけのもの (B-107 / B-135)
+// 1. リストの最初の項目の行の末尾の印 (%グループ、#タグ、$id) は最初の項目だけのもので、ルートや見出しには付かない (B-107 / B-135)
 // 2. タグのキーを " で囲む書き方、囲んだ値を , で並べる、囲みの中の \" と \\ の逃がし、tags.keys の数字のキー、
 //    タグを文字に戻す format_tag の囲み方 (B-134、細部 13、14)
 // 3. 見出しの行のあと、空行だけをはさんで続く引用を、その見出しの詳細にする (細部 15、17)
@@ -95,9 +95,9 @@ fn quote_paragraph(source: &str, line: &str, inner: &str) -> String {
     format!("<p data-lines=\"{index},{}\">{inner}</p>", index + 1)
 }
 
-// ==== 1. リストの入れ物と最初の項目が分け合う行の印は、最初の項目だけのもの (B-107 / B-135) ====
+// ==== 1. リストの最初の項目の行の印は、最初の項目だけのもの (B-107 / B-135) ====
 
-// リストだけの文書: 1 入れ物 (ルート) / 2 設計 / 3 実装 / 4 テスト
+// リストだけの文書: 1 名前のないルート / 2 設計 / 3 実装 / 4 テスト
 fn list_only(first_marks: &str) -> String {
     format!("{MD}- 設計 {first_marks}\n- 実装\n- テスト\n")
 }
@@ -109,7 +109,7 @@ fn parse_list_only_first_item_group_mark_belongs_only_to_the_first_item() {
     assert_eq!(
         node_of(&source, 1).groups,
         Vec::<String>::new(),
-        "入れ物: {source:?}"
+        "ルート: {source:?}"
     );
     assert_eq!(
         node_of(&source, 2).groups,
@@ -124,7 +124,7 @@ fn parse_list_only_first_item_tag_belongs_only_to_the_first_item() {
     assert_eq!(
         tags_of(&node_of(&source, 1)),
         no_tags(),
-        "入れ物: {source:?}"
+        "ルート: {source:?}"
     );
     assert_eq!(
         tags_of(&node_of(&source, 2)),
@@ -136,7 +136,7 @@ fn parse_list_only_first_item_tag_belongs_only_to_the_first_item() {
 #[test]
 fn parse_list_only_first_item_ref_id_belongs_only_to_the_first_item() {
     let source = list_only("$design");
-    assert_eq!(node_of(&source, 1).ref_id, None, "入れ物: {source:?}");
+    assert_eq!(node_of(&source, 1).ref_id, None, "ルート: {source:?}");
     assert_eq!(
         node_of(&source, 2).ref_id,
         Some("design".to_string()),
@@ -146,36 +146,36 @@ fn parse_list_only_first_item_ref_id_belongs_only_to_the_first_item() {
 
 #[test]
 fn parse_lists_under_a_heading_first_item_marks_belong_only_to_the_first_item() {
-    // 見出しの下にリストが 2 つ: 1 R / 2 入れ物 / 3 a / 4 b / 5 番号の入れ物 / 6「1. c」/ 7「2. d」
+    // 見出しの下にリストが 2 つ: 1 R / 2 a / 3 b / 4「1. c」/ 5「2. d」
     let source = format!("{MD}# R\n\n- a %g $x\n- b\n\n1. c #k:v\n2. d\n");
-    let container = node_of(&source, 2);
-    let first = node_of(&source, 3);
+    let heading = node_of(&source, 1);
+    let first = node_of(&source, 2);
     assert_eq!(first.ref_text, "a", "{source:?}");
     assert_eq!(
-        (container.groups, container.ref_id),
+        (heading.groups, heading.ref_id),
         (Vec::<String>::new(), None),
-        "入れ物: {source:?}"
+        "見出し: {source:?}"
     );
     assert_eq!(
         (first.groups, first.ref_id),
         (vec!["g".to_string()], Some("x".to_string())),
         "a: {source:?}"
     );
-    let ordered = node_of(&source, 5);
-    let step = node_of(&source, 6);
+    let second = node_of(&source, 3);
+    let step = node_of(&source, 4);
     assert_eq!(step.ref_text, "1. c", "{source:?}");
-    assert_eq!(tags_of(&ordered), no_tags(), "番号の入れ物: {source:?}");
+    assert_eq!(tags_of(&second), no_tags(), "b: {source:?}");
     assert_eq!(tags_of(&step), vec![tag("k", &["v"])], "1. c: {source:?}");
 }
 
 #[test]
 fn parse_list_only_first_item_group_does_not_spread_to_the_list() {
-    // グループは配下に引き継がれるので、最初の項目の子は入り、2 つ目からの項目と入れ物は入らない
+    // グループは配下に引き継がれるので、最初の項目の子は入り、2 つ目からの項目とルートは入らない
     let source = "---\nmarkdag:\n    groups:\n        画面班:\n            label: 画面班\n---\n- 設計 %画面班\n    - 画面\n- 実装\n- テスト\n";
     let model = model_of(source);
     let groups = |id: u32| model.groups_of.get(&id).cloned().unwrap_or_default();
     assert_eq!(node_of(source, 3).ref_text, "画面", "{source:?}");
-    assert_eq!(groups(1), Vec::<String>::new(), "入れ物");
+    assert_eq!(groups(1), Vec::<String>::new(), "ルート");
     assert_eq!(groups(2), vec!["画面班".to_string()], "設計");
     assert_eq!(groups(3), vec!["画面班".to_string()], "画面 (設計の子)");
     assert_eq!(groups(4), Vec::<String>::new(), "実装");
@@ -183,18 +183,13 @@ fn parse_list_only_first_item_group_does_not_spread_to_the_list() {
 }
 
 #[test]
-fn parse_list_only_container_keeps_its_lines_from_the_first_item() {
-    // 変えない: 入れ物の lines は最初の項目の行から始まり、名前と内容は空のまま
+fn parse_list_only_root_has_no_line_of_its_own() {
+    // 項目が 2 つ以上のリストだけの文書のルートは、どの行のものでもない。名前と内容は空のまま
     let source = list_only("%画面班 #担当:山田 $design");
-    let container = node_of(&source, 1);
-    let first = node_of(&source, 2);
+    let root = node_of(&source, 1);
+    assert_eq!(root.lines, None, "{source:?}");
     assert_eq!(
-        container.lines.as_ref().map(|lines| lines.start),
-        first.lines.as_ref().map(|lines| lines.start),
-        "{source:?}"
-    );
-    assert_eq!(
-        (container.ref_text.as_str(), container.html.as_str()),
+        (root.ref_text.as_str(), root.html.as_str()),
         ("", ""),
         "{source:?}"
     );

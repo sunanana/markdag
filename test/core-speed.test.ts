@@ -302,7 +302,7 @@ describe('数式とコードの飾りの控え', () => {
     it('ページが用意したライブラリでは、飾りの文字を見る参照の案内も今の設定のもの', () => {
         const katex = fakeKatex();
         vi.stubGlobal('katex', katex);
-        const source = '---\nmarkdag:\n    relations:\n        depends:\n            - 新しい --> a\n---\n# R\n\n- a\n-\n  $x$\n';
+        const source = '---\nmarkdag:\n    relations:\n        depends:\n            - 新しい --> a\n---\n# R\n\n- a\n\n| $x$ |\n|---|\n';
         const hints = (): string[] => {
             const parsed = parseDocument(source);
             return buildModel(parsed.nodes, parsed.frontmatter, source).diagnostics.map((item) => item.hint ?? '');

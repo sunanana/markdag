@@ -1,8 +1,8 @@
 kind: 境界
 checks: >-
-    見出しと項目の行の頭の「[ ] 」「[x] 」を checkbox の絵に置き換える (空白を 2 つ置いても、閉じの # のある見出しでも、ゆるいリストでも)。
-    大文字の [X] も完了。角かっこを \ で書いたとき、角かっこのあとが字のときは絵にもタスクにもならず、書いたままの文字が名前に入る。
-    角かっこのあとがタブのときは、タスクは完了として読むが、絵にはならない
+    見出しと項目の行の頭の「[ ] 」「[x] 」を checkbox の絵に置き換える (空白を 2 つ置いても、あとがタブでも、閉じの # のある見出しでも、
+    ゆるいリストでも)。大文字の [X] も完了。角かっこを \ で書いたとき、角かっこのあとが字のときは絵にもタスクにもならず、
+    書いたままの文字が名前に入る
 call:
     api: >-
         parseDocument(input.md) の nodes を文書順に読む。「checkbox の絵」は html の頭 (ゆるいリストは段落の頭) が
@@ -16,7 +16,7 @@ expect:
         - { name: 項目, task: null, checkbox の絵: なし }
         - { name: 完了, task: done, checkbox の絵: 完了 }
         - { name: 空白を二つ, task: todo, checkbox の絵: 未完了 }
-        - { name: "[x] タブのあと", task: done, checkbox の絵: なし }
+        - { name: タブのあと, task: done, checkbox の絵: 完了 }
         - { name: "[ ] 書いたままの角かっこ", task: null, checkbox の絵: なし }
         - { name: 大文字, task: done, checkbox の絵: 完了 }
         - { name: "[x]a 空白なし", task: null, checkbox の絵: なし }

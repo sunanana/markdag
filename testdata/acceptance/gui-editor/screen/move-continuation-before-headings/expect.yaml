@@ -1,0 +1,21 @@
+kind: 正常
+checks: >-
+    続きの段落を持つ項目を、小見出しが並ぶ見出しへドラッグして離すと、項目のまま最初の小見出しの前に入る (見出しは続きの段落を持てないため)。
+    離した所から離れた所に入っても、動かしたノードは選ばれたままで、図の見える所に出る (出ていなければ、次の段で押せない)
+note: 拡大して、入る先 (子の並びのいちばん上) が図の領域の外にある所から動かす。取り消し 1 回で元の原文に戻る
+behaviors: [B-055, B-056]
+steps:
+    - click: { node: 仕様 }
+    - key: Escape
+    - wheel: { dy: -200 }
+      expect: { zoomed: true }
+    - drag: { from: { node: 仕様 }, to: { node: 作る }, release: false }
+      expect: { drop_target: 作る }
+    - up: true
+      expect: { source: after-move.md, selection: nodes:仕様, drop_target: null, moved: true }
+    - key: Escape
+      expect: { selection: none }
+    - click: { node: 仕様 }
+      expect: { selection: nodes:仕様 }
+    - key: ControlOrMeta+z
+      expect: { source: input.md }

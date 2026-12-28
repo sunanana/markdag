@@ -81,9 +81,9 @@ export function differingNodes(before: DocumentDiff, after: DocumentDiff): Set<n
     return new Set([...was.keys(), ...now.keys()].filter((id) => was.get(id) !== now.get(id)));
 }
 
-// 図に描く変化があるか。frontmatter の題のように図に出ないものと、名前のない入れ物の出入りだけなら false
+// 図に描く変化があるか。frontmatter の題のように、図に出ないものだけなら false
 export function hasDrawnChange({ nodes, removed, relations }: DocumentDiff): boolean {
-    return [...nodes, ...removed].some(({ counted }) => counted) || relations.added.length + relations.removed.length + relations.changed.length > 0;
+    return nodes.length + removed.length + relations.added.length + relations.removed.length + relations.changed.length > 0;
 }
 
 // 参照先のファイルの中身

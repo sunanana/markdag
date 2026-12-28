@@ -126,7 +126,6 @@ describe('editSource の addRelation (GUI 編集の段 5: frontmatter の書き�
         it('frontmatter のない文書に frontmatter、markdag、relations、depends を作り、もとの 1 行目が空でなければ空行をはさむ (frontmatter-added)', () => {
             const outcome = expectDrawn('# R\n- a\n- b\n', [2, 'a'], [3, 'b'], `${CREATED_AB}\n# R\n- a\n- b\n`);
             expect(noteCodes(outcome)).toContain('frontmatter-added');
-            expect(noteCodes(outcome)).not.toContain('bom-removed');
             // もとの 1 行目が空なら空行を足さない。改行で終わらない文書の終わり方は変わらない
             expectDrawn('\n# R\n- a\n- b\n', [2, 'a'], [3, 'b'], `${CREATED_AB}\n# R\n- a\n- b\n`);
             expectDrawn('# R\n- a\n- b', [2, 'a'], [3, 'b'], `${CREATED_AB}\n# R\n- a\n- b`);
@@ -270,12 +269,10 @@ describe('editSource の addRelation (GUI 編集の段 5: frontmatter の書き�
             expectRefused(addRelation(source, [6, 'y'], [3, 'x']), 'ambiguous-reference');
         });
 
-        it('$n が要るのに 1 行目のない、行を持たないルート (title なし) と ul と ol の容器は no-source-line', () => {
-            // 1 ルート / 2 ul / 3 a / 4 b / 5 ol / 6「1. c」/ 7「2. d」
-            const source = `${MD}- a\n- b\n\n1. c\n2. d\n`;
-            expectRefused(addRelation(source, [1, ''], [6, '1. c']), 'no-source-line');
-            expectRefused(addRelation(source, [3, 'a'], [5, '']), 'no-source-line');
-            expectRefused(addRelation(source, [2, ''], [7, '2. d']), 'no-source-line');
+        it('$n が要るのに 1 行目のない、行を持たないルート (title なし) は no-source-line', () => {
+            // 1 ルート / 2 a / 3 b / 4「1. c」/ 5 e / 6「2. d」
+            const source = `${MD}- a\n- b\n\n1. c\n    - e\n2. d\n`;
+            expectRefused(addRelation(source, [1, ''], [5, 'e']), 'no-source-line');
         });
 
         it('$n が要る下線の見出しと行頭に空白のある ATX の見出しは、同じ段の ATX の見出しに書き直してから $n を足す (D-047)', () => {
@@ -349,19 +346,19 @@ describe('editSource の addRelation (GUI 編集の段 5: frontmatter の書き�
     });
 
     describe('BOM (A-02、B-04、design.md 3.1、4.3)', () => {
-        it('BOM で始まる文書は BOM を外して frontmatter を作る (bom-removed)', () => {
-            const outcome = expectDrawn('﻿# R\n- a\n- b\n', [2, 'a'], [3, 'b'], `${CREATED_AB}\n# R\n- a\n- b\n`);
-            expect(noteCodes(outcome)).toEqual(expect.arrayContaining(['bom-removed', 'frontmatter-added']));
+        it('frontmatter を作っても、先頭の BOM は残る', () => {
+            const outcome = expectDrawn('﻿# R\n- a\n- b\n', [2, 'a'], [3, 'b'], `\u{feff}${CREATED_AB}\n# R\n- a\n- b\n`);
+            expect(noteCodes(outcome)).toEqual(expect.arrayContaining(['frontmatter-added']));
         });
 
-        it('BOM のすぐあとが --- の行の文書は、BOM を外してその frontmatter に書く (markdag キーがなければ足す。D-070)', () => {
-            expectDrawn('\u{feff}---\nmarkdag:\n---\n# R\n- a\n- b\n', [2, 'a'], [3, 'b'], `${CREATED_AB}# R\n- a\n- b\n`, ['bom-removed']);
+        it('BOM のあとの frontmatter に書く (markdag キーがなければ足す)', () => {
+            expectDrawn('\u{feff}---\nmarkdag:\n---\n# R\n- a\n- b\n', [2, 'a'], [3, 'b'], `\u{feff}${CREATED_AB}# R\n- a\n- b\n`, []);
             expectDrawn(
                 '\u{feff}---\ntitle: T\n---\n# R\n- a\n- b\n',
                 [2, 'a'],
                 [3, 'b'],
-                '---\ntitle: T\nmarkdag:\n    relations:\n        depends:\n            - a --> b\n---\n# R\n- a\n- b\n',
-                ['bom-removed', 'markdag-added'],
+                '\u{feff}---\ntitle: T\nmarkdag:\n    relations:\n        depends:\n            - a --> b\n---\n# R\n- a\n- b\n',
+                ['markdag-added'],
             );
         });
     });
@@ -1492,8 +1489,6 @@ function expectUnchanged(outcome: core.EditOutcome, code: core.EditReasonCode): 
 const GROUP_NESTED = '# R\n- a\n    - a1\n        - a2\n- b\n- c\n';
 // 1 R / 2 設計 (下線の見出し) / 3 画面 / 4 実装 (行頭に空白のある ATX の見出し)
 const GROUP_UNMARKABLE = '# R\n\n設計\n---\n\n- 画面\n\n ## 実装\n';
-// 1 R / 2 ul / 3 a / 4 b / 5 ol / 6「1. c」/ 7「2. d」
-const GROUP_LISTS = '# R\n\n- a\n- b\n\n1. c\n2. d\n';
 // 1 R / 2 表 / 3 コード / 4 画像
 const GROUP_BLOCKS = '# R\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n~~~js\nconst x = 1;\n~~~\n\n![img](x.png)\n';
 // 定義 g (label G) だけの frontmatter
@@ -1596,7 +1591,7 @@ describe('editSource のグループの書き換え (GUI 編集の段 7)', () =>
             );
         });
 
-        it('ルートには付けず、一緒に選んだノードはまとめる。ルートだけなら root で断る (行を持たないルート、リストだけの文書の容器も)', () => {
+        it('ルートには付けず、一緒に選んだノードはまとめる。ルートだけなら root で断る (行を持たないルート、リストだけの文書のルートも)', () => {
             let source = `${MD}# R\n- a\n- b\n`;
             let expected = `---\nmarkdag:\n${newGroups(1)}---\n# R\n- a %group1\n- b\n`;
             expectGroups(expected, [createdGroup(1)], [
@@ -1632,7 +1627,7 @@ describe('editSource のグループの書き換え (GUI 編集の段 7)', () =>
                 true,
             );
             expectRefused(groupNodes(source, [[1, 'T']]), 'root');
-            // リストだけの文書のルート (容器)。最初の項目 a の行は容器の 1 行目と同じで、容器も a の印を読むので、2 つ目の項目で見る
+            // リストだけの文書のルート
             source = `${MD}- a\n- b\n`;
             expected = `---\nmarkdag:\n${newGroups(1)}---\n- a\n- b %group1\n`;
             expectGroups(expected, [createdGroup(1)], [
@@ -1816,21 +1811,21 @@ describe('editSource のグループの書き換え (GUI 編集の段 7)', () =>
             expectGroupEdited(source, groupNodes(source, [[2, 'a']]), expected, 'group1', true);
         });
 
-        it('BOM で始まる文書は BOM を外して frontmatter を作り (bom-removed)、BOM のすぐあとが --- の行の文書も BOM を外してその frontmatter に書く (D-070)', () => {
+        it('frontmatter を作っても先頭の BOM は残り、BOM のあとの frontmatter があればそこに書く', () => {
             const source = '\u{feff}# R\n- a\n';
-            const expected = `---\nmarkdag:\n${newGroups(1)}---\n\n# R\n- a %group1\n`;
+            const expected = `\u{feff}---\nmarkdag:\n${newGroups(1)}---\n\n# R\n- a %group1\n`;
             expectGroups(expected, [createdGroup(1)], [[2, ['group1']]]);
             const outcome = expectGroupEdited(source, groupNodes(source, [[2, 'a']]), expected, 'group1', true);
-            expect(noteCodes(outcome)).toEqual(expect.arrayContaining(['bom-removed', 'frontmatter-added']));
+            expect(noteCodes(outcome)).toEqual(expect.arrayContaining(['frontmatter-added']));
             const fenced = '\u{feff}---\nmarkdag:\n---\n# R\n- a\n- b\n';
-            const fencedExpected = `---\nmarkdag:\n${newGroups(1)}---\n# R\n- a %group1\n- b\n`;
+            const fencedExpected = `\u{feff}---\nmarkdag:\n${newGroups(1)}---\n# R\n- a %group1\n- b\n`;
             expectGroups(fencedExpected, [createdGroup(1)], [[2, ['group1']]]);
-            expect(noteCodes(expectGroupEdited(fenced, groupNodes(fenced, [[2, 'a']]), fencedExpected, 'group1', true))).toEqual(['bom-removed']);
+            expect(noteCodes(expectGroupEdited(fenced, groupNodes(fenced, [[2, 'a']]), fencedExpected, 'group1', true))).toEqual([]);
         });
     });
 
     describe('groupNodes: 断る (B-05、A-01、B-02、B-002、design.md 3.2、3.4、4.4)', () => {
-        it('下線の見出しと行頭に空白のある ATX の見出しは ATX の見出しに書き直してから印を付ける (D-047)。印を書けないノードを含めてまとめると全体を断る: 容器は no-source-line、表とコードと画像は block-node', () => {
+        it('下線の見出しと行頭に空白のある ATX の見出しは ATX の見出しに書き直してから印を付ける (D-047)。印を書けないノードを含めてまとめると全体を断る: 表とコードと画像は block-node', () => {
             let source = `${MD}${GROUP_UNMARKABLE}`;
             let expected = `---\nmarkdag:\n${newGroups(1)}---\n# R\n\n## 設計 %group1\n\n- 画面\n\n ## 実装\n`;
             expectGroups(expected, [createdGroup(1)], [
@@ -1864,15 +1859,6 @@ describe('editSource のグループの書き換え (GUI 編集の段 7)', () =>
                 'group1',
                 true,
             );
-            source = `${MD}${GROUP_LISTS}`;
-            expectRefused(
-                groupNodes(source, [
-                    [5, ''],
-                    [3, 'a'],
-                ]),
-                'no-source-line',
-            );
-            expectRefused(groupNodes(source, [[2, '']]), 'no-source-line');
             source = `${MD}${GROUP_BLOCKS}`;
             for (const id of [2, 3, 4]) expectRefused(groupNodes(source, [[id, '']]), 'block-node');
         });
@@ -1963,7 +1949,7 @@ describe('editSource のグループの書き換え (GUI 編集の段 7)', () =>
             expect(noteCodes(outcome)).toEqual(['markdag-added']);
         });
 
-        it('足す先がフロー形式なら字下げの形に書き直してから足し、BOM のすぐあとが --- なら BOM を外してから足す (bom-removed)。YAML の誤りは frontmatter-invalid (D-055)', () => {
+        it('足す先がフロー形式なら字下げの形に書き直してから足し、BOM のあとの frontmatter にも BOM を残して足す。YAML の誤りは frontmatter-invalid (D-055)', () => {
             const expected = `---\nmarkdag:\n${newGroups(1)}---\n# R\n- a\n`;
             for (const frontmatter of ['markdag: {}\n', 'markdag:\n    groups: {}\n']) {
                 const source = `---\n${frontmatter}---\n# R\n- a\n`;
@@ -1971,7 +1957,7 @@ describe('editSource のグループの書き換え (GUI 編集の段 7)', () =>
             }
             expectRefused(defineGroup('---\nmarkdag:\n    groups: "x\n---\n# R\n- a\n'), 'frontmatter-invalid');
             const fenced = '\u{feff}---\nmarkdag:\n---\n# R\n- a\n';
-            expect(noteCodes(expectGroupEdited(fenced, defineGroup(fenced), expected, 'group1', true))).toEqual(['bom-removed']);
+            expect(noteCodes(expectGroupEdited(fenced, defineGroup(fenced), `\u{feff}${expected}`, 'group1', true))).toEqual([]);
         });
     });
 
@@ -2059,7 +2045,7 @@ describe('editSource のグループの書き換え (GUI 編集の段 7)', () =>
             expect(result.rename).toBeNull();
         });
 
-        it('ないグループは group-unknown。下線の見出しと行頭に空白のある ATX の見出しは ATX の見出しに書き直してから印を付ける (D-047)。印を書けないノードを含めると全体を断る (no-source-line、block-node)。古いノードは stale-node', () => {
+        it('ないグループは group-unknown。下線の見出しと行頭に空白のある ATX の見出しは ATX の見出しに書き直してから印を付ける (D-047)。印を書けないノードを含めると全体を断る (block-node)。古いノードは stale-node', () => {
             expectRefused(addToGroup(`${MD}# R\n- a %g\n- b\n`, 'h', [[3, 'b']]), 'group-unknown');
             let source = `${DEFINED_G}${GROUP_UNMARKABLE}`;
             let expected = `${DEFINED_G}# R\n\n## 設計 %g\n\n- 画面\n\n ## 実装\n`;
@@ -2076,14 +2062,9 @@ describe('editSource のグループの書き換え (GUI 編集の段 7)', () =>
             expected = `${DEFINED_G}# R\n\n設計\n---\n\n- 画面\n\n## 実装 %g\n`;
             expectGroups(expected, [definedGroup('g', 'G', null, false)], [[4, ['g']]]);
             expectNodesKept(source, addToGroup(source, 'g', [[4, '実装']]), expected, [[4, '実装']]);
-            source = `${DEFINED_G}${GROUP_LISTS}`;
-            expectRefused(
-                addToGroup(source, 'g', [
-                    [3, 'a'],
-                    [5, ''],
-                ]),
-                'no-source-line',
-            );
+            // ルートは入らないので、一緒に選んだほかのノードだけに印を付ける (行を持たないルートも同じ)
+            source = `${DEFINED_G}- a\n\n1. b\n`;
+            expect(edited(addToGroup(source, 'g', [[2, 'a'], [1, '']])).source).toBe(`${DEFINED_G}- a %g\n\n1. b\n`);
             source = `${DEFINED_G}${GROUP_BLOCKS}`;
             for (const id of [2, 3, 4]) expectRefused(addToGroup(source, 'g', [[id, '']]), 'block-node');
             expectRefused(addToGroupUnchecked(`${DEFINED_G}# R\n- a\n`, 'g', [[2, 'x']]), 'stale-node');

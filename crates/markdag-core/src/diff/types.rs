@@ -228,7 +228,7 @@ pub struct NodeDiff {
     /// 後の 1 行目の文字。名前のないノードは空
     pub label: String,
     pub kind: NodeKind,
-    /// 件数に入れるか。足した・消えたのうち、名前のない入れ物だけ偽
+    /// 件数に入れるか。足した・消えたのうち、名前のないルートだけ偽
     pub counted: bool,
     /// 動いて中身も変わったら Moved
     pub status: NodeStatus,

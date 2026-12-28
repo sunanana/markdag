@@ -1,25 +1,20 @@
 // BOM (U+FEFF) で始まり、1 行目がリストの項目か見出しの文書で、行を足す・消す・移す操作 (addChild、addSibling、addSiblingBefore、
 // deleteNodes、moveNode) が、BOM のない同じ文書と同じに通ることのテスト。
-// - 書き換えたあとの原文は、先頭の BOM を 1 つまで除けば、BOM のない文書での結果と同じ。選ぶノードと名前の入力を開くノードも同じノード
-// - BOM は 1 行目の頭に 1 つだけ残る。例外は次の 2 つ
-//   - 新しく 1 行目になる行がタスクで、BOM を残すとタスクと読まれないときは、BOM を外して書き、知らせ bom-removed を添える
-//   - 本文にもともと U+FEFF が 2 つ以上続く行が 1 行目に上がったときは、数を減らさずにそのまま残す (減らすと図の形が変わる)
-// - 対象にしない文書 (BOM のすぐあとに frontmatter がある、BOM が 2 つ以上続く、1 行目が項目でも見出しでもない) の挙動は変えない
-// 公開の edit_source と parse_document だけを使う。操作の相手は、操作を当てる原文の解析の id と refText で指す
-// (1 行目にタスクの記号がある文書では、BOM の有無で refText が違う)。
+// - 書き換えたあとの原文は「BOM + BOM のない文書での結果」。選ぶノードと名前の入力を開くノード、知らせも同じ
+// - 書き換えで 1 行目に上がった行の頭に、もともと U+FEFF があっても、減らさない
+// 公開の edit_source と parse_document だけを使う。操作の相手は、操作を当てる原文の解析の id と refText で指す。
 // 関数名は `cargo test -p markdag-core edit_` で選ばれるよう edit_ で始める
 use markdag_core::edit::edit_source;
 use markdag_core::parse::parse_document;
 use markdag_core::types::{
-    EditNote, EditNoteCode, EditOp, EditReasonCode, EditRename, EditSelection, EditSourceResult,
-    LineSplice, NodeTarget, OutlineNode,
+    EditNote, EditOp, EditReasonCode, EditRename, EditSelection, EditSourceResult, LineSplice,
+    NodeTarget, OutlineNode,
 };
 
 // ---- 入出力の補助 ----
 
 const BOM: char = '\u{FEFF}';
 const NEW: &str = "新しいノード";
-const BOM_REMOVED: &str = "タスクの記号は文書の先頭の BOM (U+FEFF) のすぐあとでは読まれないので、文書の先頭の BOM を外しました";
 const TASK_MARKS: [&str; 5] = ["[ ]", "[/]", "[x]", "[X]", "[-]"];
 
 /// ノードの id と refText
@@ -149,14 +144,6 @@ fn with_bom(source: &str) -> String {
     format!("{BOM}{source}")
 }
 
-fn without_one_bom(text: &str) -> &str {
-    text.strip_prefix(BOM).unwrap_or(text)
-}
-
-fn leading_boms(text: &str) -> usize {
-    text.chars().take_while(|&c| c == BOM).count()
-}
-
 /// 名前とタスクの状態を除いたノードの形: id、親、行の範囲
 type NodeShape = (u32, Option<u32>, Option<(u32, u32)>);
 
@@ -174,61 +161,25 @@ fn ids(nodes: &[Named]) -> Vec<u32> {
     nodes.iter().map(|(id, _)| *id).collect()
 }
 
-fn bom_removed() -> EditNote {
-    EditNote {
-        code: EditNoteCode::BomRemoved,
-        count: 1,
-        message: BOM_REMOVED.to_string(),
-    }
-}
-
-/// 書き換えが 1 行目にするはずのこと
-#[derive(Clone, Copy)]
-struct FirstLine {
-    /// もとの 1 行目が 1 行目でなくなる (消す、移す、上に足す)。同じ字の別の行が上がるときも真
-    replaced: bool,
-    /// BOM を外して書く
-    bom_removed: bool,
-}
-
-/// BOM のある文書での結果 (bommed) が、BOM のない同じ文書での結果 (plain) と合わない所
-fn mismatch(source: &str, plain: &Outcome, bommed: &Outcome, first: FirstLine) -> Option<String> {
+/// BOM のある文書での結果 (bommed) が、BOM のない同じ文書での結果 (plain) と合わない所。
+/// replaced は、もとの 1 行目が 1 行目でなくなる (消す、移す、上に足す) か。同じ字の別の行が上がるときも真
+fn mismatch(source: &str, plain: &Outcome, bommed: &Outcome, replaced: bool) -> Option<String> {
     let (plain, bommed) = match (plain, bommed) {
         (Outcome::Edited(plain), Outcome::Edited(bommed)) => (plain, bommed),
         (plain, bommed) if plain == bommed => return None,
         (Outcome::Edited(_), other) => return Some(format!("通るはずが {other:?}")),
         (plain, bommed) => return Some(format!("{plain:?} のはずが {bommed:?}")),
     };
-    let text = &bommed.text;
-    if without_one_bom(text) != without_one_bom(&plain.text) {
-        return Some(format!("原文が {:?} のはずが {text:?}", plain.text));
-    }
-    let boms = usize::from(!first.bom_removed);
-    if leading_boms(text) != boms {
-        return Some(format!("先頭の BOM は {boms} つのはず: {text:?}"));
-    }
-    let mut notes = plain.notes.clone();
-    if first.bom_removed {
-        notes.push(bom_removed());
-    }
-    if bommed.notes != notes {
-        return Some(format!("知らせが {notes:?} のはずが {:?}", bommed.notes));
-    }
-    if ids(&bommed.select) != ids(&plain.select) {
-        return Some(format!(
-            "選ぶノードが {:?} のはずが {:?}",
-            plain.select, bommed.select
-        ));
-    }
-    let renames = |edited: &Edited| edited.rename.as_ref().map(|(id, _)| *id);
-    if renames(bommed) != renames(plain) {
-        return Some(format!(
-            "名前の入力を開くノードが {:?} のはずが {:?}",
-            plain.rename, bommed.rename
-        ));
+    let expected = Edited {
+        text: with_bom(&plain.text),
+        splices: bommed.splices.clone(),
+        ..plain.clone()
+    };
+    if *bommed != expected {
+        return Some(format!("{expected:?} のはずが {bommed:?}"));
     }
     for (id, name) in bommed.select.iter().chain(&bommed.rename) {
-        let read = name_of(text, *id);
+        let read = name_of(&bommed.text, *id);
         if *name != read {
             return Some(format!(
                 "返した refText {name:?} が、返した原文の解析 {read:?} と違う"
@@ -236,8 +187,8 @@ fn mismatch(source: &str, plain: &Outcome, bommed: &Outcome, first: FirstLine) -
         }
     }
     // 残る 1 行目の字が変わらなければ、差し替えに入れない (包みが原文の字のまま残す)
-    if !first.replaced
-        && text.split('\n').next() == source.split('\n').next()
+    if !replaced
+        && bommed.text.split('\n').next() == source.split('\n').next()
         && let Some(splice) = bommed
             .splices
             .iter()
@@ -435,7 +386,7 @@ fn all_ops(source: &str) -> Vec<(String, EditOp, bool)> {
     ops
 }
 
-/// 文書ごとに全部の操作を BOM の有無で当てて比べる。新しい 1 行目がタスクになるときだけ、BOM を外して書くはず
+/// 文書ごとに全部の操作を BOM の有無で当てて比べる
 fn assert_same_as_without_bom(sources: &[&str]) {
     let mut failures = Vec::new();
     let mut checked = 0;
@@ -451,19 +402,10 @@ fn assert_same_as_without_bom(sources: &[&str]) {
             all_ops(source).into_iter().zip(all_ops(&bommed))
         {
             let plain = outcome(source, &op);
-            let bom_removed = replaced
-                && matches!(&plain, Outcome::Edited(plain)
-                if nodes_of(&plain.text).iter().any(|node| {
-                    node.task.as_ref().is_some_and(|task| task.line == 0)
-                }));
-            let first = FirstLine {
-                replaced,
-                bom_removed,
-            };
             checked += 1;
             passed += usize::from(matches!(plain, Outcome::Edited(_)));
             let result = outcome(&bommed, &bommed_op);
-            if let Some(reason) = mismatch(&bommed, &plain, &result, first) {
+            if let Some(reason) = mismatch(&bommed, &plain, &result, replaced) {
                 failures.push(format!("{source:?} の {name}: {reason}"));
             }
         }
@@ -524,14 +466,10 @@ fn edit_bom_every_op_on_headings_matches_the_document_without_a_bom() {
     ]);
 }
 
-// ---- 新しい 1 行目がタスク: BOM を外して書く ----
+// ---- 新しい 1 行目がタスク ----
 
 #[test]
-fn edit_bom_is_removed_when_a_task_becomes_the_first_line() {
-    let first = FirstLine {
-        replaced: true,
-        bom_removed: true,
-    };
+fn edit_bom_stays_when_a_task_becomes_the_first_line() {
     let mut failures = Vec::new();
     let mut checked = 0;
     for mark in TASK_MARKS {
@@ -580,8 +518,7 @@ fn edit_bom_is_removed_when_a_task_becomes_the_first_line() {
             );
             let bommed = with_bom(&source);
             checked += 1;
-            if let Some(reason) = mismatch(&bommed, &plain, &outcome(&bommed, &op(&bommed)), first)
-            {
+            if let Some(reason) = mismatch(&bommed, &plain, &outcome(&bommed, &op(&bommed)), true) {
                 failures.push(format!("{mark} の {name}: {reason}"));
             }
         }
@@ -590,7 +527,7 @@ fn edit_bom_is_removed_when_a_task_becomes_the_first_line() {
 }
 
 #[test]
-fn edit_bom_every_op_on_tasks_removes_the_bom_only_when_a_task_becomes_the_first_line() {
+fn edit_bom_every_op_on_tasks_matches_the_document_without_a_bom() {
     assert_same_as_without_bom(&[
         "- [ ] a\n- [/] b\n- [x] c\n- [X] d\n- [-] e\n",
         "- [/] a\n    - [ ] a1\n- b\n- [-] c\n",
@@ -603,14 +540,10 @@ fn edit_bom_every_op_on_tasks_removes_the_bom_only_when_a_task_becomes_the_first
     ]);
 }
 
-// ---- 1 行目がタスクのまま変わらない: BOM は残る ----
+// ---- 1 行目がタスクのまま変わらない ----
 
 #[test]
 fn edit_bom_stays_when_the_task_on_the_first_line_stays() {
-    let first = FirstLine {
-        replaced: false,
-        bom_removed: false,
-    };
     let mut failures = Vec::new();
     let mut checked = 0;
     for mark in TASK_MARKS {
@@ -648,7 +581,7 @@ fn edit_bom_stays_when_the_task_on_the_first_line_stays() {
                 format!("- {mark} a\n    - b\n- c\n"),
                 3,
             ),
-            // 選ぶノードが 1 行目のノードになる (BOM のある原文では、記号が名前に出る形がある)
+            // 選ぶノードが 1 行目のノードになる
             (
                 "1 つ目の子を消す",
                 nested,
@@ -666,7 +599,7 @@ fn edit_bom_stays_when_the_task_on_the_first_line_stays() {
             );
             let bommed = with_bom(&source);
             checked += 1;
-            if let Some(reason) = mismatch(&bommed, &plain, &outcome(&bommed, &op(&bommed)), first)
+            if let Some(reason) = mismatch(&bommed, &plain, &outcome(&bommed, &op(&bommed)), false)
             {
                 failures.push(format!("{mark} の {name}: {reason}"));
             }
@@ -675,7 +608,7 @@ fn edit_bom_stays_when_the_task_on_the_first_line_stays() {
     assert_no_failures(&failures, checked);
 }
 
-// ---- 対象にしない文書: 挙動を変えない ----
+// ---- BOM のあとが frontmatter、段落、空行の文書と、BOM が 2 つ続く文書 ----
 
 fn select_only(text: &str, id: u32, name: &str) -> Outcome {
     kept(text, id, name, false)
@@ -711,26 +644,24 @@ fn assert_outcomes(source: &str, cases: Vec<(&str, EditOp, Outcome)>) {
 }
 
 #[test]
-fn edit_bom_before_frontmatter_leaves_the_unread_settings_alone() {
-    // BOM のせいで frontmatter は読まれていない (設定ではなく本文の字)。消したノードを指す行にも触らない
-    let source =
-        "\u{FEFF}---\nmarkdag:\n    relations:\n        depends: a --> b\n---\n# R\n- a\n- b\n";
-    assert_outcomes(
-        source,
-        vec![(
-            "a を消す",
-            delete(source, &[2]),
-            select_only(
-                "\u{FEFF}---\nmarkdag:\n    relations:\n        depends: a --> b\n---\n# R\n- b\n",
-                1,
-                "R",
-            ),
-        )],
+fn edit_bom_before_frontmatter_follows_the_settings() {
+    // BOM のあとの frontmatter も設定として読む。消したノードを指す行も消える
+    let list = "# R\n- a\n- b\n";
+    let settings = "---\nmarkdag:\n    relations:\n        depends: a --> b\n---\n";
+    let source = format!("{settings}{list}");
+    let plain = outcome(&source, &delete(&source, &[2]));
+    assert!(
+        matches!(&plain, Outcome::Edited(plain)
+            if !plain.text.contains("a --> b") && plain.notes.len() == 1),
+        "BOM のない文書での a を消す: {plain:?}"
     );
+    let bommed = with_bom(&source);
+    let result = outcome(&bommed, &delete(&bommed, &[2]));
+    assert_eq!(mismatch(&bommed, &plain, &result, false), None);
 }
 
 #[test]
-fn edit_bom_before_empty_frontmatter_fences_keeps_the_current_results() {
+fn edit_bom_before_empty_frontmatter_fences_stays() {
     // 1 (容器) / 2 a / 3 b / 4 c
     let source = "\u{FEFF}---\n---\n- a\n- b\n- c\n";
     assert_outcomes(
@@ -771,7 +702,7 @@ fn edit_bom_before_empty_frontmatter_fences_keeps_the_current_results() {
 }
 
 #[test]
-fn edit_bom_written_twice_keeps_the_current_results() {
+fn edit_bom_written_twice_stays() {
     // 1 (容器) / 2 A / 3 B / 4 C
     let source = "\u{FEFF}\u{FEFF}A\n===\n# B\n# C\n";
     assert_outcomes(
@@ -780,19 +711,19 @@ fn edit_bom_written_twice_keeps_the_current_results() {
             (
                 "A を消す",
                 delete(source, &[2]),
-                select_only("# B\n# C\n", 1, ""),
+                select_only("\u{FEFF}\u{FEFF}# B\n# C\n", 1, ""),
             ),
             (
                 "A の上",
                 add_sibling_before(source, 2),
-                select_and_rename("\u{FEFF}# 新しいノード\n\n\u{FEFF}A\n===\n# B\n# C\n", 2),
+                select_and_rename("\u{FEFF}\u{FEFF}# 新しいノード\n\nA\n===\n# B\n# C\n", 2),
             ),
         ],
     );
 }
 
 #[test]
-fn edit_bom_on_a_line_that_is_neither_item_nor_heading_keeps_the_current_results() {
+fn edit_bom_on_a_line_that_is_neither_item_nor_heading_stays() {
     // BOM だけの文書
     let source = "\u{FEFF}";
     assert_outcomes(
@@ -800,7 +731,7 @@ fn edit_bom_on_a_line_that_is_neither_item_nor_heading_keeps_the_current_results
         vec![(
             "ルートに子",
             add_child(source, 1),
-            select_and_rename("\u{FEFF}\n- 新しいノード", 1),
+            select_and_rename("\u{FEFF}- 新しいノード\n", 1),
         )],
     );
 
@@ -829,12 +760,13 @@ fn edit_bom_on_a_line_that_is_neither_item_nor_heading_keeps_the_current_results
                 (
                     "a を消す",
                     delete(source, &[2]),
-                    Outcome::Refused(EditReasonCode::StructureChanged),
+                    // 残った 1 つがルートになる
+                    select_only(&after("- b\n"), 1, "b"),
                 ),
                 (
                     "a を b の子へ",
                     move_to(source, 2, 3),
-                    Outcome::Refused(EditReasonCode::StructureChanged),
+                    select_only(&after("- b\n    - a\n"), 2, "a"),
                 ),
             ],
         );
@@ -884,67 +816,53 @@ fn edit_bom_with_a_stale_ref_text_is_refused_as_stale() {
     };
     refused("\u{FEFF}- a\n- b\n- c\n", stale(2.0, "古い名前"), 3);
     refused("\u{FEFF}- a\n- b\n- c\n", stale(9.0, "a"), 3);
-    // 図が読んでいるのは BOM のある原文なので、BOM のない文書での名前は古い指定
+    // BOM のすぐあとのタスクの記号は名前に入らない
     let source = "\u{FEFF}- [/] a\n- b\n- c\n";
-    assert_eq!(name_of(source, 2), "[/] a");
-    refused(source, stale(2.0, "a"), 3);
-}
-
-// ---- BOM を外すのは、新しい 1 行目がタスクのときだけ ----
-
-#[test]
-fn edit_bom_stays_when_only_a_later_name_is_read_differently() {
-    // 新しい 1 行目はバッククォートを含むフェンス風の行 (段落)。BOM が前にあるかで、後ろの項目の名前の読まれ方だけが変わる
-    let rest = "```x`\n\n- [X] b\n+ c\n";
-    let after = with_bom(rest);
-    assert_eq!(shape_of(rest), shape_of(&after));
-    assert_ne!(name_of(rest, 2), name_of(&after, 2), "例の前提");
-
-    let source = format!("\u{FEFF}- a\n  ~~~\n  ~~~\n{rest}");
-    let result = edited(&source, &delete(&source, &[2]));
-    assert_eq!(result.text, after);
-    assert_eq!(result.notes, []);
-    assert_eq!(result.select, [(1, String::new())]);
+    assert_eq!(name_of(source, 2), "a");
+    refused(source, stale(2.0, "[/] a"), 3);
 }
 
 // ---- 本文の U+FEFF が 1 行目に上がる ----
 
 #[test]
-fn edit_bom_in_the_body_that_reaches_the_first_line_is_used_as_the_bom() {
-    // 1 (ルート) / 2 a / 3 b / 4 c
-    let source = "\u{FEFF}- a\n  ---\n\u{FEFF}x\n\n- b\n+ c\n";
-    let result = edited(source, &delete(source, &[2]));
-    assert_eq!(result.text, "\u{FEFF}x\n\n- b\n+ c\n");
-    assert_eq!(result.notes, []);
-
-    // 続けて消しても、先頭の BOM は 1 つのまま。1 (ルート) / 2 A / 3 B / 4 C / 5 D
-    let source = "\u{FEFF}# A\n\u{FEFF}B\n===\n# C\n# D\n";
-    let result = edited(source, &delete(source, &[2]));
-    assert_eq!(result.text, "\u{FEFF}B\n===\n# C\n# D\n");
-    assert_eq!(result.notes, []);
-    let source = result.text;
-    let result = edited(&source, &delete(&source, &[2]));
-    assert_eq!(result.text, "\u{FEFF}# C\n# D\n", "続けて B を消す");
-    assert_eq!(result.notes, []);
+fn edit_bom_in_the_body_that_reaches_the_first_line_is_not_shortened() {
+    for (source, after) in [
+        // 1 (ルート) / 2 a / 3 b / 4 c / 5 d
+        (
+            "- a\n  ---\n\u{FEFF}x\n\n- b\n+ c\n+ d\n",
+            "\u{FEFF}x\n\n- b\n+ c\n+ d\n",
+        ),
+        // 1 (ルート) / 2 A / 3 B / 4 C / 5 D
+        (
+            "# A\n\u{FEFF}B\n===\n# C\n# D\n",
+            "\u{FEFF}B\n===\n# C\n# D\n",
+        ),
+    ] {
+        let plain = outcome(source, &delete(source, &[2]));
+        assert!(
+            matches!(&plain, Outcome::Edited(plain) if plain.text == after && plain.notes.is_empty()),
+            "{source:?}: {plain:?}"
+        );
+        let bommed = with_bom(source);
+        let result = outcome(&bommed, &delete(&bommed, &[2]));
+        assert_eq!(mismatch(&bommed, &plain, &result, true), None, "{source:?}");
+        // 続けて消すと、上がっていた行の U+FEFF は、文書の先頭の BOM として残る
+        let again = edited(&with_bom(after), &delete(&with_bom(after), &[2]));
+        let plain_again = edited(after, &delete(after, &[2]));
+        assert_eq!(again.text, with_bom(&plain_again.text), "{source:?}");
+    }
 }
 
 #[test]
-fn edit_bom_run_in_the_body_that_reaches_the_first_line_is_not_shortened() {
-    // 本文に 2 つ続く U+FEFF を減らすと、段落の行が項目に読まれて図の形が変わる。1 (ルート) / 2 a / 3 c / 4 d
-    let source = "\u{FEFF}- a\n  ---\n\u{FEFF}\u{FEFF}- b\n\n- c\n+ d\n";
-    let result = edited(source, &delete(source, &[2]));
-    assert_eq!(result.text, "\u{FEFF}\u{FEFF}- b\n\n- c\n+ d\n");
-    assert_eq!(result.notes, []);
-    let rest: Vec<(Option<u32>, String)> = nodes_of(&result.text)
-        .into_iter()
-        .map(|node| (node.parent, node.ref_text))
-        .collect();
-    assert_eq!(
-        rest,
-        [
-            (None, String::new()),
-            (Some(1), "c".to_string()),
-            (Some(1), "d".to_string())
-        ]
-    );
+fn edit_bom_in_the_body_that_would_become_a_mark_stays_below_a_blank_line() {
+    // 段落の行が 1 行目に上がると項目に読まれるので、空行を残して段落のままにする
+    for run in ["\u{FEFF}", "\u{FEFF}\u{FEFF}"] {
+        let source = format!("- a\n  ---\n{run}- b\n\n- c\n+ d\n");
+        for source in [source.clone(), with_bom(&source)] {
+            let bom = source.strip_suffix(source.trim_start_matches('\u{FEFF}'));
+            let written = edited(&source, &delete(&source, &[2])).text;
+            let expected = format!("{}\n{run}- b\n\n- c\n+ d\n", bom.unwrap_or_default());
+            assert_eq!(written, expected, "{source:?}");
+        }
+    }
 }

@@ -168,17 +168,13 @@ fn a_ghost_belongs_to_the_branch_of_its_parent() {
     assert_eq!(seen(&comparison, &[]).removed.len(), 4);
 }
 
+// 1 つの親の下に並ぶリストは、図では 1 つの並びなので、残像は、どのリストのものも親の開閉だけで隠れる
 #[test]
-fn closing_one_list_does_not_hide_the_ghosts_beside_it() {
+fn ghosts_in_any_list_are_hidden_with_their_parent() {
     let base = "# R\n\n## A\n\n- a\n- b\n- gone\n\n1. x\n2. y\n\n## B\n";
     let next = "# R\n\n## A\n\n- a\n- b\n\n1. x\n2. y\n\n## B\n";
     let comparison = compared(base, next);
     let nodes = &comparison.next.parsed.nodes;
-    let list_of = |name: &str| {
-        nodes[named(nodes, name) as usize - 1]
-            .parent
-            .expect("入れ物")
-    };
     let count = |folded: Vec<u32>| {
         let visibility = DiffVisibility {
             nodes: parents(nodes),
@@ -189,27 +185,19 @@ fn closing_one_list_does_not_hide_the_ghosts_beside_it() {
         assert_total(&comparison, &visible);
         (visible.visible, visible.hidden)
     };
-    assert_ne!(list_of("a"), list_of("1. x"));
-    // 残像は、並んでいたリストの入れ物の中にある。隣の入れ物を閉じても変わらない
-    assert_eq!(count(vec![list_of("1. x")]), (1, 0));
-    assert_eq!(count(vec![list_of("a")]), (0, 1));
+    assert_eq!(count(vec![named(nodes, "a")]), (1, 0));
+    assert_eq!(count(vec![named(nodes, "1. x")]), (1, 0));
+    assert_eq!(count(vec![named(nodes, "B")]), (1, 0));
     assert_eq!(count(vec![named(nodes, "A")]), (0, 1));
 
-    // 片方のリストが丸ごと消えたとき、残像は入れ物の中ではなく、見出しの下にある
+    // 片方のリストが丸ごと消えたもの
     let comparison = compared(base, "# R\n\n## A\n\n1. x\n2. y\n\n1) p\n2) q\n\n## B\n");
-    let nodes = &comparison.next.parsed.nodes;
-    let list = nodes[named(nodes, "1. x") as usize - 1]
-        .parent
-        .expect("入れ物");
-    let visibility = DiffVisibility {
-        nodes: parents(nodes),
-        folded: vec![list],
-        ..DiffVisibility::default()
-    };
-    let visible = visible_diff(&CountedDiff::from(&comparison.diff), &visibility);
-    assert_total(&comparison, &visible);
     assert_eq!(comparison.diff.summary.removed, 3);
-    assert_eq!(visible.closed, []);
+    assert_eq!(seen(&comparison, &["1. x"]).closed, []);
+    assert_eq!(
+        seen(&comparison, &["A"]).closed,
+        [branch(&comparison, "A", [2, 0, 0, 3])]
+    );
 }
 
 #[test]

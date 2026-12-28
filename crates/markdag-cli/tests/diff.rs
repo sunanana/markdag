@@ -87,6 +87,27 @@ fn json_numbers_follow_the_parse_command() {
     assert!(!text.contains("$number"), "{text}");
 }
 
+// 並んだリストのノードはなく、先頭の BOM は文書の中身ではないので、書き換えた項目だけが差分になる
+#[test]
+fn lists_side_by_side_and_a_bom_add_no_difference_of_their_own() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    write(dir.path(), "a.md", "- a\n\n1. b\n2. c\n");
+    write(dir.path(), "b.md", "\u{feff}- a\n\n1. b x\n2. c\n3. d\n");
+    let data = json_of(in_dir(dir.path(), &["a.md", "b.md", "--json"]));
+    let nodes = data["diff"]["nodes"].as_array().expect("ノードの差分");
+    let found: Vec<_> = nodes
+        .iter()
+        .map(|node| json!([node["id"], node["label"], node["status"]]))
+        .collect();
+    assert_eq!(
+        found,
+        [json!([3, "b x", "changed"]), json!([5, "d", "added"])]
+    );
+    write(dir.path(), "c.md", "\u{feff}- a\n\n1. b\n2. c\n");
+    let data = json_of(in_dir(dir.path(), &["a.md", "c.md", "--json"]));
+    assert_eq!(data["diff"]["nodes"], json!([]));
+}
+
 #[test]
 fn no_difference_is_told_and_exits_0() {
     markdag()

@@ -85,7 +85,19 @@ describe('replaceLeadingMark', () => {
     it('文字のままの記号は文字で差し替え、先頭に記号がなければ変えない', () => {
         expect(replaceLeadingMark('[ ] Task', 'done', icons)).toBe('[x] Task');
         expect(replaceLeadingMark('[x] Task', 'canceled', null)).toBe('[-] Task');
-        expect(replaceLeadingMark('<p>[ ] Task</p>', 'done', icons)).toBe('<p>[ ] Task</p>');
+        expect(replaceLeadingMark('Task [ ] x', 'done', icons)).toBe('Task [ ] x');
         expect(replaceLeadingMark('<svg data-s="todo"></svg> Task', 'done', null)).toBe('<svg data-s="todo"></svg> Task');
+    });
+
+    it('最初の段落の頭と、番号のあとの記号も、絵でも文字でも差し替える', () => {
+        const done = (mark: string): string => (mark === '[ ]' ? '[x]' : icons.done);
+        for (const mark of ['[ ]', icons.todo]) {
+            for (const head of ['<p>', '\n<p data-lines="2,3">', '1. ', '12. ', '<p>1. ', '\n<p data-lines="2,3">10. ']) {
+                expect(replaceLeadingMark(`${head}${mark} Task`, 'done', icons)).toBe(`${head}${done(mark)} Task`);
+            }
+            for (const head of ['<div>', '<p>a</p><p>', 'a 1. ', '<p>1. 2. ', '<p>1. a ']) {
+                expect(replaceLeadingMark(`${head}${mark} Task`, 'done', icons)).toBe(`${head}${mark} Task`);
+            }
+        }
     });
 });

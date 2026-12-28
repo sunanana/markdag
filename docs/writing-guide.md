@@ -75,20 +75,20 @@ markdag:
 
 Groups, tags, `$id`, details and milestones are extracted only when the frontmatter has the key `markdag`. A document whose frontmatter has only `title` (or no frontmatter) is drawn as a plain tree of its headings and list items, and `%group`, `#tag` and `$id` stay in the node as plain text. A `markdag:` key with no value is enough to turn extraction on, and it is not reported as a wrong type. The first-line rule of section 3 (only text and inline Markdown on the first line) also applies only then: without the key, the first line is read as ordinary Markdown, so raw HTML on it is interpreted and a block that starts on it (a heading, a blockquote) is read as a block.
 
-The frontmatter must start on the first line of the file with `---` and end with a line that is only `---`. Save the file without a byte order mark (U+FEFF): after one, the frontmatter is not recognized. In a document without frontmatter, a byte order mark is skipped and the first line is read as usual.
+The frontmatter must start on the first line of the file with `---` and end with a line that is only `---`. A byte order mark (U+FEFF) at the start of the file is skipped: the frontmatter and the first line after it are read as usual.
 
 ## 3. Notation in the body
 
-Nodes are headings and list items. The first line of a node (the heading text, or the first line of a list item) is its name: `markdag.relations`, `markdag.groups.*.members` and `markdag.branches` refer to it, matched exactly. The first line holds only text and inline Markdown that ends on that line (emphasis, strikethrough, `` `code` ``, links, `$math$`). Raw HTML on the first line is not interpreted: it is shown as the characters written. Blocks (tables, fenced code, HTML blocks, blockquotes, nested lists, headings) start on the second line or later (see "The first line of a node" in section 6).
+Nodes are headings and list items, and the tables, code blocks and images written directly under a heading (see "What becomes a node" below). The first line of a node (the heading text, or the first line of a list item) is its name: `markdag.relations`, `markdag.groups.*.members` and `markdag.branches` refer to it, matched exactly. The first line holds only text and inline Markdown that ends on that line (emphasis, strikethrough, `` `code` ``, links, `$math$`). Raw HTML on the first line is not interpreted: it is shown as the characters written. Blocks (tables, fenced code, HTML blocks, blockquotes, headings) start on the second line or later (see "The first line of a node" in section 6).
 
 | Notation | Where | Meaning |
 | --- | --- | --- |
 | `%name` | End of the first line of a heading or list item | Puts the node and all its descendants in group `name` |
 | `#key:value`, `#key` | End of the first line of a heading or list item | A tag on this node only: a key with a value, several values (`#key:a,b`), a value with spaces (`#key:"a b"`), a key in quotes (`#"api.version":2`), or no value (`#key`). Shown in the node as written, with quotes only where they are needed |
 | `$name` | End of the first line of a heading or list item | An id for the node, referenced as `$name` |
-| `> ...` | A blockquote inside a list item, from its second line on, or right under a heading | Details of the node, shown on click or hover instead of inside the node. With `details.display: always` they are shown inside the node, at the position where they are written (content written after the blockquote comes after it) |
+| `> ...` | A blockquote inside a list item, from its second line on (also after its children), or right under a heading | Details of the node, shown on click or hover instead of inside the node. With `details.display: always` they are shown inside the node, at the position where they are written (content written after the blockquote comes after it) |
 | `**...**` | The whole first line is one bold span | Marks the node as a milestone |
-| `[ ]`, `[/]`, `[x]`, `[-]` | Start of a list item or a heading (`- [ ] Name`, `## [/] Name`) | A task: `[ ]` open, `[/]` in progress, `[x]` done, `[-]` canceled. `[X]` is the same as `[x]`. Clicking the label moves the task to the next mark in `tasks.cycle` (by default `[ ]` and `[x]` alternate, and `[/]` and `[-]` are changed by editing the text), and so does clicking the details when they are shown inside the node (`details.display: always`). A click on a link, or inside a nested element that has its own control (a raw `<input>`, a button), does not change the task. See `tasks` below |
+| `[ ]`, `[/]`, `[x]`, `[-]` | Start of the text of a list item or a heading (`- [ ] Name`, `1. [/] Name`, `## [/] Name`), on the line of the marker, followed by a space or a tab | A task: `[ ]` open, `[/]` in progress, `[x]` done, `[-]` canceled. `[X]` is the same as `[x]`. Clicking the label moves the task to the next mark in `tasks.cycle` (by default `[ ]` and `[x]` alternate, and `[/]` and `[-]` are changed by editing the text), and so does clicking the details when they are shown inside the node (`details.display: always`). A click on a link, or inside a nested element that has its own control (a raw `<input>`, a button), does not change the task. See `tasks` below |
 | `:alias:` | Anywhere in the text of a node or its details, when the frontmatter has `markdag.icons` | A logo defined in `markdag.icons` (see `icons` in section 4), drawn in place of the mark |
 
 Rules:
@@ -104,7 +104,7 @@ Rules:
 - The diagram shows a tag with quotes only where they are needed: `#"owner":"alice"` is shown as `#owner:alice`, and `#path:a\b` as `#path:"a\\b"`.
 - A name made only of digits is not a mark: `Issue #123` and `%50` stay as text (`#"123"` is a tag). `C#` is not a tag because there is no space before `#`. Write `\%name` or `\#name` to keep a trailing mark as text.
 - A full-width space (U+3000) is not a separator. `Deploy　%backend` keeps the mark as text.
-- Details are a blockquote inside a list item (after its first line, before its children), or a blockquote right under a heading. Blank lines between the heading and the blockquote are allowed. A blockquote under a heading that comes after anything else (a paragraph, a list, a table, a code block, HTML, a thematic break, a heading) is dropped and does not become details. Blockquotes in a row are joined, and a line that continues a blockquote without `>` (a lazy continuation line) is part of the details.
+- Details are a blockquote inside a list item, at the indent of its text (anywhere after its first line, also after its children), or a blockquote right under a heading. Blank lines between the heading and the blockquote are allowed. A blockquote under a heading that comes after anything else (a paragraph, a list, a table, a code block, HTML, a thematic break, a heading) is dropped and does not become details. All the blockquotes of a list item are joined in the order they are written, and so are blockquotes in a row under a heading. A line that continues a blockquote without `>` (a lazy continuation line) is part of the details.
 
     ```markdown
     ## Design
@@ -116,8 +116,9 @@ Rules:
     ```
 
     `Design` has two lines of details, the second one written without `>`. `Screen design` has one.
-- Marks on the first line of a list's first item belong to that item only. This matters where the list is a node of its own: a document that is only a list (the list is the root), and a heading with two or more lists under it (each list is a node without a name that holds its items). `- Design %ui` followed by `- Build` puts `Design` and its descendants in group `ui`, not the whole list. The same goes for `#tag` and `$id`.
-- A milestone needs the entire first line in one bold span. `**Release** prep` and `**a** and **b**` are not milestones.
+- Marks belong to the item they are written on, not to the list. `- Design %ui` followed by `- Build` puts `Design` and its descendants in group `ui`, not `Build`. The same goes for `#tag` and `$id`.
+- A milestone needs the entire first line in one bold span. `**Release** prep` and `**a** and **b**` are not milestones. Blank lines in the list and lines below the name make no difference.
+- An item of a numbered list is never a milestone: `1. **Design**` is drawn as bold text without the mark.
 - A group is inherited by all descendants. There is no notation for putting a parent only in a group. A tag is not inherited: it belongs to the node it is written on.
 - A group with no entry in `markdag.groups` is shown as a text label (`%name`) without a color. A tag needs no definition; it is shown as written (`#owner:alice`, `#urgent`) next to the node text, unless the document changes `markdag.tags.display`.
 - Tag values are checked only for keys defined in `markdag.tags.keys` (see `types` and `tags` in section 4). Without a definition, any value is accepted.
@@ -135,6 +136,40 @@ Logo marks (`:alias:`):
 - Write `\:alias:` to keep it as text, anywhere in the line.
 - The mark is not part of the node's name. `## :github: Push` is referenced as `Push`, and the spaces around a mark are joined into one (`前 :github: 後` is named `前 後`). `**:rocket: Release**` is still a milestone.
 - An alias that is not in `markdag.icons` is reported as `icon-unknown` (warning) and shown as the text written. It is still left out of the name.
+
+### What becomes a node
+
+- What is written under a heading becomes its children, in the order it is written. List items, several lists, tables, code blocks, images and deeper headings can be mixed:
+
+    ```markdown
+    ## Build
+    - Frontend
+    - Backend
+
+    1. Freeze the API
+    2. Merge
+
+    | Service | Owner |
+    |---|---|
+    | API | Bob |
+
+    ### Release notes
+    - Draft
+    ```
+
+    `Build` has six children: `Frontend`, `Backend`, `1. Freeze the API`, `2. Merge`, the table and `Release notes`. `Draft` is under `Release notes`: what follows a deeper heading belongs to that heading.
+- A list is not a node. Its items are connected to the heading or the item that the list is under, also when there are several lists.
+- Several list markers can be on one line. In `- 1. Design`, the outer item holds nothing but a list, so it is not drawn: `1. Design` takes its place. It is the same when the outer marker (`-`) has a line of its own and the nested list starts on the next line. An outer item that has content of its own (a paragraph, a table, details, at the indent of its text) is drawn, as a node without a name, with the inner items as its children.
+- In `- 1. Design %ui`, the mark belongs to `1. Design`. Marks and the fold comment on the line of an outer item that is not drawn (`- %ui`, with the nested list from the next line) have no effect, and are reported as `mark-not-applied` (warning). Write them on an item or a heading that has a name.
+- A heading without text is not drawn when something is under it: its children are connected to the heading above. A heading with only marks (`## %ui`) is drawn, without a name, and its marks take effect: everything under it is in group `ui`.
+- An item without text and children, or a heading without text, marks and children, is a node without a name when it has siblings, and is not drawn when it is the only child (marks on such an item are reported as `mark-not-applied`).
+- In a document without headings, the list items, tables, code blocks and images at the top level are all under the root.
+
+Not drawn:
+
+- In a document with headings, everything before the first heading (lists, tables, code blocks and images too).
+- Paragraphs, thematic breaks and raw HTML blocks directly under a heading or at the top level. An image in a paragraph of its own is drawn. Inside a list item, all of these are shown as the content of the item.
+- Blockquotes directly under a heading or at the top level, except the details right under a heading. In a document without the `markdag` key, a blockquote right under a heading is not drawn either.
 
 ## 4. Frontmatter
 
@@ -179,7 +214,7 @@ markdag:
 
 - The text to match is the first line of the node without decoration, tags, `$id` and the task checkbox. `## **Release** $release` is matched by `Release`.
 - Only an exact match counts. A reference that is only the start of a node's name (`Rel` for `Release`) points at nothing: the line, the group membership or the branch start is not added, and a `warning` diagnostic `ref-prefix` lists every node it may have meant (`もしかして「Release」、「Relax」`).
-- A list item whose first line is empty has no name and cannot be matched by text: see "The first line of a node" in section 6.
+- When the text of a list item starts on the line below its marker (`-`, then `  Design`), that line is the name to match (`Design`). A list item with no text to take a name from (an empty item, or an empty first line followed by a block such as a table) cannot be matched by text: see "The first line of a node" in section 6.
 - If the same text appears on several nodes, the reference is an error (`ref-ambiguous`). Write `Parent/Name`, or put a `$id` on the node. Prefer `$id` for nodes that many relations point at, and in documents that will grow: adding a node later can make a text reference ambiguous.
 - Matching is case-sensitive. Runs of half-width spaces are treated as one.
 - `/` in a selector is the path separator. For a node named `CI/CD` write `CI\/CD` or `"CI/CD"`. For a node whose name starts with `$` write `\$100 budget`. For a node whose name starts with `(` write `\(draft)`. A name with raw HTML usually contains `/` (`</b>`), so quote it: `"<b>重要</b> 作業"`.
@@ -491,7 +526,7 @@ The other keys under `markdag`:
     ```
 
     `Design`, `Build` and `Frontend` start closed. Opening `Design` shows `Screens` open.
-- Write the comment at the end of the node's first line, after the text and before the marks (`## Build <!-- markdag: foldAll --> %backend $build`): marks written before it stay in the name as text. The comment is not shown and is not part of the name (`## Design <!-- markdag: fold -->` is named `Design`). In a list with blank lines between its items, a comment at the end of an item's first line is not read; write it on its own line under the first line instead.
+- Write the comment at the end of the node's first line, after the text and before the marks (`## Build <!-- markdag: foldAll --> %backend $build`): marks written before it stay in the name as text. The comment is not shown and is not part of the name (`## Design <!-- markdag: fold -->` is named `Design`).
 - Like `initialExpandLevel`, the comments set only the first view. Unlike it, they are read in a document without the `markdag` key too.
 
 ## 5. YAML pitfalls
@@ -516,7 +551,7 @@ When the frontmatter fails to parse as YAML, all of it is ignored, including eve
 - A relation from a node to one of its ancestors is a cycle, because the tree already has lines from parent to child. `X/* --> X` is the common case.
 - A top-level node (a direct child of the root) that is the target of any relation loses its line from the root. This is intended: the node is positioned after its predecessors instead.
 - A relation that duplicates a tree line or an earlier relation is skipped with a `duplicate-edge` warning.
-- The first line of a node. The name of a node is its first line: the heading text, or the first line of a list item, without inline decoration (`## **Release**` is `Release`). Raw HTML on the first line is shown as the characters written and is part of the name as written (`- 名前 <!-- メモ -->` is named `名前 <!-- メモ -->`, `- a<br>b` is `a<br>b`). A first line that looks like the start of a block (a table row `| … |`, a fence ```` ``` ````, an HTML block `<div>`, a blockquote `>`, a nested list marker `- - a`, a heading `- # a`) is also shown as text, reports `block-on-first-line` (warning), and the lines below it are read on their own. A mark at the end of the first line (`$id`, `%name`, `#key`) is always read. Write blocks from the second line on, under a label or under an empty first line. The label is the whole name: it is not joined with the text of the block. Only a list item whose first line is empty has no name; it cannot be referenced by text, but it is still included in `X/*` and `X/**`, and a `$id` on the first line names it. A table or code block directly under a heading is a node without a name too. When a reference fails and its text is inside such a node, the `ref-not-found` hint says so.
+- The first line of a node. The name of a node is its first line: the heading text, or the first line of a list item, without inline decoration (`## **Release**` is `Release`). When the text of an item starts on the line below its marker (`-`, then `  Design`), the name is that line. The name of an item in an ordered list includes its number: `1. Design` is referenced as `1. Design`, not as `Design`. The number is the one the diagram shows, counted from the first number of the list (`1. a`, `1. b` are named `1. a` and `2. b`). Blank lines between the items do not change the names. Raw HTML on the first line is shown as the characters written and is part of the name as written (`- 名前 <!-- メモ -->` is named `名前 <!-- メモ -->`, `- a<br>b` is `a<br>b`). A first line that looks like the start of a block (a table row `| … |`, a fence ```` ``` ````, an HTML block `<div>`, a blockquote `>`, a heading `- # a`, a thematic break `- ***`, or 5 or more spaces after the marker, which Markdown reads as code) is also shown as text, reports `block-on-first-line` (warning), and the lines below it are read on their own. That line is then the name, so renaming the node in the diagram replaces it. Only in a document without the `markdag` key, where the line starts a block, does renaming keep the block and write the name above it. A mark at the end of the first line (`$id`, `%name`, `#key`) is always read. Write blocks from the second line on, under a label or under an empty first line. The label is the whole name: it is not joined with the text of the block. A list item has no name when there is no text to take it from: the first line is empty and a block follows, or the first line is only an image or a logo (in an ordered list, an item with only an image or a logo is named by its number alone, `1.`). It cannot be referenced by text, but it is still included in `X/*` and `X/**`, and a `$id` on the first line names it. A table or code block directly under a heading is a node without a name too. When a reference fails and its text is inside such a node, the `ref-not-found` hint says so.
 
 ```markdown
 - Summary table $sum
@@ -529,7 +564,6 @@ When the frontmatter fails to parse as YAML, all of it is ignored, including eve
 ```
 
   `Summary table` (or `$sum`) references the first node, `$note` the second (its first line is empty), and `"<b>Important</b> task"` (quoted because of the `/`) or `$important` the third, which shows `<b>Important</b> task` as text. `Item` and `Read this first` do not reference anything.
-- Under one heading, do not mix list items with deeper headings. When a heading has list items and is then followed by a deeper heading, the parser drops those list items without a diagnostic. Give the list its own subheading.
 
 ## 7. Not supported
 

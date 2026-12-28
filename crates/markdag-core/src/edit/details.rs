@@ -1,34 +1,31 @@
 // 原文なし。
-// 詳細の書き換え (setDetails)。項目の詳細は 1 行目のあと最初の子の前にある引用、見出しの詳細は見出しのすぐ下 (空行だけをはさんでよい) の引用で、
-// どちらも引用の中の怠惰な続きの行 (行頭に > のない続きの行) を含む。入力を改行で行に分け、先頭と末尾の空の行を外して、
-// 行ごとに `> ` で書く (空の行は `>` だけ。項目は子の項目の字下げ、見出しは字下げなし)。書いてある詳細の行があれば怠惰な続きの行ごと全部を外し、
-// 最初の詳細の行の位置に書く (中身が今と同じでも、怠惰な続きの行があれば > 付きで書き直す)。なければ、項目は 1 行目とそれに続く同じ段落の行のあと、最初の子の前に入れ、見出しは見出しの行
-// (下線の見出しは下線の行) のすぐ次に入れて、そのすぐ次の行が空でなければ空行を 1 つはさむ (次の段落が引用の続きに読まれないように)。
-// 空の入力は詳細の行を外し、重なった空行を詰める。容器と行のないルート、表とコードと画像は断る。
+// 詳細の書き換え (setDetails)。項目の詳細は項目の直下の引用 (子の後ろのものも)、見出しの詳細は見出しのすぐ下 (空行だけをはさんでよい) の引用で、
+// どちらも引用の中の怠惰な続きの行 (行頭に > のない続きの行) を含む。どの行が引用かは解析が渡す (コードの中の > は引用ではない)。
+// 入力を改行で行に分け、先頭と末尾の空の行を外して、行ごとに `> ` で書く (空の行は `>` だけ)。
+// 書いてある詳細の行があれば怠惰な続きの行ごと全部を外し、最初の詳細の行の位置に書く (中身が今と同じでも、怠惰な続きの行があれば > 付きで書き直す)。
+// なければ、項目は最初の段落のあと (段落がなければ、最後のブロックのあとに空行をはさんで) に、見出しは見出しの行 (下線の見出しは下線の行) の
+// すぐ次に入れる。字下げは、項目は子の項目の字下げで、子の後ろに書くときは項目の内容の桁 (深いと子の中身に読まれる)、見出しは字下げなし。
+// 書いた引用か、引用を外した所の上の行に、すぐ下の行が続けて読まれるなら、空行を 1 つはさむ。見出しに足すときは、次の行が空でなければいつもはさむ。
+// 空の入力は詳細の行を外し、重なった空行を詰める。ただ 1 つの中身だった詳細を外すと、子を持つ項目は図から消え、中の最初の項目を選ぶ。
+// 行のないルート、表とコードと画像は断る。
 // markdag キーのない文書は、書き換えが要るときだけ markdag: を足してから書く (詳細は markdag キーのある文書でだけ抜き出されるため)。
 // 書いたあとの原文を解析し直し、本文の形が変わらず、詳細がねらいの文字と、書いた行の引用 1 つに読まれることを確かめる。
-use std::ops::Range;
-use std::sync::LazyLock;
-
-use regex::Regex;
-
 use super::blocks::ParsedSource;
+use super::body::{BodyEdit, finish};
+use super::cutting::is_bare_marker;
+use super::first_line::below_marker;
 use super::frontmatter::Marking;
 use super::lines::{LinePlan, carriage_of, collapse_blank_runs, cut_lines, is_blank};
 use super::names::input_lines;
-use super::shape::{Indentation, LineShape, nested_shape};
-use super::verify::{Expectation, keeps_structure, target_of};
+use super::refs::Follow;
+use super::shape::{Indentation, LineShape, content_indent, nested_shape};
+use super::verify::{Correspondence, Expectation, keeps_structure, target_of};
 use super::{STALE_NODE, STRUCTURE_CHANGED, refused, unchanged};
 use crate::model::util::js_trim;
+use crate::parse::joins_above;
 use crate::types::{
-    EditReasonCode, EditSelection, EditSourceResult, NodeKind, NodeTarget, OutlineNode,
+    EditReasonCode, EditSelection, EditSourceResult, LineRange, NodeKind, NodeTarget, OutlineNode,
 };
-
-// 解析が詳細として抜き出した引用ブロックの行の範囲 (data-lines は 0 始まりで終わりを含まない、原文の行)
-static DETAILS_QUOTE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"<blockquote data-lines="([0-9]+),([0-9]+)" class="mdag-details">"#)
-        .expect("固定の正規表現")
-});
 
 /// 見出しか項目の詳細を text にする (空なら詳細を外す)。選ぶのは同じノード
 pub(super) fn set_details(source: &str, target: &NodeTarget, text: &str) -> EditSourceResult {
@@ -43,10 +40,10 @@ pub(super) fn set_details(source: &str, target: &NodeTarget, text: &str) -> Edit
                 "表、コード、画像のノードは詳細を持てないので、詳細を書けません",
             );
         }
-        NodeKind::List | NodeKind::Root => {
+        NodeKind::Root => {
             return refused(
                 EditReasonCode::NoSourceLine,
-                "このノードは原文に自分の行を持たない (リストの入れ物か、行のないルート) ので、詳細を書けません",
+                "このノードは原文に自分の行を持たない (行のないルート) ので、詳細を書けません",
             );
         }
         NodeKind::Heading | NodeKind::Item => {}
@@ -58,10 +55,30 @@ pub(super) fn set_details(source: &str, target: &NodeTarget, text: &str) -> Edit
     if before.details_of(node) == aim && !before.has_lazy_detail_lines(node) {
         return unchanged(EditReasonCode::NothingToChange, "詳細が今と同じです");
     }
-    let marking = if before.parsed.extracted {
+    // markdag: を足すと 1 行目は文字に読まれるので、そこから始まるブロックは、中身が変わらないよう次の行へ移しておく
+    let mut settled = LinePlan::new(&before.lines);
+    let moved = (!before.parsed.extracted)
+        .then(|| below_marker(&before, node))
+        .flatten();
+    if let Some(moved) = &moved {
+        moved.apply(&mut settled);
+    }
+    let settled_text = moved.as_ref().map(|_| settled.text());
+    let source = settled_text.as_deref().unwrap_or(source);
+    // 置き換えてよいのは、今の詳細の行だけ
+    let old_rows: Vec<u32> = before
+        .detail_lines(node)
+        .into_iter()
+        .filter_map(|line| u32::try_from(settled.position_of(line)?).ok())
+        .collect();
+    let unmarked = ParsedSource::read(source);
+    let Some(node) = unmarked.node(node.id) else {
+        return refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED);
+    };
+    let marking = if unmarked.parsed.extracted {
         None
     } else {
-        match Marking::of(source, &before) {
+        match Marking::of(source, &unmarked, &[node]) {
             Ok(marking) => Some(marking),
             Err(result) => return result,
         }
@@ -72,33 +89,60 @@ pub(super) fn set_details(source: &str, target: &NodeTarget, text: &str) -> Edit
     let marked = ParsedSource::read(marked_text);
     let id = match &marking {
         Some(marking) => marking
-            .ids(&before, &marked, &[node])
+            .ids(&unmarked, &marked, &[node])
             .and_then(|ids| ids.first().copied()),
         None => Some(node.id),
     };
     let Some(node) = id.and_then(|id| marked.node(id)) else {
         return refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED);
     };
-    let (plan, written) = match details_plan(&marked, node, &rows, carriage_of(marked_text)) {
-        Some(planned) => planned,
-        None => return refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED),
+    // markdag: を足すと、コードの中の > の行も引用に読まれることがあるので、足したあとの木の詳細の行は使わない
+    let quoted = match &marking {
+        Some(marking) => old_rows
+            .into_iter()
+            .filter_map(|line| u32::try_from(marking.plan.position_of(line)?).ok())
+            .collect(),
+        None => old_rows,
     };
-    let selected = match verified(&marked, &plan, node.id, aim.as_deref(), written) {
-        Ok(selected) => selected,
+    let Some((plan, written)) =
+        details_plan(&marked, node, &quoted, &rows, carriage_of(marked_text))
+    else {
+        return refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED);
+    };
+    let text = plan.text();
+    let aim = Aim {
+        id: node.id,
+        details: aim,
+        kept: marked
+            .detail_lines(node)
+            .into_iter()
+            .filter(|line| !quoted.contains(line))
+            .collect(),
+    };
+    let (correspondence, selected) = match verified(&marked, &plan, &text, &aim, written) {
+        Ok(verified) => verified,
         Err(result) => return result,
     };
+    let Some(marking) = &marking else {
+        let edit = BodyEdit {
+            plan,
+            text,
+            correspondence,
+            selected,
+            rename: false,
+            follow: Follow::default(),
+        };
+        return finish(&marked, Ok(edit));
+    };
+    // markdag キーのなかった文書に参照はないので、本文だけを書き換える
+    let after = ParsedSource::read(&text);
     EditSourceResult::Edited {
-        splices: marking.as_ref().map_or_else(
-            || plan.splices(),
-            |marking| marking.plan.then(&plan).splices(),
-        ),
+        splices: settled.then(&marking.plan.then(&plan)).splices(),
         select: EditSelection::Nodes {
-            nodes: vec![selected],
+            nodes: after.node(selected).map(target_of).into_iter().collect(),
         },
         rename: None,
-        notes: marking
-            .as_ref()
-            .map_or_else(Vec::new, |marking| marking.notes(&before)),
+        notes: marking.notes(&unmarked),
     }
 }
 
@@ -113,67 +157,22 @@ fn detail_rows(text: &str) -> Vec<&str> {
     rows[first..=last].to_vec()
 }
 
-// 詳細の行を書いた行の列と、書いた引用の行の位置 (書き換えたあとの行の添字。詳細を外したときは None)。
-// 行の字下げは、項目は子の項目の字下げ (入れ子の幅、タブを使う文書は 4 桁ごとのタブ)、見出しは字下げなし
+// 詳細の行を書いた行の列と、書いた引用の行の位置 (書き換えたあとの行の添字。詳細を外したときは None)
+// quoted は、置き換える今の詳細の行
 fn details_plan<'a>(
     read: &'a ParsedSource<'a>,
     node: &OutlineNode,
+    quoted: &[u32],
     rows: &[&str],
     carriage: &str,
-) -> Option<(LinePlan<'a>, Option<Range<u32>>)> {
-    let heading = read.kind_of(node) == NodeKind::Heading;
-    let indent = if heading {
-        String::new()
-    } else {
-        let Some(LineShape::Item { indent, .. }) = nested_shape(read, node, &Indentation::of(read))
-        else {
-            return None;
-        };
-        indent
-    };
-    let mut written: Vec<String> = rows
-        .iter()
-        .map(|row| {
-            if row.is_empty() {
-                format!("{indent}>{carriage}")
-            } else {
-                format!("{indent}> {row}{carriage}")
-            }
-        })
-        .collect();
-    let original = &read.lines;
-    let quoted = read.detail_lines(node);
+) -> Option<(LinePlan<'a>, Option<LineRange>)> {
     let Some(&first) = quoted.first() else {
-        // 詳細がなければ、項目は 1 行目とそれに続く同じ段落の行のあと、最初の子の前に入れ、見出しは見出しの行のすぐ次に入れる
-        let at = if heading {
-            node.lines.as_ref()?.end as usize
-        } else {
-            details_position(read, node)?
-        };
-        let mut plan = LinePlan::new(original);
-        let range = span(at, written.len());
-        // 見出しのすぐ次の行が空でなければ、空行を 1 つはさむ (段落などが引用の続きに読まれないように)
-        if heading && plan.line(at).is_some_and(|line| !is_blank(line)) {
-            written.push(carriage.to_string());
-        }
-        if at == plan.len() {
-            // 改行で終わらない文書の末尾: 前の最後の行に \r を足し、書く最後の行には付けない (単独の \r を作らない)
-            if let Some(last) = written.last_mut()
-                && last.ends_with('\r')
-            {
-                last.pop();
-            }
-            let previous = plan.line(at - 1)?.to_string();
-            if !carriage.is_empty() {
-                plan.rewrite(at - 1, format!("{previous}{carriage}"));
-            }
-        }
-        plan.insert(at, written);
-        return Some((plan, Some(range)));
+        return inserted(read, node, rows, carriage);
     };
+    let original = &read.lines;
     // 外す行: 詳細の行と、2 つ以上の引用ブロックに分かれた詳細の間の空行 (間が空行だけのもの)
     let mut removed = vec![false; original.len()];
-    for index in &quoted {
+    for index in quoted {
         removed[*index as usize] = true;
     }
     for pair in quoted.windows(2) {
@@ -185,10 +184,51 @@ fn details_plan<'a>(
             removed[between].fill(true);
         }
     }
-    if written.is_empty() {
-        // 詳細を外す: 重なった空行を詰める (文書の終わり方は消すときの規則で保つ)
-        return Some((cut_lines(original, &removed), None));
+    // 印だけの行のすぐ下の詳細を外すときは、あとの空行も外す。印だけの行の次が空行だと、中身が項目から外れる
+    let bare = node.lines.as_ref().filter(|lines| {
+        let marker_line = original.get(lines.start as usize);
+        rows.is_empty()
+            && first == lines.start + 1
+            && marker_line.is_some_and(|line| is_bare_marker(line))
+    });
+    if let Some(lines) = bare {
+        for index in first as usize..lines.end as usize {
+            if !(removed[index] || is_blank(original[index])) {
+                break;
+            }
+            removed[index] = true;
+        }
     }
+    // 外した所の上の行に、下の行が続けて読まれるなら、外す行の 1 つを空行にして残す
+    let kept_blank: Vec<usize> = runs(&removed)
+        .filter(|run| run.start != first as usize || (rows.is_empty() && bare.is_none()))
+        .filter(|run| {
+            let above = run.start.checked_sub(1).and_then(|at| original.get(at));
+            above.is_some_and(|line| !is_blank(line)) && continues(read, node, run.end, true)
+        })
+        .map(|run| run.start)
+        .collect();
+    for &index in &kept_blank {
+        removed[index] = false;
+    }
+    let blank_out = |plan: &mut LinePlan<'_>| {
+        for &index in &kept_blank {
+            let at = u32::try_from(index)
+                .ok()
+                .and_then(|index| plan.position_of(index));
+            if let Some(at) = at {
+                plan.rewrite(at, carriage.to_string());
+            }
+        }
+    };
+    if rows.is_empty() {
+        // 詳細を外す: 重なった空行を詰める (文書の終わり方は消すときの規則で保つ)
+        let mut plan = cut_lines(original, &removed);
+        blank_out(&mut plan);
+        return Some((plan, None));
+    }
+    let mut written = quote_rows(read, node, first, rows, carriage)?;
+    let count = written.len();
     // 書いてある詳細の行を全部外し、最初の詳細の行の位置に書く。外した所をはさんで重なった空行は詰める
     removed[first as usize] = false;
     collapse_blank_runs(original, &mut removed);
@@ -199,12 +239,16 @@ fn details_plan<'a>(
         *last = false;
     }
     let ends_changed = removed.last() == Some(&true) || first as usize + 1 == original.len();
+    let below = (first as usize + 1..original.len()).find(|&index| !removed[index]);
+    if below.is_some_and(|below| continues(read, node, below, false)) {
+        written.push(carriage.to_string());
+    }
     let mut plan = LinePlan::new(original);
+    blank_out(&mut plan);
     for index in (0..original.len()).rev().filter(|index| removed[*index]) {
         plan.remove(index, 1);
     }
     let at = first as usize;
-    let range = span(at, written.len());
     plan.remove(at, 1);
     let end = at + written.len();
     plan.insert(at, written);
@@ -221,87 +265,227 @@ fn details_plan<'a>(
             plan.rewrite(last, content);
         }
     }
+    Some((plan, Some(span(at, count))))
+}
+
+// 詳細のないノードに詳細を書いた行の列と、書いた引用の行の位置
+fn inserted<'a>(
+    read: &'a ParsedSource<'a>,
+    node: &OutlineNode,
+    rows: &[&str],
+    carriage: &str,
+) -> Option<(LinePlan<'a>, Option<LineRange>)> {
+    let (line, apart) = details_position(read, node)?;
+    let mut written = quote_rows(read, node, line, rows, carriage)?;
+    let mut at = line as usize;
+    let quote = at + usize::from(apart);
+    let range = span(quote, written.len());
+    // 見出しの詳細は、次の行が何でも空行で分ける
+    let parted = match read.kind_of(node) {
+        NodeKind::Heading => read.lines.get(at).is_some_and(|line| !is_blank(line)),
+        _ => continues(read, node, at, false),
+    };
+    if parted {
+        written.push(carriage.to_string());
+    }
+    if apart {
+        written.insert(0, carriage.to_string());
+    }
+    let mut plan = LinePlan::new(&read.lines);
+    at = at.min(plan.len());
+    if at == plan.len() {
+        // 改行で終わらない文書の末尾: 前の最後の行に \r を足し、書く最後の行には付けない (単独の \r を作らない)
+        if let Some(last) = written.last_mut()
+            && last.ends_with('\r')
+        {
+            last.pop();
+        }
+        let previous = plan.line(at.checked_sub(1)?)?.to_string();
+        if !carriage.is_empty() {
+            plan.rewrite(at - 1, format!("{previous}{carriage}"));
+        }
+    }
+    plan.insert(at, written);
     Some((plan, Some(range)))
 }
 
-// 項目の詳細を足す位置: 1 行目と、それに続く同じ段落の行 (空でなく、フェンスの書き始めでない行) のあと。最初の子の前で止まる
-fn details_position(read: &ParsedSource<'_>, node: &OutlineNode) -> Option<usize> {
-    let start = node.lines.as_ref()?.start;
-    let limit = read.children_start(node);
-    let mut at = start + 1;
-    while at < limit
-        && read
-            .lines
-            .get(at as usize)
-            .is_some_and(|line| !is_blank(line))
-        && !read.is_fence_line(at)
-    {
-        at += 1;
+// 詳細のないノードに、詳細を足す行と、その前に空行をはさむか
+fn details_position(read: &ParsedSource<'_>, node: &OutlineNode) -> Option<(u32, bool)> {
+    let lines = node.lines.as_ref()?;
+    if read.kind_of(node) == NodeKind::Heading {
+        return Some((lines.end, false));
     }
-    Some(at as usize)
+    let head = read.head_of(node);
+    if let Some(end) = head.text_end {
+        return Some((end, false));
+    }
+    if let Some(end) = head.body_end {
+        return Some((read.filled_end(lines.start, end), !head.hollow));
+    }
+    if !head.hollow {
+        // HTML だけの中身は、読んだ木に行を持たない。印だけの行のすぐ下は、空行をはさむと項目の中身でなくなる
+        // 子が、図に出ない項目の中にあることもある
+        let children = read.children_start(node);
+        let items = (lines.start + 1..children).find(|&line| read.has_items(line..line + 1));
+        let end = read.filled_end(lines.start, items.unwrap_or(children));
+        let is_below_marker = end.checked_sub(1).is_some_and(|above| {
+            let line = read.lines.get(above as usize);
+            line.is_some_and(|line| is_bare_marker(line)) && read.has_items(above..end)
+        });
+        return Some((end, !is_below_marker));
+    }
+    // 中身がなければ 1 行目のあと。続く空でない行は、参照の定義
+    let end = (lines.start + 1..lines.end)
+        .find(|&line| {
+            read.lines
+                .get(line as usize)
+                .is_none_or(|text| is_blank(text))
+                || read.has_items(line..line + 1)
+        })
+        .unwrap_or_else(|| lines.end.max(lines.start + 1));
+    Some((end, false))
 }
 
-fn span(at: usize, count: usize) -> Range<u32> {
+// 詳細の字を、line の行に書く引用の行にしたもの
+fn quote_rows(
+    read: &ParsedSource<'_>,
+    node: &OutlineNode,
+    line: u32,
+    rows: &[&str],
+    carriage: &str,
+) -> Option<Vec<String>> {
+    let start = node.lines.as_ref()?.start;
+    let indent = if read.kind_of(node) == NodeKind::Heading {
+        String::new()
+    } else if read.head_of(node).holds_item || read.has_items(start + 1..line) {
+        content_indent(read, node)?
+    } else {
+        match nested_shape(read, node, &Indentation::of(read))? {
+            LineShape::Item { indent, .. } => indent,
+            LineShape::Heading { .. } => return None,
+        }
+    };
+    let rows = rows.iter().map(|row| {
+        let space = if row.is_empty() { "" } else { " " };
+        format!("{indent}>{space}{row}{carriage}")
+    });
+    Some(rows.collect())
+}
+
+// at の行が、すぐ上に引用か、引用を外して残った行が来ると、それに続けて読まれるか。
+// bare は、上が引用でなく、残った行 (段落でありうる) のとき
+fn continues(read: &ParsedSource<'_>, node: &OutlineNode, at: usize, bare: bool) -> bool {
+    let Some(line) = read.lines.get(at).filter(|line| !is_blank(line)) else {
+        return false;
+    };
+    let Ok(index) = u32::try_from(at) else {
+        return false;
+    };
+    let text = line.trim_matches([' ', '\t', '\r']);
+    // 残った行が見出しか、下の行が次の項目なら、続かない
+    let is_next_item = || {
+        read.has_items(index..index + 1)
+            && node.lines.as_ref().is_none_or(|lines| index >= lines.end)
+    };
+    if text.starts_with('>')
+        || (bare && (read.kind_of(node) == NodeKind::Heading || is_next_item()))
+    {
+        return false;
+    }
+    joins_above(if bare { "x" } else { "> x" }, text)
+}
+
+// 真の並びの範囲
+fn runs(marked: &[bool]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let start = next + marked.get(next..)?.iter().position(|marked| *marked)?;
+        let rest = &marked[start..];
+        let end = start
+            + rest
+                .iter()
+                .position(|marked| !*marked)
+                .unwrap_or(rest.len());
+        next = end;
+        Some(start..end)
+    })
+}
+
+fn span(at: usize, count: usize) -> LineRange {
     let start = u32::try_from(at).unwrap_or(u32::MAX);
-    start..start.saturating_add(u32::try_from(count).unwrap_or(u32::MAX))
+    LineRange {
+        start,
+        end: start.saturating_add(u32::try_from(count).unwrap_or(u32::MAX)),
+    }
+}
+
+// 詳細を書くノードと、書いたあとの詳細
+struct Aim {
+    id: u32,
+    // 書いた詳細。外したときは None
+    details: Option<String>,
+    // 書き換えない引用の行 (書き換える前の行)。1 行目から次の行へ移した引用は、中身のまま残る
+    kept: Vec<u32>,
 }
 
 // 書き換えたあとの原文を解析し直し、本文の形 (ノードの数、親子、名前、種類) が変わらず、そのノードの詳細がねらいの文字に読まれ、
-// 解析が詳細として抜き出す引用が書いた行のちょうど 1 つ (詳細を外したときはなし) か。通れば、そのノードを指すもの
+// 解析が詳細として抜き出す引用が書いた行のちょうど 1 つ (詳細を外したときはなし) か。詳細を外して図に出なくなったノードは、
+// 代わりのノードを選ぶ。通れば、書き換える前と後のノードの対応と、選ぶノード
 fn verified(
     before: &ParsedSource<'_>,
     plan: &LinePlan<'_>,
-    id: u32,
-    aim: Option<&str>,
-    written: Option<Range<u32>>,
-) -> Result<NodeTarget, EditSourceResult> {
-    let text = plan.text();
-    let after = ParsedSource::read(&text);
-    let Some(correspondence) =
-        keeps_structure(before, &after, &plan.splices(), &Expectation::default())
-    else {
-        return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
+    text: &str,
+    aim: &Aim,
+    written: Option<LineRange>,
+) -> Result<(Correspondence, u32), EditSourceResult> {
+    let after = ParsedSource::read(text);
+    let id = aim.id;
+    let expectation = Expectation {
+        detailed: Some(id),
+        without_details: aim.details.is_none().then_some(id),
+        ..Expectation::default()
     };
-    let Some(node) = correspondence
-        .new_id(id)
-        .and_then(|new_id| after.node(new_id))
-    else {
-        return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
+    let changed = || refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED);
+    let correspondence =
+        keeps_structure(before, &after, &plan.splices(), &expectation).ok_or_else(changed)?;
+    let selected = correspondence.selectable(id).ok_or_else(changed)?;
+    let Some(node) = correspondence.new_id(id).and_then(|id| after.node(id)) else {
+        return Ok((correspondence, selected));
     };
-    let quotes = quote_ranges(node);
-    let read_back = after.details_of(node);
-    if read_back.as_deref() != aim
-        || node.details.is_some() != aim.is_some()
-        || quotes != written.into_iter().collect::<Vec<_>>()
+    let kept: Vec<u32> = aim
+        .kept
+        .iter()
+        .filter_map(|line| u32::try_from(plan.position_of(*line)?).ok())
+        .collect();
+    let is_written = |line: &u32| {
+        let written = written.as_ref();
+        written.is_some_and(|written| (written.start..written.end).contains(line))
+    };
+    let (details, rest): (Vec<u32>, Vec<u32>) =
+        after.detail_lines(node).into_iter().partition(is_written);
+    let holds_kept = |range: &&LineRange| {
+        kept.iter()
+            .any(|line| (range.start..range.end).contains(line))
+    };
+    let ranges = after.detail_ranges(node).iter();
+    if after.quoted_lines(&details) != aim.details
+        || rest != kept
+        || node.details.is_some() != (aim.details.is_some() || !kept.is_empty())
+        || !ranges
+            .filter(|range| !holds_kept(range))
+            .eq(written.as_ref())
     {
         return Err(refused(
             EditReasonCode::StructureChanged,
             "書いた詳細が、書いたとおりの引用として読まれない (前後の行が引用に続けて読まれるなど) ので、書き換えません",
         ));
     }
-    Ok(target_of(node))
-}
-
-// 解析がそのノードの詳細として抜き出した引用ブロックの行の範囲 (原文の行。文書の順)
-fn quote_ranges(node: &OutlineNode) -> Vec<Range<u32>> {
-    DETAILS_QUOTE
-        .captures_iter(&node.html)
-        .filter_map(|found| {
-            let start = found.get(1)?.as_str().parse().ok()?;
-            let end = found.get(2)?.as_str().parse().ok()?;
-            Some(start..end)
-        })
-        .collect()
+    Ok((correspondence, selected))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn edit_details_regexes_compile() {
-        LazyLock::force(&DETAILS_QUOTE);
-    }
 
     #[test]
     fn edit_details_rows_split_on_every_line_break() {

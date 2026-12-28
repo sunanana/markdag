@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use indexmap::{IndexMap, IndexSet};
-use unicode_normalization::UnicodeNormalization;
 
 use super::content::{
-    Piece, RawText, Tag, Token, breaks_line, is_preformatted, leading_line_break, pieces,
-    plain_text, skips_first_line_break, tokens_of,
+    Piece, RawText, Tag, breaks_line, is_preformatted, leading_line_break, pieces, plain_text,
+    skips_first_line_break, tokens_of,
 };
 use crate::edit::blocks::ParsedSource;
+use crate::model::util::to_u32;
 use crate::parse::BlockTag;
 use crate::parse::task::TASK_MARKS;
 use crate::types::{NodeKind, OutlineNode, TaskState};
@@ -33,7 +33,7 @@ pub(super) enum ContentKind {
     Table,
     Code,
     Image,
-    /// リストの入れ物か、行を持たないルート
+    /// 行を持たないルート
     Container,
 }
 
@@ -53,7 +53,7 @@ impl Shape {
         let (body, mark_in_text) =
             body_of(read.html_without_details(node), number, node.task.is_some());
         let kind = match read.tag_of(node) {
-            None | Some(BlockTag::Ul | BlockTag::Ol) => ContentKind::Container,
+            None => ContentKind::Container,
             Some(BlockTag::Heading(_)) => ContentKind::Heading,
             Some(BlockTag::Li) => ContentKind::Item,
             Some(BlockTag::Table) => ContentKind::Table,
@@ -63,11 +63,9 @@ impl Shape {
         // 1 つだけのドキュメントの表・コード・画像は、解析が名前に frontmatter の title を入れるので、名前を読まない
         let text = match kind {
             ContentKind::Table | ContentKind::Code | ContentKind::Image => String::new(),
-            // ゆるい番号付きの項目は、解析の名前が番号だけになるので、本体の 1 行目から読む
-            _ if number.is_some_and(|number| node.ref_text == format!("{number}.")) => {
-                first_line(&tokens_of(&body))
-            }
-            _ => name_text(&node.ref_text, number, mark_in_text),
+            // 記号のほかに字のないタスクは、解析が記号の字を名前にする
+            _ if mark_in_text => String::new(),
+            _ => without_number(&node.ref_text, number).to_string(),
         };
         let name = if text.is_empty() {
             Name {
@@ -92,7 +90,7 @@ impl Shape {
     }
 }
 
-/// 比べる木。入れ物 (リストの入れ物と、行を持たないルート) を外し、その子を上の親の子として扱ったもの。
+/// 比べる木。入れ物 (行を持たないルート。あれば先頭のノード) を外し、その子を最上位のノードとして扱ったもの。
 /// entries は解析のノードと同じ順 (番号 - 1 が添字) で、入れ物も持つ (子は持たせない)
 #[derive(Debug)]
 pub(super) struct CompareTree {
@@ -108,22 +106,11 @@ pub(super) struct Entry {
     /// 比べる木での親 (最上位なら None)
     pub(super) parent: Option<usize>,
     pub(super) children: Vec<usize>,
-    /// 図の木での親 (入れ物のこともある)
+    /// 図の木での親 (最上位のノードでは、入れ物か、なし)
     pub(super) drawn_parent: Option<usize>,
-    /// 項目が入っていた Markdown のリスト (項目が 1 つのリストは図では入れ物にならないので、図の木からは分からない)
+    /// 項目が入っていた Markdown のリスト (リストはノードにならないので、図の木からは分からない)
     pub(super) list: Option<u32>,
     pub(super) marks: Marks,
-}
-
-/// 項目の入っているリストの、同じ親のすぐ下のリストの中での場所。項目が 1 つのリストも数える
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct ListPlace {
-    /// 何番目か (1 から)
-    pub(super) order: u32,
-    /// 親のすぐ下のリストが、ほかにないか
-    pub(super) only: bool,
-    /// すぐ前のリストの、最後の項目
-    pub(super) before: Option<usize>,
 }
 
 /// 名前・本体・詳細のほかに、ノードの変化を調べるときに比べるもの。順と重なりの違いは変化にしないので、集まりにして持つ
@@ -166,16 +153,9 @@ impl CompareTree {
         let mut entries: Vec<Entry> = Vec::with_capacity(read.parsed.nodes.len());
         let mut top = Vec::new();
         for (at, node) in read.parsed.nodes.iter().enumerate() {
-            let container = matches!(read.kind_of(node), NodeKind::List | NodeKind::Root);
+            let container = read.kind_of(node) == NodeKind::Root;
             let drawn_parent = node.parent.map(|parent| parent as usize - 1);
-            // 親は自分より前にあり、入れ物の親はもう外した先を指している
-            let parent = drawn_parent.and_then(|parent| {
-                if entries[parent].container {
-                    entries[parent].parent
-                } else {
-                    Some(parent)
-                }
-            });
+            let parent = drawn_parent.filter(|&parent| !entries[parent].container);
             if !container {
                 match parent {
                     Some(parent) => entries[parent].children.push(at),
@@ -200,64 +180,17 @@ impl CompareTree {
         parent.map_or(&self.top, |parent| &self.entries[parent].children)
     }
 
-    /// ノードごとの、入っているリストの場所 (リストの項目でなければ None)
-    pub(super) fn list_places(&self) -> Vec<Option<ListPlace>> {
-        // 親ごとの、最後に見たリストと、その最後に見た項目と、そのリストの場所。同じリストの項目は、同じ親の下で続いている
-        let mut seen: HashMap<Option<usize>, (u32, usize, ListPlace)> = HashMap::new();
-        let mut places: Vec<Option<ListPlace>> = (self.entries.iter().enumerate())
-            .map(|(at, entry)| {
-                let list = entry.list?;
-                let first = ListPlace {
-                    order: 1,
-                    only: true,
-                    before: None,
-                };
-                let (last, item, place) = seen.entry(entry.parent).or_insert((list, at, first));
-                if *last != list {
-                    *place = ListPlace {
-                        order: place.order + 1,
-                        only: false,
-                        before: Some(*item),
-                    };
-                }
-                (*last, *item) = (list, at);
-                Some(*place)
+    /// ノードごとの、入っているリストが同じ親の下で何番目に出てくるか (1 から。リストの項目でなければ None)。
+    /// 外側のリストの項目の間に、図に出ない項目の中のリストの項目が並ぶことがあるので、続きは初めて出たときの番号にする
+    pub(super) fn list_orders(&self) -> Vec<Option<u32>> {
+        let mut seen: HashMap<Option<usize>, IndexSet<u32>> = HashMap::new();
+        (self.entries.iter())
+            .map(|entry| {
+                let lists = seen.entry(entry.parent).or_default();
+                Some(to_u32(lists.insert_full(entry.list?).0 + 1))
             })
-            .collect();
-        for (place, entry) in places.iter_mut().zip(&self.entries) {
-            if let (Some(place), Some((_, _, last))) = (place, seen.get(&entry.parent)) {
-                place.only = last.order == 1;
-            }
-        }
-        places
+            .collect()
     }
-
-    /// 図の木で at がじかに入っている入れ物 (親が入れ物でなければ None)
-    pub(super) fn container_of(&self, at: usize) -> Option<usize> {
-        (self.entries[at].drawn_parent).filter(|&parent| self.entries[parent].container)
-    }
-}
-
-fn name_text(ref_text: &str, number: Option<u64>, mark_in_text: bool) -> String {
-    let mut text = without_number(ref_text, number);
-    if mark_in_text && let Some(after) = after_text_mark(text) {
-        text = after;
-    }
-    text.trim_start_matches(' ').to_string()
-}
-
-// 列の 1 行目の、文字と数式だけをつなげたもの (解析の名前の読み方と同じく、画像とロゴは入れない)
-fn first_line(tokens: &[Token]) -> String {
-    let text: String = tokens
-        .iter()
-        .map_while(|token| match token {
-            Token::Text(text) => Some(text.as_str()),
-            Token::Math { tex, block: false } => Some(tex.as_str()),
-            Token::Image { .. } | Token::Icon(_) => Some(""),
-            _ => None,
-        })
-        .collect();
-    text.nfc().collect::<String>().trim().to_string()
 }
 
 fn without_number(text: &str, number: Option<u64>) -> &str {
@@ -274,15 +207,15 @@ fn after_text_mark(text: &str) -> Option<&str> {
         .find_map(|mark| after.strip_prefix(mark.as_str())?.strip_prefix(']'))
 }
 
-// 比べるための本体と、タスクの記号が文字のまま残っていたか
+// 比べるための本体と、タスクの記号が文字のまま残っていたか。段落で始まる項目の番号は段落の中にあり、
+// タスクの記号はいつも番号の後ろにある
 fn body_of(html: &str, number: Option<u64>, task: bool) -> (String, bool) {
-    let mut rest = without_number(html, number).trim_start_matches(is_blank);
+    let mut rest = html.trim_start_matches(is_blank);
     let paragraph = match pieces(rest).next() {
         Some(Piece::Open(tag)) if tag.name == "p" && has_only_lines(&tag) => Some(tag.raw.len()),
         _ => None,
     };
-    let wrapped = paragraph.is_some();
-    rest = &rest[paragraph.unwrap_or(0)..];
+    rest = without_number(&rest[paragraph.unwrap_or(0)..], number);
     let mut mark_in_text = false;
     if task {
         if rest.starts_with("<svg") {
@@ -292,7 +225,7 @@ fn body_of(html: &str, number: Option<u64>, task: bool) -> (String, bool) {
             mark_in_text = true;
         }
     }
-    (written(rest, wrapped), mark_in_text)
+    (written(rest, paragraph.is_some()), mark_in_text)
 }
 
 fn is_blank(c: char) -> bool {
@@ -472,13 +405,59 @@ mod tests {
         }
     }
 
+    // 何番目のリストかは親ごとに数える。間に、図に出ない項目の中のリストが入っても、続きは同じ番号
+    #[test]
+    fn lists_are_numbered_under_each_parent() {
+        let orders = |body: &str| {
+            let read = ParsedSource::read(body);
+            CompareTree::of(&read, &IndexMap::new()).list_orders()
+        };
+        let row = |orders: &[u32]| -> Vec<Option<u32>> {
+            let items = orders
+                .iter()
+                .map(|order| Some(*order).filter(|order| *order > 0));
+            std::iter::once(None).chain(items).collect()
+        };
+        assert_eq!(
+            orders("# R\n\n- a\n- b\n\n1. c\n\n* d\n"),
+            row(&[1, 1, 2, 3])
+        );
+        assert_eq!(orders("- a\n- b\n\n1. c\n"), row(&[1, 1, 2]));
+        assert_eq!(
+            orders("# R\n\n- a\n    - x\n\n    1. y\n- b\n\n## S\n\n1. c\n"),
+            row(&[1, 1, 2, 1, 0, 1])
+        );
+        assert_eq!(orders("# R\n\n1. a\n2. - b\n3. c\n"), row(&[1, 2, 1]));
+    }
+
+    // 記号のほかに字のないタスクは、記号の字が残るが、名前のない項目として比べる
+    #[test]
+    fn a_task_without_a_name_has_no_name() {
+        for (item, text) in [
+            ("- {} %g\n", ""),
+            ("4. {} %g\n", ""),
+            ("- {} %g\n\n    続き\n", "続き"),
+            ("1. {} %g\n\n    続き\n", "続き"),
+        ] {
+            for mark in ["[ ]", "[/]", "[X]", "[-]"] {
+                let task = last(&format!("# R\n\n- z\n{}", item.replace("{}", mark)));
+                assert_eq!(
+                    task.name,
+                    nameless(ContentKind::Item, text),
+                    "{item:?} {mark}"
+                );
+            }
+        }
+    }
+
+    // 記号と同じ形の字で始まる名前は残る。外側の番号の項目は図に出ないので、名前は中の項目のもの
     #[test]
     fn a_bracket_that_is_not_the_mark_stays() {
         assert_eq!(last("- [x] [ ] a\n").name, named("[ ] a"));
         assert_eq!(last("- [x] [ ] a\n").body, "[ ] a");
         assert_eq!(last("- [y] a\n").name, named("[y] a"));
         assert_eq!(last("1. [/] [/] a\n").name, named("[/] a"));
-        assert_eq!(last("1. 2. a\n").name.text, "2. a");
+        assert_eq!(last("1. 2. a\n").name, named("a"));
     }
 
     // 記号や行の位置と同じ文字が、属性の値や、タグとして読まない文字の中にあっても外さない

@@ -5,14 +5,14 @@
 // 写像のいる所が写像でなければ断る。
 // 行を持たないルートの名前 (最上位の title) も書く (title がなければ足し、frontmatter がなければ作る。markdag キーは足さない)。
 // markdag キーのない文書には、書き換える前に markdag: を (frontmatter のない文書には frontmatter ごと) 足す
-// (markdag キーのない文書では本文の行末の %、#、$ が印として読まれないため)。文書の先頭の BOM は frontmatter を作るときと、
-// BOM のせいで読まれていない frontmatter (BOM のすぐあとが --- の行) に足すときに外す。
+// (markdag キーのない文書では本文の行末の %、#、$ が印として読まれないため)。
 // 値は、そのまま書いて同じ文字列として読めるなら引用符なしで、読めなければ引用符で囲んで書く。
-use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use super::blocks::{ParsedSource, model_of};
+use super::keyed::Keyed;
 use super::lines::{LinePlan, carriage_of, is_blank, split_carriage};
+use super::names::name_line;
 use super::verify::{Expectation, keeps_structure, map_line};
 use super::{STRUCTURE_CHANGED, refused, unchanged};
 use crate::model::locator::{BlockShape, FrontmatterBlock, FrontmatterLocator};
@@ -30,17 +30,15 @@ const INDICATORS: &str = "-?:,[]{}#&*!|>'\"%@`";
 // 引用符なしで書くと文字列でない値に読まれる語 (大文字と小文字を問わない)
 const RESERVED_WORDS: [&str; 8] = ["null", "true", "false", "yes", "no", "on", "off", "~"];
 
-/// markdag キーのある原文にしたこと (frontmatter を作ったか、先頭の BOM を外したか、markdag: を足したか)
+/// markdag キーのある原文にしたこと (frontmatter を作ったか、markdag: を足したか)
 pub(super) struct MarkdagAdded {
     frontmatter: bool,
-    bom: bool,
     markdag: bool,
 }
 
 /// markdag キーのある原文にする行の列。キーがあれば原文のまま (None)。
-/// frontmatter がなければ文書の先頭に作り (もとの 1 行目が空でなければ閉じの --- のあとに空行をはさむ。先頭の BOM は外す)、
-/// markdag キーがなければ最上位の写像の末尾 (空の frontmatter なら閉じの --- の前) に `markdag:` を足す。
-/// 先頭の BOM のすぐあとが --- の行の文書は、BOM を外して読まれるようになった frontmatter に足す (markdag キーがあれば外すだけ)
+/// frontmatter がなければ文書の先頭に作り (もとの 1 行目が空でなければ閉じの --- のあとに空行をはさむ)、
+/// markdag キーがなければ最上位の写像の末尾 (空の frontmatter なら閉じの --- の前) に `markdag:` を足す
 pub(super) fn with_markdag<'a>(
     source: &str,
     original: &'a [&'a str],
@@ -49,33 +47,11 @@ pub(super) fn with_markdag<'a>(
     let carriage = carriage_of(source);
     let mut plan = LinePlan::new(original);
     let Some((_, close)) = locator.fence_lines() else {
-        let (first, first_carriage) = split_carriage(original.first().copied().unwrap_or(""));
-        let unmarked = first.strip_prefix('\u{feff}');
-        // BOM のすぐあとが --- の行なら、BOM を外すとその frontmatter が読まれるので、外した原文の frontmatter に足す
-        if unmarked == Some("---")
-            && let Some(text) = source.strip_prefix('\u{feff}')
-            && FrontmatterLocator::new(Some(text)).fence_lines().is_some()
-        {
-            let lines: Vec<&str> = text.split('\n').collect();
-            let (inner, added) = with_markdag(text, &lines)?;
-            plan.rewrite(0, format!("---{first_carriage}"));
-            return Ok((
-                plan.then(&inner),
-                Some(MarkdagAdded {
-                    frontmatter: false,
-                    bom: true,
-                    markdag: added.is_some(),
-                }),
-            ));
-        }
-        if let Some(rest) = unmarked {
-            plan.rewrite(0, format!("{rest}{first_carriage}"));
-        }
         let mut lines: Vec<String> = ["---", "markdag:", "---"]
             .iter()
             .map(|line| format!("{line}{carriage}"))
             .collect();
-        if !is_blank(unmarked.unwrap_or(first)) {
+        if !original.first().is_none_or(|first| is_blank(first)) {
             lines.push(carriage.to_string());
         }
         plan.insert(0, lines);
@@ -83,7 +59,6 @@ pub(super) fn with_markdag<'a>(
             plan,
             Some(MarkdagAdded {
                 frontmatter: true,
-                bom: unmarked.is_some(),
                 markdag: true,
             }),
         ));
@@ -119,16 +94,15 @@ pub(super) fn with_markdag<'a>(
         plan,
         Some(MarkdagAdded {
             frontmatter: false,
-            bom: false,
             markdag: true,
         }),
     ))
 }
 
-/// 最上位の title の値を written (YAML に書く字。引用符を含む) にする行の列と、frontmatter を作ったか、先頭の BOM を外したか
+/// 最上位の title の値を written (YAML に書く字。引用符を含む) にする行の列と、frontmatter を作ったか
 /// (markdag キーは足さない)。title があれば値を書き直し (set_value)、なければ最上位の写像の末尾 (空の frontmatter なら閉じの --- の前) に
 /// `title: <値>` を足す。frontmatter がなければ with_markdag と同じく文書の先頭に作る (もとの 1 行目が空でなければ閉じの --- のあとに
-/// 空行をはさむ。先頭の BOM は外す)。YAML として読めなければ frontmatter-invalid、最上位がフロー形式なら flow-style で断る
+/// 空行をはさむ)。YAML として読めなければ frontmatter-invalid、最上位がフロー形式なら flow-style で断る
 pub(super) fn with_title<'a>(
     source: &str,
     original: &'a [&'a str],
@@ -139,33 +113,11 @@ pub(super) fn with_title<'a>(
     let mut plan = LinePlan::new(original);
     let entry = format!("title: {written}");
     let Some((_, close)) = locator.fence_lines() else {
-        let (first, first_carriage) = split_carriage(original.first().copied().unwrap_or(""));
-        let unmarked = first.strip_prefix('\u{feff}');
-        // BOM のすぐあとが --- の行なら、BOM を外すとその frontmatter が読まれるので、外した原文の frontmatter に書く
-        if unmarked == Some("---")
-            && let Some(text) = source.strip_prefix('\u{feff}')
-            && FrontmatterLocator::new(Some(text)).fence_lines().is_some()
-        {
-            let lines: Vec<&str> = text.split('\n').collect();
-            let (inner, _) = with_title(text, &lines, written)?;
-            plan.rewrite(0, format!("---{first_carriage}"));
-            return Ok((
-                plan.then(&inner),
-                MarkdagAdded {
-                    frontmatter: false,
-                    bom: true,
-                    markdag: false,
-                },
-            ));
-        }
-        if let Some(rest) = unmarked {
-            plan.rewrite(0, format!("{rest}{first_carriage}"));
-        }
         let mut lines: Vec<String> = ["---", entry.as_str(), "---"]
             .iter()
             .map(|line| format!("{line}{carriage}"))
             .collect();
-        if !is_blank(unmarked.unwrap_or(first)) {
+        if !original.first().is_none_or(|first| is_blank(first)) {
             lines.push(carriage.to_string());
         }
         plan.insert(0, lines);
@@ -173,7 +125,6 @@ pub(super) fn with_title<'a>(
             plan,
             MarkdagAdded {
                 frontmatter: true,
-                bom: unmarked.is_some(),
                 markdag: false,
             },
         ));
@@ -205,7 +156,6 @@ pub(super) fn with_title<'a>(
         plan,
         MarkdagAdded {
             frontmatter: false,
-            bom: false,
             markdag: false,
         },
     ))
@@ -219,13 +169,6 @@ pub(super) fn markdag_notes(added: &MarkdagAdded, changed: u32) -> Vec<EditNote>
             code: EditNoteCode::FrontmatterAdded,
             count: 1,
             message: "frontmatter がなかったので、文書の先頭に作りました".to_string(),
-        });
-    }
-    if added.bom {
-        notes.push(EditNote {
-            code: EditNoteCode::BomRemoved,
-            count: 1,
-            message: "frontmatter は文書の先頭の --- でしか読まれないので、文書の先頭の BOM (U+FEFF) を外しました".to_string(),
         });
     }
     if !added.markdag {
@@ -273,16 +216,29 @@ pub(super) struct Marking<'a> {
 }
 
 impl<'a> Marking<'a> {
-    /// markdag キーがなければ足す (frontmatter がなければ作る)。足したあとの原文で markdag の指定が読まれなければ断る
-    pub(super) fn of(source: &str, before: &'a ParsedSource<'a>) -> Result<Self, EditSourceResult> {
+    /// markdag キーがなければ足す (frontmatter がなければ作る)。足したあとの原文で markdag の指定が読まれなければ断る。
+    /// キーを足すと、編集の相手 (nodes) の名前が全部印に読まれて名前がなくなるときは、その字を `\` で逃がして名前のまま残す
+    pub(super) fn of(
+        source: &str,
+        before: &'a ParsedSource<'a>,
+        nodes: &[&OutlineNode],
+    ) -> Result<Self, EditSourceResult> {
         let (plan, added) = with_markdag(source, &before.lines)
             .map_err(|reason| EditSourceResult::Refused { reason })?;
+        let plan = match added {
+            Some(_) => with_names_kept(before, nodes).then(&plan),
+            None => plan,
+        };
         let text = plan.text();
-        if !ParsedSource::read(&text).parsed.extracted {
+        let marked = ParsedSource::read(&text);
+        if !marked.parsed.extracted {
             return Err(refused(
                 EditReasonCode::FrontmatterInvalid,
                 "frontmatter の markdag の指定が読まれていないので、書き足せません。frontmatter の書き方を確かめてください",
             ));
+        }
+        if added.is_some() && !Keyed::new(before, &marked).changed().is_empty() {
+            return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
         }
         Ok(Marking { plan, text, added })
     }
@@ -298,16 +254,9 @@ impl<'a> Marking<'a> {
             return Some(nodes.iter().map(|node| node.id).collect());
         }
         let splices = self.plan.splices();
-        // 1 行目の行 → そこから始まるノード
-        let mut starting_at: HashMap<u32, Vec<&OutlineNode>> = HashMap::new();
-        for node in &marked.parsed.nodes {
-            if let Some(lines) = &node.lines {
-                starting_at.entry(lines.start).or_default().push(node);
-            }
-        }
         nodes
             .iter()
-            .map(|node| counterpart(before, marked, &starting_at, &splices, node))
+            .map(|node| counterpart(before, marked, &splices, node))
             .collect()
     }
 
@@ -320,12 +269,33 @@ impl<'a> Marking<'a> {
     }
 }
 
-// markdag: を足す前のノードに当たる、足したあとのノード。1 行目の行を差し替えで写し、同じ行から始まる同じ種類と深さのノード。
-// 行を持たないルートは、足したあとも行を持たないルート
+// 名前が全部印と同じ形の字 (`- $x`) の相手の、その字を逃がした行の列
+fn with_names_kept<'a>(before: &'a ParsedSource<'a>, nodes: &[&OutlineNode]) -> LinePlan<'a> {
+    let mut plan = LinePlan::new(&before.lines);
+    for node in nodes {
+        let Some(first) = before.first_line(node) else {
+            continue;
+        };
+        let is_all_marks = before
+            .lines
+            .get(first.index as usize)
+            .map(|line| split_carriage(line).0)
+            .filter(|content| is_mark_line(content))
+            .and_then(|content| Some(trailing_marks(content).first()?.token.start))
+            .is_some_and(|start| start == first.outer.len() + first.lead.len());
+        if is_all_marks {
+            let heading = before.kind_of(node) == NodeKind::Heading;
+            plan.rewrite(first.index as usize, name_line(&first, first.body, heading));
+        }
+    }
+    plan
+}
+
+// markdag: を足す前のノードに当たる、足したあとのノード。1 行目の行を差し替えで写し、同じ行から始まる同じ種類のノード
+// (項目は、その行の何番目の印かも同じもの)。行を持たないルートは、足したあとも行を持たないルート
 fn counterpart(
     before: &ParsedSource<'_>,
     after: &ParsedSource<'_>,
-    starting_at: &HashMap<u32, Vec<&OutlineNode>>,
     splices: &[LineSplice],
     node: &OutlineNode,
 ) -> Option<u32> {
@@ -336,18 +306,10 @@ fn counterpart(
             .map(|root| root.id);
     };
     let line = map_line(splices, lines.start)?;
-    let tag = before.tag_of(node);
-    let found: Vec<&OutlineNode> = starting_at
-        .get(&line)
-        .into_iter()
-        .flatten()
-        .copied()
-        .filter(|other| other.depth == node.depth && after.tag_of(other) == tag)
-        .collect();
-    match found.as_slice() {
-        [only] => Some(only.id),
-        _ => None,
-    }
+    after
+        .node_at(line, before.order_of(node))
+        .filter(|other| after.tag_of(other) == before.tag_of(node))
+        .map(|other| other.id)
 }
 
 // 道すじの先に行を足す所。rewrites を当ててから、at の行の前に lines (足りないキー) を足し、その下の行を indent の字下げで書く
@@ -860,7 +822,7 @@ pub(super) fn set_direction(source: &str, direction: Option<Direction>) -> EditS
             "図全体の向きが今と同じです",
         );
     }
-    let marking = match Marking::of(source, &before) {
+    let marking = match Marking::of(source, &before, &[]) {
         Ok(marking) => marking,
         Err(result) => return result,
     };

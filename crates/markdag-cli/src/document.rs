@@ -12,7 +12,7 @@ use markdag_core::diff::types::DiffInput;
 use markdag_core::model::icon_uses::document_icon_defs;
 use markdag_core::model::model::{ModelOptions, build_model};
 use markdag_core::model::util::JsValue;
-use markdag_core::parse::parse_yaml;
+use markdag_core::parse::{parse_yaml, split_bom};
 use markdag_core::types::{IconKind, ParsedDocument};
 use regex::Regex;
 
@@ -35,7 +35,7 @@ pub fn read_document(file: &Path) -> Option<String> {
 /// frontmatter の markdag.<key> の下の $ref を、書かれた順に取り出す。文字列 1 つか文字列の配列 (文字列でない項目は飛ばす)
 pub fn refs_of(markdown: &str, key: &str) -> Vec<String> {
     let Some(body) = FRONTMATTER
-        .captures(markdown)
+        .captures(split_bom(markdown).1)
         .and_then(|found| found.get(1))
     else {
         return Vec::new();
@@ -183,6 +183,14 @@ mod tests {
                 "hooks"
             ),
             vec!["./h.js"]
+        );
+        // 文書の先頭の BOM は読み飛ばす
+        assert_eq!(
+            refs_of(
+                "\u{feff}\u{feff}---\nmarkdag:\n  types:\n    $ref: t.yaml\n---\n# a\n",
+                "types"
+            ),
+            vec!["t.yaml"]
         );
         // 閉じの行のあとに改行がない frontmatter は、Node の check も読まない
         assert!(refs_of("---\nmarkdag:\n  types:\n    $ref: t.yaml\n---", "types").is_empty());

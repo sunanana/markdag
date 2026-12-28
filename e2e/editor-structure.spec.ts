@@ -93,7 +93,7 @@ const A1 = 3;
 // transformSource が「- a」の前に「- 自動」を足す文書。原文は R 1、a 2、b 3。図は R 1、自動 2、a 3、b 4
 const TRANSFORM_BODY = ['# R', '', '- a', '- b', ''];
 
-// 名前の行を持たないノード。行を持たないルート (title だけ) とリストだけの文書のルートの容器は、名前が title で名前を変えられる。表は名前を変えられない
+// 名前の行を持たないノード。行を持たないルート (リストの種類が 2 つの文書、1 つの文書) は、名前が title で名前を変えられる。表は名前を変えられない
 const DOC_LINELESS = ['---', 'title: T', 'markdag:', '    editor:', '        mode: edit', '---', '- a', '', '1. b', ''].join('\n');
 const DOC_LIST_ROOT = ['---', 'title: 手順', 'markdag:', '    editor:', '        mode: edit', '---', '- 設計', '- 実装', ''].join('\n');
 const DOC_TABLE = docWith(EDIT, ['# R', '', '## T', '', '| x | y |', '| - | - |', '| 1 | 2 |', '', '## U', '', '- u', '']);
@@ -1059,13 +1059,13 @@ test.describe('フォーカスが外へ移ったとき (B-033、5.2 の軸 D)', 
 });
 
 test.describe('名前を変えられないノード (B-036、3.2、3.8) と、見出しのない文書のルートのタイトル (editor-keys のルートのタイトル)', () => {
-    test('@editor 表では、Enter でもラベルのダブルクリックでも名前の入力が開かず、理由の通知が出る。行を持たないルートとリストだけの文書のルート (容器) は名前を変えられ、Enter でもラベルのダブルクリックでも title の値で名前の入力が開く (通知は出ない)。どれも原文は変わらない', async ({ page }) => {
+    test('@editor 表では、Enter でもラベルのダブルクリックでも名前の入力が開かず、理由の通知が出る。行を持たないルートとリストだけの文書のルートは名前を変えられ、Enter でもラベルのダブルクリックでも title の値で名前の入力が開く (通知は出ない)。どれも原文は変わらない', async ({ page }) => {
         test.setTimeout(60_000);
         await open(page);
         // value は開く名前の入力の値 (title)。null は名前を変えられないノード
         const cases = [
             { name: '行を持たないルート', doc: DOC_LINELESS, id: 1, kind: 'root', value: 'T' },
-            { name: 'リストだけの文書のルート', doc: DOC_LIST_ROOT, id: 1, kind: 'list', value: '手順' },
+            { name: 'リストだけの文書のルート', doc: DOC_LIST_ROOT, id: 1, kind: 'root', value: '手順' },
             { name: '表', doc: DOC_TABLE, id: 3, kind: 'block', value: null },
         ];
         let first = true;
@@ -1385,8 +1385,12 @@ const EMPTY = 5;
 const DOC_DETAILS_B_UNDER_EMPTY = docWith(EDIT, ['# Root', '', '## Design', '', '- Task A', '    > note', '', '## Empty', '', '### Task B', '', '## Build', '', '- Leaf', '']);
 // 詳細だけを持つ Task A を Empty の下へ付け替えた本文。### Task A と見出しの詳細 > note に書く (D-078)。動かした Task A は 5
 const DOC_DETAILS_A_UNDER_EMPTY = docWith(EDIT, ['# Root', '', '## Design', '', '- Task B', '', '## Empty', '', '### Task A', '> note', '', '## Build', '', '- Leaf', '']);
-// 続きの段落を持つ Task A の文書 (付け替えで見出しにすると続きの段落が図から消えるので heading-details で断る)
+// 続きの行を持つ Task A の文書と、Task A を Empty の下へ付け替えた文書 (見出しは続きの中身を持てないので、項目のまま置く)
 const DOC_CONTINUATION = docWith(EDIT, ['# Root', '', '## Design', '', '- Task A', '  続き', '- Task B', '', '## Empty', '', '## Build', '', '- Leaf', '']);
+const DOC_CONTINUATION_A_UNDER_EMPTY = docWith(EDIT, ['# Root', '', '## Design', '', '- Task B', '', '## Empty', '- Task A', '  続き', '', '## Build', '', '- Leaf', '']);
+// 最上位の見出しが 2 つ並ぶ文書 (ルートは題だけで行を持たない)。続きの中身を持つ Task A をルートの直下へは動かせない (見出しにすると続きが図から消え、
+// 項目のままだと前の見出しの子になるので、heading-details で断る)。T 1、Design 2、Task A 3
+const DOC_HEADINGS_ROOT = ['---', 'title: T', 'markdag:', '    editor:', '        mode: edit', '---', '', '# Design', '', '- Task A', '  続き', '- Task B', '', '# Build', '', '- Leaf', ''].join('\n');
 
 // ノードの箱の上の点と、ノードの文字の上の点
 const boxPoint = (page: Page, id: number, root = 'a'): Promise<Point> => spot(page, { on: 'element', selector: `${nodeSelector(id, root)} .mdag-box` });
@@ -1755,11 +1759,12 @@ test.describe('付け替えのドラッグ (段 16。B-055〜B-058、B-004、5.2
         await expectSource(page, DOC_A_UNDER_LEAF, [DOC_A_UNDER_LEAF], 'ほかの親');
     });
 
-    test('@editor 詳細だけを持つ項目を子のない見出しへドラッグして離すと、1 段下の見出しと見出しの詳細に書いて付け替わる。続きの段落を持つ項目は理由の通知 (error) が出て原文が変わらない。詳細のない項目は 1 段下の見出しとして付け替わる (A-08、B-10、B-056、D-078)', async ({ page }) => {
+    test('@editor 詳細だけを持つ項目を子のない見出しへドラッグして離すと、1 段下の見出しと見出しの詳細に書いて付け替わる。続きの行を持つ項目は項目のまま見出しの下に入る。置けない所 (最上位の見出しが並ぶ文書のルートの直下) では理由の通知 (error) が出て原文が変わらない。詳細のない項目は 1 段下の見出しとして付け替わる (A-08、B-10、B-056、D-078)', async ({ page }) => {
         test.setTimeout(60_000);
         await open(page);
         expect(editedSource(await tryEdit(page, DOC_DETAILS, { kind: 'moveNode', node: target(TASK_A, 'Task A'), parent: target(EMPTY, 'Empty') }))).toBe(DOC_DETAILS_A_UNDER_EMPTY);
-        const reason = reasonOf(await tryEdit(page, DOC_CONTINUATION, { kind: 'moveNode', node: target(TASK_A, 'Task A'), parent: target(EMPTY, 'Empty') }));
+        expect(editedSource(await tryEdit(page, DOC_CONTINUATION, { kind: 'moveNode', node: target(TASK_A, 'Task A'), parent: target(EMPTY, 'Empty') }))).toBe(DOC_CONTINUATION_A_UNDER_EMPTY);
+        const reason = reasonOf(await tryEdit(page, DOC_HEADINGS_ROOT, { kind: 'moveNode', node: target(TASK_A, 'Task A'), parent: target(ROOT, 'T') }));
         expect(reason?.code).toBe('heading-details');
 
         // 詳細だけを持つ項目
@@ -1771,13 +1776,21 @@ test.describe('付け替えのドラッグ (段 16。B-055〜B-058、B-004、5.2
         await expectSelection(page, [target(5, 'Task A')], '詳細を持つ項目');
         await expect(page.locator(nodeSelector(5)), '詳細を持つ項目').toHaveAttribute('data-has-details', '');
 
-        // 続きの段落を持つ項目は断る
+        // 続きの行を持つ項目
         await remount(page, DOC_CONTINUATION);
         await useSelectTool(page);
         await dragThrough(page, await boxPoint(page, TASK_A), [await boxPoint(page, EMPTY)]);
-        await expectDragCleared(page, '続きの段落を持つ項目');
-        await expectSourceStill(page, DOC_CONTINUATION, [], '続きの段落を持つ項目');
-        const text = await expectNotice(page, 'error', '続きの段落を持つ項目');
+        await expectDragCleared(page, '続きの行を持つ項目');
+        await expectSource(page, DOC_CONTINUATION_A_UNDER_EMPTY, [DOC_CONTINUATION_A_UNDER_EMPTY], '続きの行を持つ項目');
+        await expectSelection(page, [target(5, 'Task A')], '続きの行を持つ項目');
+
+        // 続きの行を持つ項目を置けない所
+        await remount(page, DOC_HEADINGS_ROOT);
+        await useSelectTool(page);
+        await dragThrough(page, await boxPoint(page, TASK_A), [await boxPoint(page, ROOT)]);
+        await expectDragCleared(page, '置けない所');
+        await expectSourceStill(page, DOC_HEADINGS_ROOT, [], '置けない所');
+        const text = await expectNotice(page, 'error', '置けない所');
         expect(text).toContain(reason?.message ?? '');
 
         // 詳細のない項目

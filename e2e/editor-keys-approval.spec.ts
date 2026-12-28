@@ -5,7 +5,7 @@
 //   止めて何もしない。何も選んでいないときはブラウザの既定のまま
 // - S-12: 兄弟や子を足したあとも、関係のない閉じた枝は閉じたまま (キー、帯の「兄弟追加」、下の +)。足したノードを見せるために
 //   閉じた枝を開くのは今のまま。最初から閉じている枝 (initialExpandLevel、開閉のコメント) と、削除、付け替えのあとも見る
-// - S-13 の残り: Shift+Tab で親へ移るとき、名前を持たないリストの入れ物は飛ばして、その上の見出しの名前の入力へ移る
+// - S-13 の残り: 見出しの下にリストが 2 つあっても、項目の Shift+Tab は、その見出しの名前の入力へ移る
 // - S-15: Shift を押している間の Space は、押す順によらず印を進めない
 // - S-17: まとめて進めるときは relations の上流から確かめ (上流と下流の関係のないもの同士は文書の順。関門の答え K-003)、前のタスクを進めた結果で
 //   次のタスクを確かめる。1 つでも進められなければ全部やめる (U6) は今のまま (最初に断られた所で確かめをやめ、その理由だけを知らせる。K-006)
@@ -53,14 +53,14 @@ const ADD_KEY: Record<Platform, string> = { mac: 'Meta', win: 'Control' };
 
 // ---- 文書 ----
 
-// リストだけの文書 (ルートはリストの容器で、名前は title)。1 リストだけ / 2 甲 / 3 乙 / 4 丙
+// リストだけの文書 (ルートの名前は title)。1 リストだけ / 2 甲 / 3 乙 / 4 丙
 const LIST_ROOT = '---\ntitle: リストだけ\n---\n- 甲\n- 乙\n- 丙\n';
 // title も frontmatter もないリストだけの文書。1 (名前なし) / 2 甲 / 3 乙
 const LIST_ROOT_UNTITLED = '- 甲\n- 乙\n';
-// 種類の違うリストが 2 つで見出しのない文書 (ルートは容器でない)。1 T / 2 a / 3 1. b
+// 種類の違うリストが 2 つで見出しのない文書。1 T / 2 a / 3 1. b
 const TWO_LISTS_ROOT = '---\ntitle: T\n---\n- a\n\n1. b\n';
 
-// 見出しの下に種類の違うリストが 2 つ (リストの入れ物ができる)。1 二つのリスト / 2 入れ物 / 3 赤 / 4 青 / 5 入れ物 / 6 1. 一号 / 7 2. 二号
+// 見出しの下に種類の違うリストが 2 つ。1 二つのリスト / 2 赤 / 3 青 / 4 1. 一号 / 5 2. 二号
 const TWO_LISTS = '# 二つのリスト\n\n- 赤\n- 青\n\n1. 一号\n2. 二号\n';
 
 // グループと線のある文書。1 計画 / 2 準備 / 3 調べる (g1) / 4 決める (g1) / 5 確認 / 6 点検 / 7 片付け。線は 調べる → 片付け
@@ -453,7 +453,7 @@ test.describe('ルートのタイトル: 見出しのない文書のルートの
         await expect.poll(() => selectionOf(page)).toEqual([target(1, '題')]);
     });
 
-    test('@editor 種類の違うリストが 2 つで見出しのない文書 (ルートは容器でない) でも、ルートの名前の入力が開いて title を書く', async ({ page }) => {
+    test('@editor 種類の違うリストが 2 つで見出しのない文書でも、ルートの名前の入力が開いて title を書く', async ({ page }) => {
         await open(page);
         await mount(page, TWO_LISTS_ROOT);
         await pressNode(page, 1);
@@ -698,14 +698,14 @@ test.describe('S-12: 兄弟や子を足したあとも、関係のない閉じ�
 
 // ---- S-13 の残り ----
 
-test.describe('S-13 の残り: Shift+Tab で親へ移るとき、名前を持たないリストの入れ物は飛ばして、その上の見出しの名前の入力へ移る', () => {
+test.describe('S-13 の残り: 見出しの下にリストが 2 つあっても、項目の Shift+Tab は、その見出しの名前の入力へ移る', () => {
     test('@editor 1 つ目のリストの項目 (赤) と 2 つ目のリストの項目 (2. 二号) で Shift+Tab を押すと、見出し「二つのリスト」を選んで名前の入力が開く', async ({ page }) => {
         const errors = watchErrors(page);
         await open(page);
         await mount(page, TWO_LISTS);
         for (const [id, name] of [
-            [3, '赤'],
-            [7, '2. 二号'],
+            [2, '赤'],
+            [5, '2. 二号'],
         ] as const) {
             await page.keyboard.press('Escape');
             await pressNode(page, id);
@@ -718,12 +718,12 @@ test.describe('S-13 の残り: Shift+Tab で親へ移るとき、名前を持た
         expect(errors).toEqual([]);
     });
 
-    test('@editor 名前の入力中 (青) の Shift+Tab は、名前を決めてから入れ物を飛ばして見出しの名前の入力へ移る', async ({ page }) => {
+    test('@editor 名前の入力中 (青) の Shift+Tab は、名前を決めてから見出しの名前の入力へ移る', async ({ page }) => {
         await open(page);
         await mount(page, TWO_LISTS);
-        await pressNode(page, 4);
+        await pressNode(page, 3);
         await page.keyboard.press('Enter');
-        await expectNameInput(page, '青', target(4, '青'));
+        await expectNameInput(page, '青', target(3, '青'));
         await replaceName(page, 'あお');
         await page.keyboard.press('Shift+Tab');
         const renamed = '# 二つのリスト\n\n- 赤\n- あお\n\n1. 一号\n2. 二号\n';
@@ -1184,7 +1184,7 @@ test.describe('A-05 / B-03: 同じ名前の兄弟があると、閉じた枝が�
     });
 });
 
-// B-02 の文書。項目の間に空行のある番号付きリスト (図の名前は「1.」「2.」)。1 R / 2 1. (a) / 3 c / 4 2. (b) / 5 d
+// B-02 の文書。項目の間に空行のある番号付きリスト。1 R / 2 1. a / 3 c / 4 2. b / 5 d
 const LOOSE_NUMBERED = '---\nmarkdag: {}\n---\n# R\n\n1. a\n\n   - c\n\n2. b\n\n   - d\n';
 
 test.describe('B-02: 項目の間に空行のある番号付きリストで、閉じた枝が隣の枝へ移る (S-12)', () => {

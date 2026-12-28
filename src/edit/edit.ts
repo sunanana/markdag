@@ -5,6 +5,7 @@
 // wasm を init する前に呼ぶと WasmNotReadyError を投げる。
 import type { RelationKind } from '../layout/input-types';
 import type { Direction } from '../model/model';
+import { splitBom } from '../parse/bom';
 import { callJson } from '../wasm/boundary';
 
 // 書き換えが指すノード。id と refText は描いている解析の結果 (view.getDocument()) のもの。
@@ -56,7 +57,7 @@ export type EditSelection = { kind: 'none' } | { kind: 'nodes'; nodes: NodeTarge
 // 書き換えたあとに、すぐ名前の入力を開く相手
 export type EditRename = { kind: 'node'; node: NodeTarget } | { kind: 'group'; id: string } | null;
 
-export type EditNoteCode = 'relations-removed' | 'refs-rewritten' | 'sources-cycle' | 'sources-existing' | 'id-added' | 'markdag-added' | 'frontmatter-added' | 'bom-removed';
+export type EditNoteCode = 'relations-removed' | 'refs-rewritten' | 'sources-cycle' | 'sources-existing' | 'id-added' | 'markdag-added' | 'frontmatter-added';
 
 // 書き換えに添える知らせ。message は日本語の 1 文
 export interface EditNote {
@@ -109,8 +110,8 @@ export type EditOutcome =
 
 export interface InspectNodeResult {
     id: number;
-    // root は原文の行を持たないルート、list は容器 (ul / ol)、block は表とコードと画像
-    kind: 'heading' | 'item' | 'root' | 'list' | 'block';
+    // root は原文の行を持たないルート、block は表とコードと画像
+    kind: 'heading' | 'item' | 'root' | 'block';
     // 名前の入力の初めの値。1 行目の本文の原文 (行頭の記号、タスクの記号、末尾の印を除いた文字。Markdown の記法はそのまま) から、
     // 名前の変更で markdag が足すのと同じ所の \ を外したもの (図の名前と同じ文字。markdag が足さない所の \ は残す)。
     // このまま renameNode に渡すと原文は変わらない。markdag キーのない文書では末尾の印も含む。名前を変えられないノードでは空
@@ -128,8 +129,8 @@ export interface InspectNodeResult {
     // 1 行目に印 (%、#、$) を書けるか (タグ、グループ、$n の参照)
     canMark: boolean;
     // タスクの記号の付け外し (toggleTaskMark) がこのノードを書けるか: タスクでないノードは記号を付けられるか、タスクは記号を外せるか。
-    // 自分の行を持つ見出しと項目のうち、名前が空の項目、1 行目が文章でない項目 (markdag キーのない文書で 1 行目の印のあとが段落の書き始めでないものと、
-    // 1 行目が空で 2 行目から名前を読むもの)、記号を外すと HTML のブロックとして読まれるタスクを除く
+    // 自分の行を持つ見出しと項目のうち、名前が空の項目、印のあとが文章で始まらない項目、2 行目から始まる名前が Markdown に直せない HTML で
+    // 始まる項目 (markdag キーのある文書)、記号を外すと HTML のブロックとして読まれるタスクを除く
     canToggleTask: boolean;
 }
 
@@ -147,10 +148,11 @@ type EditSourceResult =
 
 // 原文に操作を当てる。書き換えたら書き換えたあとの原文と選び直すもの、そうでなければ変えない理由か断る理由
 export function editSource(source: string, op: EditOp): EditOutcome {
-    const result = callJson<EditSourceResult>('edit_source', { source, op });
+    const [bom, text] = splitBom(source);
+    const result = callJson<EditSourceResult>('edit_source', { source: text, op });
     if (result.status !== 'edited') return result;
     const { splices, select, rename, notes } = result;
-    return { status: 'edited', source: spliced(source, splices), select, rename, notes };
+    return { status: 'edited', source: bom + spliced(text, splices), select, rename, notes };
 }
 
 // ノードの種類、名前の入力の初めの値、詳細の原文と、そのノードにできる操作。

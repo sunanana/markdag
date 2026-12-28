@@ -1,19 +1,20 @@
 // 本文の診断。解析の結果 (ParsedDocument) は診断を持たないので、model 層が原文を受けたときに、解析と同じ読み方で本文を読み直して出す。
 // 出すのは、図に出ない書き方のうち書き手が気づきにくいもの: 上限より深い入れ子 (A-105)、見出しやリストと同じ並びに置いた
-// 生の HTML の見出し (A-112)、ノードの 1 行目に書いたブロックの書き始め (文字として表示する。A-219)。どちらも当たりうる文書だけを読み直すよう、先に原文の文字で絞る (多くの文書は comrak を 2 度走らせない)。
+// 生の HTML の見出し (A-112)、ノードの 1 行目に書いたブロックの書き始め (文字として表示する。A-219)、図に出ない項目の行に書いた
+// 効かない印。どれも当たりうる文書だけを読み直すよう、先に原文の文字で絞る (多くの文書は comrak を 2 度走らせない)。
 use std::sync::LazyLock;
 
 use comrak::Arena;
 use comrak::nodes::{AstNode, NodeValue};
+use indexmap::IndexMap;
 use regex::Regex;
 
-use super::document::{
-    normalize_task_marks, probe_frontmatter, read_frontmatter, strip_annotations,
-};
-use super::outline::{
-    FIRST_LINE_BLOCK_CANDIDATE, normalize_source, parse_outline_body, too_deep_nodes,
-};
+use super::bom::split_bom;
+use super::columns::{ReadLines, before_rewriting, line_at};
+use super::document::{probe_frontmatter, read_frontmatter, strip_annotations, unused_marks};
+use super::outline::{OutlineBody, normalize_source, parse_outline_body, too_deep_nodes};
 use crate::limits::{MAX_NESTING, too_deep_message};
+use crate::model::locator::{FRONTMATTER_CLOSE, FRONTMATTER_OPEN};
 use crate::model::util::{js_slice, to_u32};
 use crate::types::{Diagnostic, Severity, SourcePosition};
 
@@ -21,6 +22,16 @@ use crate::types::{Diagnostic, Severity, SourcePosition};
 // 始まりの規則 6 と同じ区切り。先の絞り込みだけに使い、位置は html_headings がコメントと生の文字の要素を飛ばして探す
 static HTML_HEADING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)<h[1-6](?:[ \t/>\r\n]|$)").expect("固定の正規表現"));
+
+// 名前も中身もない項目の行に、行末の印か折りたたみの印がありうるか。項目の印のすぐあとが印かコメントの行、
+// 折りたたみのコメントだけの行、参照の定義のあとに印かコメントが続く項目の行。先の絞り込みだけに使い、図に出ない項目かは解析が決める。
+// 項目の印のすぐあとの `# 見出し` は印ではないので外す
+static MARKS_WITHOUT_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^[ \t]*(?:(?:(?:[-*+]|[0-9]+[.)])[ \t]+)+(?:[%#$][^ \t\r\n#]|<!--|\[[^\n]*\]:[^\n]*(?:[ \t][%#$]|<!--))|<!--[ \t]*markdag:)",
+    )
+    .expect("固定の正規表現")
+});
 
 // 中身を HTML として読まない要素 (生の文字の要素と、字を逃がす生の文字の要素)。この中の `<h1>` は見出しにならない
 const RAW_TEXT_ELEMENTS: [&str; 4] = ["script", "style", "textarea", "title"];
@@ -130,21 +141,93 @@ fn may_be_too_deep(markdown: &str) -> bool {
 
 /// 原文から本文の診断を作る。markdown は build_model が受けた原文 (parse_document に渡したものと同じ)
 pub fn body_diagnostics(markdown: &str) -> Vec<Diagnostic> {
+    let (_, markdown) = split_bom(markdown);
+    let mut diagnostics = reading_diagnostics(markdown);
+    if may_have_unused_marks(markdown) {
+        diagnostics.extend(marks_not_applied(markdown));
+    }
+    diagnostics
+}
+
+// 名前も中身もない項目の行に、印がありうるか。frontmatter の一覧の行 (`- $a --> b`) は本文の項目ではないので見ない。
+// YAML として読めない frontmatter は本文になるが、その文書では markdag の記法を読まないので、効く印は折りたたみのコメントだけ
+fn may_have_unused_marks(markdown: &str) -> bool {
+    let start = FRONTMATTER_OPEN
+        .find(markdown)
+        .and_then(|_| FRONTMATTER_CLOSE.find(markdown))
+        .map_or(0, |close| close.end());
+    let (head, body) = markdown.split_at(start);
+    MARKS_WITHOUT_NAME.is_match(if head.contains("<!--") {
+        markdown
+    } else {
+        body
+    })
+}
+
+// 図に出ない項目の行に書いた印。項目は子を親に渡して図から消えるので、印を付ける相手がない
+fn marks_not_applied(markdown: &str) -> Vec<Diagnostic> {
+    let marks = unused_marks(markdown);
+    if marks.is_empty() {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = markdown.split('\n').collect();
+    marks
+        .into_iter()
+        .filter_map(|mark| {
+            let line = lines.get(mark.line)?;
+            let written = line.get(mark.range.clone())?;
+            Some(Diagnostic {
+                severity: Severity::Warning,
+                code: "mark-not-applied".to_string(),
+                message: format!("名前のない項目は図に出ないので、{written} は効きません"),
+                at: Some(SourcePosition {
+                    line: to_u32(mark.line + 1),
+                    column: to_u32(line.get(..mark.range.start)?.chars().count() + 1),
+                    length: to_u32(written.chars().count()),
+                }),
+                hint: Some("印は、図に出る項目か見出しの行の終わりに書きます".to_string()),
+            })
+        })
+        .collect()
+}
+
+// 項目の印 (1 行に 2 つ以上並んでもよい) のあとが、字下げのコードになる空白か、ブロックを始める記号の行と、
+// すぐ下が表の区切り (行末の印は、読む前に取り除く) になりうる項目の行。改行は \r だけでもよい
+static MAYBE_BLOCK_ON_FIRST_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    let marker = r"(?:[-*+]|[0-9]{1,9}[.)])";
+    let start = r"[#><]|```|~~~|(?:[-*_][ \t]*){3}";
+    let space = r"[ \t\x0B\x0C]";
+    let below =
+        format!(r"[^\r\n]*(?:\r\n|\r|\n)[ \t]*-*{space}*[|:](?:[-:|]|{space})*(?:$|[%#$]|<!--)");
+    Regex::new(&format!(
+        r"(?mR)^\u{{FEFF}}*[ \t]*(?:{marker}[ \t]+)*{marker}(?: {{5,}}| *\t|[ \t]+(?:{start})|[ \t]{below})"
+    ))
+    .expect("固定の正規表現")
+});
+
+// 項目の 1 行目から始まるブロックがありうるか。解析では読んだ木で決めるので、これは、診断のために読み直すかを決めるだけ。
+// ありうるものを落とすと警告が消える。当たりすぎても、1 回余計に読むだけで結果は変わらない
+fn may_have_blocks_on_first_lines(markdown: &str) -> bool {
+    MAYBE_BLOCK_ON_FIRST_LINE.is_match(markdown)
+}
+
+// 本文を 1 回読んで分かる診断 (深すぎる入れ子、HTML の見出し、1 行目のブロック)
+fn reading_diagnostics(markdown: &str) -> Vec<Diagnostic> {
     // 前処理は字を取るだけなので、原文で当たらなければ前処理のあとも当たらない。先に原文で安く絞る
     if !may_be_too_deep(markdown)
         && !HTML_HEADING.is_match(markdown)
-        && !FIRST_LINE_BLOCK_CANDIDATE.is_match(markdown)
+        && !may_have_blocks_on_first_lines(markdown)
     {
         return Vec::new();
     }
-    // parse_document と同じ前処理 (記号の大文字、markdag の文書なら注釈の取り除き) と本文の切り出し
+    // parse_document と同じ前処理 (markdag の文書なら注釈の取り除き) と本文の切り出し
     // (frontmatter が YAML として読めなければ本文に残る)。注釈の字 (`#k:***` など) を入れ子に数えない
-    let source = normalize_task_marks(markdown);
-    let extracted = probe_frontmatter(&source).extracted;
-    let text = if extracted {
-        strip_annotations(&source).text
+    let extracted = probe_frontmatter(markdown).extracted;
+    let (text, marks) = if extracted {
+        let stripped = strip_annotations(markdown);
+        (stripped.text, stripped.marks)
     } else {
-        source
+        (markdown.to_string(), IndexMap::new())
     };
     let read = read_frontmatter(&text);
     let (body, frontmatter_lines) = match &read {
@@ -155,14 +238,19 @@ pub fn body_diagnostics(markdown: &str) -> Vec<Diagnostic> {
     let deep = may_be_too_deep(&body);
     let heading = HTML_HEADING.is_match(&body);
     // ノードの 1 行目の規則 (A-219) は markdag の記法を読む文書だけに当てる
-    let first_lines = extracted && FIRST_LINE_BLOCK_CANDIDATE.is_match(&body);
+    let first_lines = extracted && may_have_blocks_on_first_lines(&body);
     if !deep && !heading && !first_lines {
         return Vec::new();
     }
     // 解析と同じく、1 行目のブロックの書き始めを文字にしてから読む (入れ子の深さも書き換えたあとの木で数える)
     let arena = Arena::new();
-    let (document, body, blocks) = parse_outline_body(&arena, &body, extracted);
-    let lines: Vec<&str> = body.split('\n').collect();
+    let OutlineBody {
+        document,
+        text,
+        blocks,
+        ..
+    } = parse_outline_body(&arena, &body, extracted, &marks, frontmatter_lines);
+    let lines: Vec<&str> = text.split('\n').collect();
     let mut diagnostics = Vec::new();
     if heading {
         diagnostics.extend(html_headings(document, &lines, frontmatter_lines));
@@ -184,7 +272,17 @@ pub fn body_diagnostics(markdown: &str) -> Vec<Diagnostic> {
     }
     if deep && let Some(first) = too_deep_nodes(document).first() {
         let start = first.data().sourcepos.start;
-        let at = position(&lines, frontmatter_lines, start.line, start.column, None);
+        let around = first.ancestors().find(|node| {
+            matches!(
+                node.data().value,
+                NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::TableCell
+            )
+        });
+        let read = around.map_or_else(ReadLines::default, |block| ReadLines::of(block, &lines));
+        let (line, byte) = read.written(start.line, read.byte(start));
+        let written: Vec<&str> = body.split('\n').collect();
+        let byte = before_rewriting(line_at(&written, line), line_at(&lines, line), byte);
+        let at = position(&written, frontmatter_lines, line, byte + 1, None);
         diagnostics.push(Diagnostic {
             severity: Severity::Error,
             code: "nesting-too-deep".to_string(),
@@ -431,6 +529,204 @@ mod tests {
                 ("block-on-first-line".to_string(), at(15, 6, 5)),
             ]
         );
+    }
+
+    // 読んだ木に、1 行目から始まるブロックの項目があるか
+    fn has_blocks(markdown: &str) -> bool {
+        let stripped = strip_annotations(markdown);
+        let read = read_frontmatter(&stripped.text);
+        let (body, lines) = match &read {
+            Some(info) => (&stripped.text[info.offset..], info.lines),
+            None => (stripped.text.as_str(), 0),
+        };
+        let arena = Arena::new();
+        let body = normalize_source(body);
+        let read = parse_outline_body(&arena, &body, true, &stripped.marks, lines);
+        !read.blocks.is_empty()
+    }
+
+    // 原文のままでも、印を取り除いて改行をそろえたあとでも、軽い判定に当たるか
+    fn seen(markdown: &str) -> bool {
+        may_have_blocks_on_first_lines(markdown)
+            && may_have_blocks_on_first_lines(&normalize_source(&strip_annotations(markdown).text))
+    }
+
+    // 軽い判定は、読んだ木にブロックがある文書を落とさない
+    #[test]
+    fn notes_first_line_check_never_misses_a_block_in_the_tree() {
+        let corpus = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/judge/corpus");
+        let mut read = 0;
+        for entry in std::fs::read_dir(corpus).expect("照合の文書がある") {
+            let path = entry.expect("ファイル").path();
+            let source = std::fs::read_to_string(&path).expect("読める");
+            assert!(!has_blocks(&source) || seen(&source), "{path:?}");
+            read += 1;
+        }
+        assert!(read > 50, "{read}");
+
+        let mut state: u64 = 11;
+        let mut pick = |parts: &[&'static str]| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            parts[(state >> 33) as usize % parts.len()]
+        };
+        let (mut with_blocks, mut checked) = (0, 0);
+        for _ in 0..60_000 {
+            let mut source = String::from("# R\n\n");
+            for _ in 0..3 {
+                source.push_str(pick(&["", "", " ", "  ", "   ", "    ", "\t"]));
+                for _ in 0..2 {
+                    source.push_str(pick(&[
+                        "", "- ", "-\t", "* ", "1. ", "10) ", "-", "+   ", "> ",
+                    ]));
+                    source.push_str(pick(&["", "", "", " ", "\t", "   ", "    ", " \t"]));
+                }
+                source.push_str(pick(&[
+                    "a",
+                    "",
+                    "# h",
+                    "> q",
+                    "```",
+                    "~~~",
+                    "***",
+                    "---",
+                    "- - -",
+                    "___",
+                    "<div>",
+                    "<b>x</b>",
+                    "<!-- c -->",
+                    "| a |",
+                    "a | b",
+                    "| - |",
+                    "- | -",
+                    ":-:",
+                    "-|",
+                    "[x]: /u",
+                    "[ ] a",
+                    "[ ] # a",
+                    "=",
+                    "`a`",
+                    "$x",
+                    "&#35; h",
+                    "\\# h",
+                    "a %g",
+                    "# h #t",
+                    "- | - %g",
+                    "|-|\u{b}",
+                    "-\u{c}|-",
+                    ": - :",
+                ]));
+                source.push_str(pick(&["\n", "\n", "\n", "\n\n", "\r\n", "\r"]));
+            }
+            checked += 1;
+            if has_blocks(&source) {
+                with_blocks += 1;
+                assert!(seen(&source), "{source:?}");
+            }
+        }
+        assert!(with_blocks * 10 > checked, "{with_blocks} / {checked}");
+    }
+
+    // 軽い判定は、効かない印のある文書を落とさない
+    #[test]
+    fn notes_unused_marks_check_never_misses_a_mark() {
+        let mut state: u64 = 7;
+        let mut pick = |parts: &[&'static str]| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            parts[(state >> 33) as usize % parts.len()]
+        };
+        let (mut with_marks, mut in_frontmatter) = (0, 0);
+        for _ in 0..40_000 {
+            let mut source = String::from(pick(&[
+                "",
+                "---\nmarkdag:\n---\n",
+                "---\r\nmarkdag:\r\n---\r\n",
+                "---\nmarkdag:\n    x:\n        - $a --> b\n---\n",
+                "---\ntitle: [\n- <!-- markdag: fold -->\n  - A\n\n---\n",
+                "---\ntitle: [\n- $a\n  - A\n\n---\n",
+            ]));
+            let head = source.len();
+            for _ in 0..4 {
+                source.push_str(pick(&["", "", "  ", "    ", "\t"]));
+                source.push_str(pick(&["", "- ", "- - ", "1. ", "-\t", "* 2) ", "-"]));
+                source.push_str(pick(&[
+                    "a",
+                    "",
+                    "# h",
+                    "%g",
+                    "#k:v $a",
+                    "#\"k k\"",
+                    "$x a",
+                    "<!-- markdag: fold -->",
+                    "<!-- markdag: foldAll --> %g",
+                    "<!-- c -->",
+                    "[x]: /u",
+                    "[x]: /u $a",
+                    "[x]: /u <!-- markdag: fold -->",
+                    "[ ] %g",
+                    "\\%g",
+                    "a $a",
+                ]));
+                source.push_str(pick(&["\n", "\n", "\n", "\n\n", "\r\n"]));
+            }
+            let marks = unused_marks(&source);
+            if let Some(first) = marks.first() {
+                with_marks += 1;
+                let line = source[..head].matches('\n').count();
+                in_frontmatter += usize::from(first.line < line);
+                assert!(may_have_unused_marks(&source), "{source:?}");
+            }
+        }
+        assert!(
+            with_marks > 4_000 && in_frontmatter > 1_000,
+            "{with_marks} {in_frontmatter}"
+        );
+    }
+
+    // 図を作るとき (解析とモデル) に、本文の全体を読む回数。当たる項目がなければ、解析は 1 回だけ読む
+    #[test]
+    fn notes_body_is_read_again_only_for_blocks_on_first_lines() {
+        use crate::model::model::{ModelOptions, build_model};
+        use crate::parse::outline::BODY_READS;
+        let head = "---\nmarkdag: {}\n---\n# R\n\n";
+        let relations =
+            "---\nmarkdag:\n    relations:\n        depends:\n            - $a --> b\n---\n# R\n\n";
+        for (item, parsing, building) in [
+            ("- a\n- 1. b\n", 1, 0),
+            // ラベルの下の表と、ロゴから始まる項目
+            ("- a\n  | T |\n  |---|\n", 1, 0),
+            ("- a\n- :b: c\n", 1, 0),
+            ("-    A\n", 1, 0),
+            ("- `a` b\n", 1, 0),
+            ("- - A\n", 1, 0),
+            ("- a | b\n", 1, 0),
+            // 軽い判定に当たっても、木に当たる項目がない
+            ("-\tA\n", 1, 1),
+            ("- <b>x</b>\n", 1, 1),
+            ("- #tag\n", 1, 1),
+            // 当たる項目がある
+            ("- # h\n", 2, 2),
+            ("-    \tA\n", 2, 2),
+        ] {
+            // frontmatter の項目 (`- $a --> b`) は、本文の項目ではないので数に入らない
+            for head in [head, relations] {
+                let source = format!("{head}{item}");
+                let before = BODY_READS.get();
+                let parsed = crate::parse::parse_document(&source);
+                assert_eq!(BODY_READS.get() - before, parsing, "{source:?}");
+                let before = BODY_READS.get();
+                build_model(
+                    &parsed.nodes,
+                    &parsed.frontmatter,
+                    Some(&source),
+                    &ModelOptions::default(),
+                );
+                assert_eq!(BODY_READS.get() - before, building, "{source:?}");
+            }
+        }
     }
 
     #[test]

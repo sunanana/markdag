@@ -36,30 +36,30 @@ function quoteParagraph(source: string, line: string, inner: string): string {
     return `<p data-lines="${index},${index + 1}">${inner}</p>`;
 }
 
-describe('リストの入れ物と最初の項目が分け合う 1 行目の印 (B-107 / B-135)', () => {
-    // リストだけの文書: 1 入れ物 (ルート) / 2 設計 / 3 実装 / 4 テスト
+describe('リストの最初の項目の行の印は、最初の項目だけのもの (B-107 / B-135)', () => {
+    // リストだけの文書: 1 名前のないルート / 2 設計 / 3 実装 / 4 テスト
     const listOnly = (marks: string): string => `${MD}- 設計 ${marks}\n- 実装\n- テスト\n`;
 
-    it('リストだけの文書の最初の項目の %グループ、#タグ、$id は最初の項目だけが読み、入れ物は読まない', () => {
+    it('リストだけの文書の最初の項目の %グループ、#タグ、$id は最初の項目だけが読み、ルートは読まない', () => {
         const source = listOnly('%画面班 #担当:山田 $design');
-        const container = nodeOf(source, 1);
+        const root = nodeOf(source, 1);
         const first = nodeOf(source, 2);
         expect(first.refText).toBe('設計');
-        expect({ groups: container.groups, tags: tagRows(container), refId: container.refId }, '入れ物').toEqual({ groups: [], tags: [], refId: null });
+        expect({ groups: root.groups, tags: tagRows(root), refId: root.refId }, 'ルート').toEqual({ groups: [], tags: [], refId: null });
         expect({ groups: first.groups, tags: tagRows(first), refId: first.refId }, '設計').toEqual({ groups: ['画面班'], tags: [['担当', ['山田']]], refId: 'design' });
     });
 
-    it('見出しの下にリストが 2 つあるとき、各リストの入れ物も最初の項目の印を読まない', () => {
-        // 1 R / 2 入れ物 / 3 a / 4 b / 5 番号の入れ物 / 6「1. c」/ 7「2. d」
+    it('見出しの下にリストが 2 つあるとき、見出しも隣の項目も、各リストの最初の項目の印を読まない', () => {
+        // 1 R / 2 a / 3 b / 4「1. c」/ 5「2. d」
         const source = `${MD}# R\n\n- a %g\n- b\n\n1. c #k:v\n2. d\n`;
-        expect(nodeOf(source, 3).refText).toBe('a');
-        expect(nodeOf(source, 2).groups, '入れ物').toEqual([]);
-        expect(nodeOf(source, 3).groups, 'a').toEqual(['g']);
-        expect(tagRows(nodeOf(source, 5)), '番号の入れ物').toEqual([]);
-        expect(tagRows(nodeOf(source, 6)), '1. c').toEqual([['k', ['v']]]);
+        expect(nodeOf(source, 2).refText).toBe('a');
+        expect(nodeOf(source, 1).groups, '見出し').toEqual([]);
+        expect(nodeOf(source, 2).groups, 'a').toEqual(['g']);
+        expect(tagRows(nodeOf(source, 3)), 'b').toEqual([]);
+        expect(tagRows(nodeOf(source, 4)), '1. c').toEqual([['k', ['v']]]);
     });
 
-    it('リストだけの文書の最初の項目のグループは、その項目と子だけに入り、2 つ目からの項目と入れ物には入らない (buildModel の groupsOf)', () => {
+    it('リストだけの文書の最初の項目のグループは、その項目と子だけに入り、2 つ目からの項目とルートには入らない (buildModel の groupsOf)', () => {
         const source = '---\nmarkdag:\n    groups:\n        画面班:\n            label: 画面班\n---\n- 設計 %画面班\n    - 画面\n- 実装\n- テスト\n';
         const parsed = core.parseDocument(source);
         const model = core.buildModel(parsed.nodes, parsed.frontmatter, source);

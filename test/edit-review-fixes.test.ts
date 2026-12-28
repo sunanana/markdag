@@ -1,5 +1,5 @@
 // GUI 編集の差分のレビューで確かめた指摘 (今直すと仕分けたもの) を、公開の入口 (markdag/core) の editSource と inspectNode から、
-// 直す前に落ちるテストとして書く。容器と 1 行目を分け合う最初の項目の削除と付け替え (容器が残る形) と canMark、
+// 直す前に落ちるテストとして書く。リストの最初の項目の削除と付け替えと canMark、
 // 名前の変更の追随で区切りに化ける名前、付け替えでのコードブロックの中身、選び方に読める名前 (x/*、x/**) の参照、
 // BOM で始まる 1 行目の名前、式 1 つのスカラを一覧に書き直すときの行末のコメント。
 // 期待の文書は、比べる前に parseDocument と buildModel で読み方 (ノードの親子、コードの中身、線) を確かめる
@@ -91,17 +91,15 @@ function codeOf(html: string): string | null {
     return match?.[1] ?? null;
 }
 
-describe('レビューの指摘 A-01 / B-02: 容器と 1 行目を分け合う最初の項目の削除と付け替え (容器が残る形)', () => {
-    // design 3.5 の削除の既定と behaviors B-038、B-055: 断るのは「容器がなくなるか、ルートが置き換わる」形だけ (G-008、G-010 は項目 2 つ)
-
-    it('項目 3 つ以上のリストの最初の項目を消すと書き換え、選ぶのは消したノードの親 (ルートなら id 1、見出しの下なら容器)', () => {
+describe('レビューの指摘 A-01 / B-02: リストの最初の項目の削除と付け替え', () => {
+    it('項目 3 つ以上のリストの最初の項目を消すと書き換え、選ぶのは消したノードの親 (行を持たないルートか、見出し)', () => {
         const cases: Array<[string, Target, string, Target]> = [
             ['- a\n- b\n- c\n', [2, 'a'], '- b\n- c\n', [1, '']],
             ['---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n- c\n', [2, 'a'], '---\ntitle: 手順\nmarkdag:\n---\n- b\n- c\n', [1, '手順']],
             ['- a\n    - a1\n- b\n- c\n', [2, 'a'], '- b\n- c\n', [1, '']],
             // 番号付きのリストは、消す前の始まりの番号 (1) から振り直す (例の承認の U7-first)
-            ['# R\n- p\n- q\n\n1. a\n2. b\n3. c\n', [6, '1. a'], '# R\n- p\n- q\n\n1. b\n2. c\n', [5, '']],
-            ['# R\n\n- a\n- b\n- c\n\n1. p\n2. q\n', [3, 'a'], '# R\n\n- b\n- c\n\n1. p\n2. q\n', [2, '']],
+            ['# R\n- p\n- q\n\n1. a\n2. b\n3. c\n', [4, '1. a'], '# R\n- p\n- q\n\n1. b\n2. c\n', [1, 'R']],
+            ['# R\n\n- a\n- b\n- c\n\n1. p\n2. q\n', [2, 'a'], '# R\n\n- b\n- c\n\n1. p\n2. q\n', [1, 'R']],
         ];
         for (const [source, node, expected, chosen] of cases) expectRewritten(deleteNodes(source, node), expected, chosen);
     });
@@ -111,9 +109,9 @@ describe('レビューの指摘 A-01 / B-02: 容器と 1 行目を分け合う�
             ['- a\n- b\n- c\n', [2, 'a'], [3, 'b'], '- b\n    - a\n- c\n', [3, 'a'], 2],
             ['---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n- c\n', [2, 'a'], [4, 'c'], '---\ntitle: 手順\nmarkdag:\n---\n- b\n- c\n    - a\n', [4, 'a'], 3],
             ['- a\n    - a1\n- b\n- c\n', [2, 'a'], [4, 'b'], '- b\n    - a\n        - a1\n- c\n', [3, 'a'], 2],
-            ['# R\n\n- a\n- b\n- c\n\n1. p\n2. q\n', [3, 'a'], [4, 'b'], '# R\n\n- b\n    - a\n- c\n\n1. p\n2. q\n', [4, 'a'], 3],
+            ['# R\n\n- a\n- b\n- c\n\n1. p\n2. q\n', [2, 'a'], [3, 'b'], '# R\n\n- b\n    - a\n- c\n\n1. p\n2. q\n', [3, 'a'], 2],
             // 番号付きのリストは、移す前の始まりの番号 (1) から振り直す (例の承認の U7-first)
-            ['# R\n- p\n- q\n\n1. a\n2. b\n3. c\n', [6, '1. a'], [7, '2. b'], '# R\n- p\n- q\n\n1. b\n    - a\n2. c\n', [7, 'a'], 6],
+            ['# R\n- p\n- q\n\n1. a\n2. b\n3. c\n', [4, '1. a'], [5, '2. b'], '# R\n- p\n- q\n\n1. b\n    - a\n2. c\n', [5, 'a'], 4],
         ];
         for (const [source, node, parent, expected, moved, newParent] of cases) {
             expectRewritten(moveNode(source, node, parent), expected, moved);
@@ -121,26 +119,26 @@ describe('レビューの指摘 A-01 / B-02: 容器と 1 行目を分け合う�
         }
     });
 
-    it('項目 2 つのリストは、1 つ消すか動かすと容器がなくなるので今までどおり structure-changed (G-008、G-010)', () => {
-        expect(deleteNodes('- a\n- b\n', [2, 'a'])).toEqual(refused('structure-changed'));
-        expect(deleteNodes('---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n', [2, 'a'])).toEqual(refused('structure-changed'));
-        expect(deleteNodes('# R\n\n- a\n- b\n\n1. c\n2. d\n', [3, 'a'])).toEqual(refused('structure-changed'));
-        expect(moveNode('- a\n- b\n', [2, 'a'], [3, 'b'])).toEqual(refused('structure-changed'));
+    it('項目 2 つのリストも、1 つ消すか動かせる。リストだけの文書では、残った項目がルートになる', () => {
+        expectRewritten(deleteNodes('- a\n- b\n', [2, 'a']), '- b\n', [1, 'b']);
+        expectRewritten(deleteNodes('---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n', [2, 'a']), '---\ntitle: 手順\nmarkdag:\n---\n- b\n', [1, 'b']);
+        expectRewritten(deleteNodes('# R\n\n- a\n- b\n\n1. c\n2. d\n', [2, 'a']), '# R\n\n- b\n\n1. c\n2. d\n', [1, 'R']);
+        expectRewritten(moveNode('- a\n- b\n', [2, 'a'], [3, 'b']), '- b\n    - a\n', [2, 'a']);
     });
 });
 
-describe('レビューの指摘 A-06: 容器と 1 行目を分け合う項目の canMark', () => {
+describe('レビューの指摘 A-06: リストの最初の項目の canMark', () => {
     // design 3.8: canMark は「1 行目に印を書けるか」で、編集の層は can* で帯のボタンを押せなくする。
-    // 容器は分け合う行の印 (グループ、タグ、$id) を読まず、印は最初の項目だけのもの (plan.md の 5、B-107 / B-135) なので、
-    // 最初の項目も 2 つ目からの項目と同じく印を書け、タグとグループは最初の項目だけに付く (deviations.md の D-034)
+    // 印は最初の項目だけのもの (plan.md の 5、B-107 / B-135) なので、最初の項目も 2 つ目からの項目と同じく印を書け、
+    // タグとグループは最初の項目だけに付く (deviations.md の D-034)
 
-    it('リストだけの文書の最初の項目と、見出しの下の容器の最初の項目も canMark が true (名前、詳細、子と兄弟も true)', () => {
+    it('リストだけの文書の最初の項目と、見出しの下に並ぶリストの最初の項目も canMark が true (名前、詳細、子と兄弟も true)', () => {
         const firstItems: Array<[string, Target]> = [
             ['- a\n- b\n- c\n', [2, 'a']],
             ['---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n- c\n', [2, 'a']],
             ['- a\n- b\n', [2, 'a']],
-            ['# R\n\n- a\n- b\n\n1. c\n2. d\n', [3, 'a']],
-            ['# R\n\n- a\n- b\n\n1. c\n2. d\n', [6, '1. c']],
+            ['# R\n\n- a\n- b\n\n1. c\n2. d\n', [2, 'a']],
+            ['# R\n\n- a\n- b\n\n1. c\n2. d\n', [4, '1. c']],
         ];
         for (const [source, node] of firstItems) {
             expect(inspect(source, node), `${JSON.stringify(source)} の ${node[1]}`).toMatchObject({
@@ -154,26 +152,26 @@ describe('レビューの指摘 A-06: 容器と 1 行目を分け合う項目の
         }
     });
 
-    it('2 つ目からの項目と、容器のない所の項目は canMark が true', () => {
+    it('2 つ目からの項目と、入れ子の項目は canMark が true', () => {
         const markable: Array<[string, Target]> = [
             ['- a\n- b\n- c\n', [3, 'b']],
             ['---\ntitle: 手順\nmarkdag:\n---\n- a\n- b\n- c\n', [4, 'c']],
-            ['# R\n\n- a\n- b\n\n1. c\n2. d\n', [4, 'b']],
-            ['# R\n\n- a\n- b\n\n1. c\n2. d\n', [7, '2. d']],
+            ['# R\n\n- a\n- b\n\n1. c\n2. d\n', [3, 'b']],
+            ['# R\n\n- a\n- b\n\n1. c\n2. d\n', [5, '2. d']],
             ['# R\n- a\n    - a1\n- b\n', [3, 'a1']],
             ['# R\n- a\n- b\n', [2, 'a']],
         ];
         for (const [source, node] of markable) expect(inspect(source, node).canMark, `${JSON.stringify(source)} の ${node[1]}`).toBe(true);
     });
 
-    it('その項目へのタグとグループは書き換え、解析し直すと印は最初の項目だけが読む (容器は読まない)', () => {
-        // 1 容器 (ルート) / 2 a / 3 b / 4 c
+    it('その項目へのタグとグループは書き換え、解析し直すと印は最初の項目だけが読む (ルートは読まない)', () => {
+        // 1 ルート / 2 a / 3 b / 4 c
         const source = '---\nmarkdag:\n---\n- a\n- b\n- c\n';
         expectTarget(source, [2, 'a']);
 
         const tagged = '---\nmarkdag:\n---\n- a #k\n- b\n- c\n';
         expectRewritten(core.editSource(source, { kind: 'setTag', nodes: [{ id: 2, refText: 'a' }], key: 'k', value: null, replaceKey: null }), tagged, [2, 'a']);
-        expect(nodeOf(tagged, 1).tags.map((tag) => tag.key), '容器').toEqual([]);
+        expect(nodeOf(tagged, 1).tags.map((tag) => tag.key), 'ルート').toEqual([]);
         expect(nodeOf(tagged, 2).tags.map((tag) => tag.key), 'a').toEqual(['k']);
 
         const grouped = '---\nmarkdag:\n    groups:\n        group1:\n            label: グループ 1\n            color: "#3B7DD8"\n            boundary: true\n---\n- a %group1\n- b\n- c\n';
@@ -184,7 +182,7 @@ describe('レビューの指摘 A-06: 容器と 1 行目を分け合う項目の
             rename: { kind: 'group', id: 'group1' },
             notes: [],
         });
-        expect(nodeOf(grouped, 1).groups, '容器').toEqual([]);
+        expect(nodeOf(grouped, 1).groups, 'ルート').toEqual([]);
         expect(nodeOf(grouped, 2).groups, 'a').toEqual(['group1']);
     });
 });

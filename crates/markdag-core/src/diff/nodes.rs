@@ -1,7 +1,7 @@
 // ノードごとの変化と、消えたノードと動いたノードの元の場所。
 // 元の原因だけを変化にし、つられて変わった所 (番号のずれ、親から受け継いだ所属、枝ごと動いた配下) は変化にしない。
 // 元の場所は後の図の中の場所で表し、前に同じ親の下で並んでいた順のまま読めるように置く。
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -123,7 +123,7 @@ impl Reading<'_> {
         }
     }
 
-    // 足した・消えたノードとして件数に入れるか。名前のない入れ物は、図に文字が出ないので入れない
+    // 足した・消えたノードとして件数に入れるか。名前のないルートは、図に文字が出ないので入れない
     fn counted(&self, at: usize) -> bool {
         let entry = &self.tree.entries[at];
         !entry.container || entry.shape.name.nameless.is_none()
@@ -219,17 +219,14 @@ impl Pair<'_, '_> {
             changes.push(ChangeRef { kind, surface });
         };
         let changes = &mut node.changes;
-        let container = self.next.tree.entries[self.after].container;
-        // 見出しの段数と、入れ物の種類の違いは見ない
-        if !container {
-            let kinds = (
-                self.base.read.kind_of(before),
-                self.next.read.kind_of(after),
-            );
-            node.node_kind = from_to(kinds.0, kinds.1);
-            if node.node_kind.is_some() {
-                add(changes, ChangeKind::NodeKind, Surface::None);
-            }
+        // 見出しの段数の違いは見ない
+        let kinds = (
+            self.base.read.kind_of(before),
+            self.next.read.kind_of(after),
+        );
+        node.node_kind = from_to(kinds.0, kinds.1);
+        if node.node_kind.is_some() {
+            add(changes, ChangeKind::NodeKind, Surface::None);
         }
         let shapes = (
             &self.base.tree.entries[self.before].shape,
@@ -561,7 +558,7 @@ fn side_of(side: Side, at: usize) -> NodeSide {
     }
 }
 
-// 後の図の木 (入れ物も含む)
+// 後の図の木 (名前のないルートも含む)
 struct Drawn {
     parents: Vec<Option<usize>>,
     // 同じ親の、1 つ前の兄弟
@@ -593,30 +590,6 @@ impl Drawn {
             after: Some(side_of(Side::Next, at)),
             ..self.spot_of(at)
         }
-    }
-
-    // parent の直接の子のうち、at が入っているもの (at 自身のこともある)
-    fn direct_child(&self, parent: Option<usize>, mut at: usize) -> usize {
-        while self.parents[at] != parent {
-            let Some(up) = self.parents[at] else {
-                break;
-            };
-            at = up;
-        }
-        at
-    }
-
-    // before と after の両方が入っている一番内側のノードの直接の子のうち、before が入っているもの (before 自身のこともある)
-    fn last_apart(&self, before: usize, after: usize) -> usize {
-        if self.parents[before] == self.parents[after] {
-            return before;
-        }
-        let above = |at: usize| std::iter::successors(Some(at), |&at| self.parents[at]);
-        let around_after: HashSet<usize> = above(after).collect();
-        above(before)
-            .take_while(|at| !around_after.contains(at))
-            .last()
-            .unwrap_or(before)
     }
 }
 
@@ -657,7 +630,8 @@ impl Ghosts {
             last: HashMap::new(),
             drawn: Drawn::of(next),
         };
-        // 行を持たないルートの残像。題を出していたものは、最上位の並びの先頭に入れる
+        // 行を持たないルートの残像。題を出していたものは、最上位の並びの先頭に入れる。題のないものは図に文字が出ないので、
+        // 線の端点のための場所だけを持つ
         if pairing.next_of[0].is_none() && entries[0].container {
             let top = Spot {
                 parent: None,
@@ -680,30 +654,10 @@ impl Ghosts {
                 .collect();
             let family = Family::new(next, pairing, parent, &kept, &stretches);
             for (order, &at) in children.iter().enumerate() {
-                // 消えた入れ物は、その最初の項目の手前に置く。線の端点のための場所なので、残像の並びには入れない。
-                // 入れ物の中に入れ物が続くときは、外の入れ物も同じ場所になる
-                let mut around = base.tree.container_of(at);
-                while let Some(list) = around {
-                    if pairing.next_of[list].is_none() && !ghosts.spots.contains_key(&list) {
-                        let spot = family.outside_lists(&ghosts.drawn, order);
-                        ghosts.spots.insert(list, spot);
-                    }
-                    around = base.tree.container_of(list);
-                }
                 if kept[order].is_none() {
                     let spot = family.spot(&ghosts.drawn, order);
                     ghosts.put(at, spot);
                 }
-            }
-        }
-        // 中に項目が 1 つもない入れ物は、後の親の先頭に置く
-        for (at, entry) in entries.iter().enumerate() {
-            if entry.container && pairing.next_of[at].is_none() && !ghosts.spots.contains_key(&at) {
-                let spot = Spot {
-                    parent: later_parent(next, pairing, entry.parent).1,
-                    after: None,
-                };
-                ghosts.spots.insert(at, spot);
             }
         }
         ghosts
@@ -736,22 +690,18 @@ fn stretches_of(base: &Reading<'_>, children: &[usize]) -> Vec<Stretch> {
         .collect()
 }
 
-// 前の親 (None は「一番上」) の、後の親。残像でないときの後のノードの添字と、残像も含めたもの
+// 前の親 (None は「一番上」) の、後の親。消えていれば、その残像
 fn later_parent(
     next: &Reading<'_>,
     pairing: &Pairing,
     base_parent: Option<usize>,
-) -> (Option<usize>, Option<NodeSide>) {
+) -> Option<NodeSide> {
     let drawn = match base_parent {
         None => next.tree.entries[0].container.then_some(0),
         Some(at) => pairing.next_of[at],
     };
-    let parent = match (drawn, base_parent) {
-        (Some(at), _) => Some(side_of(Side::Next, at)),
-        (None, Some(at)) => Some(side_of(Side::Base, at)),
-        (None, None) => None,
-    };
-    (drawn, parent)
+    let ghost = || base_parent.map(|at| side_of(Side::Base, at));
+    drawn.map(|at| side_of(Side::Next, at)).or_else(ghost)
 }
 
 // order の兄弟から見て、隣の兄弟の側で一番近い残った兄弟。marks は、隣の兄弟から見た同じもの
@@ -779,8 +729,6 @@ fn beside(
 struct Family {
     // 後の親 (前の親の組の相手。消えていればその残像)
     parent: Option<NodeSide>,
-    // 後の親が残像でないときの、後のノードの添字
-    drawn_parent: Option<usize>,
     // 兄弟の添字ごとの、手前 (自分を除く) と、あと (自分を含む) で一番近い残った兄弟
     earlier: Vec<Option<Landmark>>,
     later: Vec<Option<Landmark>>,
@@ -794,7 +742,6 @@ impl Family {
         kept: &[Option<usize>],
         stretches: &[Stretch],
     ) -> Self {
-        let (drawn_parent, parent) = later_parent(next, pairing, base_parent);
         let mut earlier = vec![None; kept.len()];
         for order in 1..kept.len() {
             earlier[order] = beside(kept, stretches, &earlier, order, order - 1);
@@ -811,40 +758,28 @@ impl Family {
             };
         }
         Family {
-            parent,
-            drawn_parent,
+            parent: later_parent(next, pairing, base_parent),
             earlier,
             later,
         }
     }
 
-    // 残像の場所。残った兄弟から同じリストの残像だけで続いていれば、そのそばに置く。続いていなければ、手前とあとの
-    // 残った兄弟のあいだ、片方しかなければリストの外に置く。間に別のリストの残像があるのにそばへ置くと、残像どうしの順が逆になる
+    // 残像の場所。残った兄弟から同じリストの残像だけで続いていれば、そのすぐ隣に置く。間に別のリストの残像があるのに
+    // すぐ隣へ置くと、残像どうしの順が逆になるので、続いていなければ、手前の残った兄弟の後ろ (なければ、あとの兄弟の手前) に置く
     fn spot(&self, drawn: &Drawn, order: usize) -> Spot {
         let (earlier, later) = (self.earlier[order], self.later[order]);
-        if let Some(mark) = earlier.filter(|mark| mark.joined) {
-            return drawn.just_after(mark.after);
-        }
-        if let Some(mark) = later.filter(|mark| mark.joined) {
+        let joined = |mark: Option<Landmark>| mark.filter(|mark| mark.joined);
+        if joined(earlier).is_none()
+            && let Some(mark) = joined(later).or(later.filter(|_| earlier.is_none()))
+        {
             return drawn.spot_of(mark.after);
         }
-        if let (Some(before), Some(after)) = (earlier, later) {
-            return drawn.just_after(drawn.last_apart(before.after, after.after));
-        }
-        self.outside_lists(drawn, order)
-    }
-
-    // 後の親の直接の子の並びの中の場所 (残った兄弟の入っているリストの入れ物の、外)
-    fn outside_lists(&self, drawn: &Drawn, order: usize) -> Spot {
-        if let Some(mark) = self.earlier[order] {
-            return drawn.just_after(drawn.direct_child(self.drawn_parent, mark.after));
-        }
-        if let Some(mark) = self.later[order] {
-            return drawn.spot_of(drawn.direct_child(self.drawn_parent, mark.after));
-        }
-        Spot {
-            parent: self.parent,
-            after: None,
+        match earlier {
+            Some(mark) => drawn.just_after(mark.after),
+            None => Spot {
+                parent: self.parent,
+                after: None,
+            },
         }
     }
 }
@@ -863,6 +798,7 @@ mod tests {
         ChangeKind, DiffInput, MoveKind, NodeRef, NodeSide, NodeStatus, Place, Side, Surface,
     };
     use crate::diff::{CONTENT_WORK, PAIRING_WORK};
+    use crate::types::NodeKind;
 
     struct Compared<'i> {
         base: Arc<Reading<'i>>,
@@ -1116,18 +1052,9 @@ mod tests {
         for ghost in picture.ghosts.values() {
             assert!(seen.contains(ghost), "{ghost:?}");
         }
-        // 件数に入れない入れ物の残像も、直前の兄弟は同じ親の子
+        // 件数に入れないのは、名前のないルートだけ
         for node in changes.removed.iter().filter(|node| !node.counted) {
-            if let Spot {
-                parent,
-                after: Some(after),
-            } = spot(&node.at)
-            {
-                assert_eq!(after.side, Side::Next);
-                let drawn = next.tree.entries[after.id as usize - 1].drawn_parent;
-                let drawn = drawn.map(|at| side_of(Side::Next, at));
-                assert_eq!(drawn, parent);
-            }
+            assert_eq!((node.base_id, node.kind), (1, NodeKind::Root));
         }
         // 前に同じ親の下にあったものは、前の順のまま読める
         let moved: HashSet<u32> = (changes.nodes.iter())
@@ -1554,7 +1481,7 @@ mod tests {
                 "# R\n\n- a\n- b\n- c\n- d\n- e\n- f\n",
                 "# R\n\n- a\n- b\n\n1. e\n2. f\n"
             ),
-            "R[(a b -c -d) (e f)]"
+            "R[a b -c -d e f]"
         );
         assert_eq!(
             picture(
@@ -1586,7 +1513,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_items_stay_in_their_own_list() {
+    fn removed_items_stay_where_their_list_was() {
         let lists = |lists: &[(&str, &[&str])]| -> String {
             let mut body = "# R\n".to_string();
             for (mark, items) in lists {
@@ -1608,13 +1535,13 @@ mod tests {
             (
                 &[("-", &["a", "b"]), ("1.", &["x", "y", "z"])],
                 &[("-", &["a", "b"]), ("1.", &["y", "z"])],
-                "R[(a b) (-x y z)]",
+                "R[a b -x y z]",
             ),
             // 番号付きが丸ごと別のリストに替わった
             (
                 &[("-", &["a", "b"]), ("1.", &["x", "y"])],
                 &[("-", &["a", "b"]), ("1.", &["p", "q"])],
-                "R[(a b) -x -y (p q)]",
+                "R[a b -x -y p q]",
             ),
             // 2 つのリストが 1 つになって途中が消えた
             (
@@ -1625,35 +1552,35 @@ mod tests {
             (
                 &[("-", &["a", "b", "c", "d"]), ("1.", &["x", "y", "z"])],
                 &[("-", &["a", "b", "c", "d", "z"]), ("1.", &["u", "v"])],
-                "R[(a b c d -x -y z) (u v)]",
+                "R[a b c d -x -y z u v]",
             ),
             // 3 つのリストの真ん中が消えて前後が 1 つになった
             (
                 &[("-", &["a", "b"]), ("1.", &["x", "y"]), ("-", &["c", "d"])],
                 &[("-", &["a", "b", "c", "d"]), ("1.", &["u", "v"])],
-                "R[(a b -x -y c d) (u v)]",
+                "R[a b -x -y c d u v]",
             ),
             (
                 &[("-", &["a"]), ("1.", &["x", "y"]), ("-", &["z"])],
                 &[("-", &["a", "b"]), ("1.", &["u", "v"])],
-                "R[(a b) -x -y -z (u v)]",
+                "R[a -x -y -z b u v]",
             ),
             // 項目が 1 つずつのリスト
             (
                 &[("-", &["a"]), ("1.", &["x"]), ("-", &["z"])],
                 &[("-", &["a", "b"]), ("1.", &["u", "v"])],
-                "R[(a b) -x -z (u v)]",
+                "R[a -x -z b u v]",
             ),
             (
                 &[("-", &["a"]), ("1.", &["x"])],
                 &[("-", &["a", "b"]), ("1.", &["u", "v"])],
-                "R[(a b) -x (u v)]",
+                "R[a -x b u v]",
             ),
             // 2 つのリストの順を入れ替えた
             (
                 &[("-", &["a", "b"]), ("1.", &["x", "y"])],
                 &[("1.", &["x", "y"]), ("-", &["a", "b"])],
-                "R[~a ~b (x y) (a b)]",
+                "R[~a ~b x y a b]",
             ),
         ];
         for (base, next, expected) in cases {
@@ -1707,7 +1634,7 @@ mod tests {
             ),
             ["↪a task"]
         );
-        // 移動先がリストの入れ物の中
+        // 移動先の親に、リストが 2 つ並んでいる
         let (base, next) = (
             input("# R\n\n## A\n\n- a\n- b\n\n## B\n\n- p\n- q\n\n1. x\n2. y\n"),
             input("# R\n\n## A\n\n- b\n\n## B\n\n- p\n- a\n- q\n\n1. x\n2. y\n"),
@@ -1715,8 +1642,8 @@ mod tests {
         assert_eq!(
             only(&base, &next)["move"]["to"],
             json!({
-                "parent": { "side": "next", "id": 5, "label": "" },
-                "after": { "side": "next", "id": 6, "label": "p" },
+                "parent": { "side": "next", "id": 4, "label": "B" },
+                "after": { "side": "next", "id": 5, "label": "p" },
             })
         );
     }
@@ -1747,26 +1674,23 @@ mod tests {
         assert_eq!(summary("", &titled("")), (0, 0, 1, 0));
         assert_eq!(summary(&titled(""), ""), (0, 0, 1, 0));
 
-        // 名前のない入れ物は、場所だけを持つ
-        let (base, next) = (
-            input("# R\n\n- a\n- b\n\n1. x\n2. y\n"),
-            input("# R\n\n- a\n- b\n\n```\nc\n```\n"),
-        );
+        // 名前のないルートは、場所だけを持つ
+        let (base, next) = (input(two), input(one));
         let compared = compared(&base, &next);
         assert_reads_back(&compared);
-        let removed = serde_json::to_value(&compared.changes.removed).expect("JSON にできる");
-        let list = (removed.as_array().into_iter().flatten())
-            .find(|node| node["kind"] == "list" && node["line"] == 6)
-            .expect("消えた入れ物がある");
-        assert_eq!(list["counted"], json!(false));
-        assert_eq!(list["label"], json!(""));
+        let removed = serde_json::to_value(&compared.changes.removed[0]);
         assert_eq!(
-            list["at"]["parent"],
-            json!({ "side": "next", "id": 1, "label": "R" })
+            removed.expect("JSON にできる"),
+            json!({
+                "baseId": 1, "line": null, "label": "", "kind": "root", "counted": false,
+                "at": { "parent": null, "after": null },
+            })
         );
-        assert!(compared.changes.nodes.iter().all(|node| {
-            node.counted || (node.kind == crate::types::NodeKind::List && node.label.is_empty())
-        }));
+        assert!(
+            compared.changes.removed[1..]
+                .iter()
+                .all(|node| node.counted)
+        );
     }
 
     #[test]
@@ -1892,12 +1816,12 @@ mod tests {
             (
                 "- a\n-\n  - foo\n- b\n",
                 "- a\n- d\n\n1. e\n2. f\n",
-                "R[(a d) -foo -b (e f)]",
+                "R[a -foo -b d e f]",
             ),
             (
                 "- a\n- - inner-one\n  - inner-two\n- outer-gone\n- z\n\n1. e\n2. f\n",
                 "- - a\n  - u\n- - z\n  - v\n\n1. e\n2. f\n",
-                "R[((a u) -inner-one -inner-two (-outer-gone z v)) (e f)]",
+                "R[a -inner-one -inner-two u -outer-gone z v e f]",
             ),
         ] {
             let [base, next] = [base, next].map(|body| input(&format!("# R\n\n{body}")));

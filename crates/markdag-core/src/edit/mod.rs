@@ -5,31 +5,46 @@
 // 本文の書き換えと、frontmatter の書き換え (位置の木で行を探して足す、消す、書き直す) と、両方にまたがるグループの書き換え
 // (本文の %印と markdag.groups の定義)、詳細とタグの書き換え (markdag キーのない文書には markdag: を足す)、タスクの記号の付け外しを受け持つ。
 // 本文を書き換えたときは、frontmatter の参照を追って書き直す (名前の変更と削除の追随、読み方が変わって指せなくなった参照の守り)。
-// 原文の書き方の都合では断らず、書き直して通す: 単独の \r は文書の改行にそろえてから操作を当て、行を足す・消す・移す操作は
-// 文書の先頭の BOM を外した原文に当てて 1 行目に BOM を戻し、frontmatter の書き方
-// (フロー形式、| や > の値) で操作が断ったときは、その所を書き直した原文で操作をやり直す。書き直しは操作の書き換えと 1 つの差し替えの列にまとめ、
-// 操作が書き換えないとき (変えない、断る) は書き直しも返さない。
+// 文書の先頭の BOM は、入り口で外して操作を当て、書き換えたあとの 1 行目の頭に戻す (操作の側は BOM を知らない)。
+// 原文の書き方の都合では断らず、書き直して通す: 単独の \r は文書の改行にそろえてから操作を当て、frontmatter の書き方
+// (フロー形式、| や > の値) か本文の書き方 (項目の外なのに字下げの深い中身など) で操作が断ったときは、その所を書き直した原文で操作をやり直す。それでも通らなければ、操作の結果を別の形で書く。
+// 書き直しは操作の書き換えと 1 つの差し替えの列にまとめ、操作が書き換えないとき (変えない、断る) は書き直しも返さない。
 // 操作の失敗は戻り値の status で返し、誤り (境界の封筒の error) にはしない。DOM も JS も知らない。
 pub(crate) mod blocks;
 mod body;
-mod bom;
+mod cutting;
 mod details;
+mod first_line;
 mod frontmatter;
 mod groups;
 mod headings;
+mod items;
+mod keyed;
+mod left_definitions;
 mod lines;
 mod names;
+mod patch;
+mod raised_html;
 mod reading_memo;
+mod ready_for_key;
 mod refs;
 mod relations;
 mod renumber;
+mod reshape;
 mod restyle;
+mod settle;
 mod shape;
 mod tags;
 mod tasks;
+mod title_html;
+mod titled;
 mod value_edits;
 mod verify;
 
+use std::collections::HashSet;
+
+use self::lines::LinePlan;
+use crate::parse::split_bom;
 use crate::types::{
     EditOp, EditReason, EditReasonCode, EditSourceResult, InspectNodeResult, LineSplice, NodeTarget,
 };
@@ -37,30 +52,111 @@ use crate::types::{
 /// 原文に操作を当てる。書き換えたら行の差し替えの列と選び直すもの、そうでなければ変えない理由か断る理由
 pub fn edit_source(source: &str, op: &EditOp) -> EditSourceResult {
     let _remembering = reading_memo::remember();
-    let Some((aligned, text)) = lines::aligned_line_endings(source) else {
-        return restyling(source, op);
+    let (bom, text) = split_bom(source);
+    let result = match lines::aligned_line_endings(text) {
+        Some((aligned, lines)) => with_splices_before(text, &aligned, restyling(&lines, op)),
+        None => restyling(text, op),
     };
-    with_splices_before(source, &aligned, restyling(&text, op))
+    if bom.is_empty() {
+        result
+    } else {
+        keeping_bom(source, result)
+    }
 }
 
-// frontmatter の書き方を書き直す回数の上限 (書き直すたびにフロー形式のブロックか複数行の文字が 1 つ減るので、ふつうは数回で止まる)
-const RESTYLE_LIMIT: usize = 16;
+// 先頭の BOM を外した原文の行に当てる差し替えの列を、source の行に当てる列にする。1 行目に触れる書き換えなら、
+// 新しい 1 行目の頭に BOM を付ける
+fn keeping_bom(source: &str, result: EditSourceResult) -> EditSourceResult {
+    let (bom, text) = split_bom(source);
+    let restored = |splices: Vec<LineSplice>| {
+        if splices.first().is_none_or(|splice| splice.start > 0) {
+            return splices;
+        }
+        let (written, bare): (Vec<&str>, Vec<&str>) =
+            (source.split('\n').collect(), text.split('\n').collect());
+        let mut plan = LinePlan::new(&written);
+        plan.rewrite(0, bare.first().copied().unwrap_or_default().to_string());
+        let mut plan = plan.then(&LinePlan::from_splices(&bare, &splices));
+        match plan.line(0).map(|first| format!("{bom}{first}")) {
+            Some(first) => plan.rewrite(0, first),
+            None => plan.insert(0, vec![bom.to_string()]),
+        }
+        plan.splices()
+    };
+    match result {
+        EditSourceResult::Edited {
+            splices,
+            select,
+            rename,
+            notes,
+        } => EditSourceResult::Edited {
+            splices: restored(splices),
+            select,
+            rename,
+            notes,
+        },
+        other => other,
+    }
+}
 
-// 操作を当て、frontmatter の書き方の都合で断ったら、その所を書き直した原文でやり直す
+// 操作を当てる。文書の形が変わるために断るなら、同じ操作を別の書き方で当てる。候補が増えるほど遅くなるので、コメントで分けるなどの
+// まれにしか要らない書き方は、ふだんの直しで通らないときだけ試す
 fn restyling(source: &str, op: &EditOp) -> EditSourceResult {
-    let mut text = source.to_string();
-    let mut before: Vec<LineSplice> = Vec::new();
-    let mut result = apply(&text, op);
-    for _ in 0..RESTYLE_LIMIT {
+    let result = restyling_with(source, op, &apply, false);
+    if !is_misread(&result) {
+        return result;
+    }
+    let ways: [(&Run, bool); 3] = [
+        (&apply_otherwise, false),
+        (&apply, true),
+        (&apply_apart, false),
+    ];
+    let mut others = ways
+        .into_iter()
+        .map(|(run, has_comments)| restyling_with(source, op, run, has_comments));
+    let is_accepted = |other: &EditSourceResult| !matches!(other, EditSourceResult::Refused { .. });
+    let with_quote_below = || {
+        let (splices, text) = ready_for_key::with_own_quote_below(source, op)?;
+        let result = restyling_with(&text, op, &apply, false);
+        Some(with_splices_before(source, &splices, result)).filter(is_accepted)
+    };
+    let other = others.find(is_accepted).or_else(with_quote_below);
+    other.unwrap_or(result)
+}
+
+// 原文に操作を当てる関数
+type Run = dyn Fn(&str, &EditOp) -> EditSourceResult;
+
+fn is_misread(result: &EditSourceResult) -> bool {
+    matches!(
+        result,
+        EditSourceResult::Refused { reason } if reason.code == EditReasonCode::StructureChanged
+    )
+}
+
+// 操作を run で当て、frontmatter か本文の書き方の都合で断ったら、その所を書き直した原文でやり直す。書き直しても進まなくなれば止める
+fn restyling_with(source: &str, op: &EditOp, run: &Run, has_comments: bool) -> EditSourceResult {
+    let ready = ready_for_key::ready_for_key(source, op);
+    let (mut before, mut text) = ready.unwrap_or_else(|| (Vec::new(), source.to_string()));
+    let mut result = run(&text, op);
+    let mut seen: HashSet<String> = HashSet::new();
+    while seen.insert(text.clone()) {
         let EditSourceResult::Refused { reason } = &result else {
             break;
         };
-        let Some((splices, restyled)) = restyle::restyled(&text, reason) else {
+        if let Some((splices, restyled)) = restyle::restyled(&text, reason) {
+            before = lines::composed(source, &before, &splices);
+            text = restyled;
+            result = run(&text, op);
+        } else if is_misread(&result)
+            && let Some(settled) = settle::settled(&text, op, run, has_comments)
+        {
+            before = lines::composed(source, &before, &settled.splices);
+            text = settled.text;
+            result = settled.result;
+        } else {
             break;
-        };
-        before = lines::composed(source, &before, &splices);
-        text = restyled;
-        result = apply(&text, op);
+        }
     }
     with_splices_before(source, &before, result)
 }
@@ -87,19 +183,8 @@ fn with_splices_before(
     }
 }
 
-fn apply(source: &str, op: &EditOp) -> EditSourceResult {
-    match op {
-        EditOp::AddChild { .. }
-        | EditOp::AddSibling { .. }
-        | EditOp::AddSiblingBefore { .. }
-        | EditOp::DeleteNodes { .. }
-        | EditOp::MoveNode { .. } => bom::keeping_bom(source, op, apply_to),
-        _ => apply_to(source, op),
-    }
-}
-
 // 操作を、受け取った原文の行にそのまま当てる
-fn apply_to(source: &str, op: &EditOp) -> EditSourceResult {
+fn apply(source: &str, op: &EditOp) -> EditSourceResult {
     match op {
         EditOp::AddChild { parent, label } => body::add_child(source, parent, label),
         EditOp::AddSibling { node, label } => body::add_sibling(source, node, label),
@@ -138,9 +223,27 @@ fn apply_to(source: &str, op: &EditOp) -> EditSourceResult {
     }
 }
 
+// ふつうの書き方では文書の形が変わる操作の、別の書き方。なければ断る
+fn apply_otherwise(source: &str, op: &EditOp) -> EditSourceResult {
+    match op {
+        EditOp::RenameNode { node, label } => body::rename_heading_item(source, node, label),
+        EditOp::MoveNode { node, parent } => body::move_as_item(source, node, parent),
+        _ => refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED),
+    }
+}
+
+// 移す先のリストに加えると名前の段落の読まれ方が変わる項目の、また別の書き方。なければ断る
+fn apply_apart(source: &str, op: &EditOp) -> EditSourceResult {
+    match op {
+        EditOp::MoveNode { node, parent } => body::move_to_own_list(source, node, parent),
+        _ => refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED),
+    }
+}
+
 /// ノードの種類、名前の入力の初めの値、詳細の原文と、そのノードにできる操作。
 /// id のノードがないか refText が違えば None (古い id で別のノードのことを返さない)
 pub fn inspect_node(source: &str, node: &NodeTarget) -> Option<InspectNodeResult> {
+    let (_, source) = split_bom(source);
     // 単独の \r のある文書は、書き換えと同じく改行をそろえた原文で読む (ノードは変わらない)
     match lines::aligned_line_endings(source) {
         Some((_, text)) => blocks::inspect(&text, node),

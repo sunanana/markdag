@@ -1,6 +1,5 @@
 // BOM (U+FEFF) で始まり、リストから始まる文書の 1 つ目の項目を、公開の入口 (markdag/core) の editSource で編集する。
 // 行を足す・消す・移す操作が BOM のない同じ文書と同じに通り、BOM は 1 行目の頭に 1 つだけ残る。
-// タスクの行が新しく 1 行目になるときだけ、BOM のすぐあとではタスクと読まれないので BOM を外し、知らせ bom-removed を添える。
 // 全部のノードと文書の形での突き合わせは Rust の側のテストが受け持ち、ここでは境界を通した結果だけを見る
 import { describe, expect, it } from 'vitest';
 import * as core from '../src/core';
@@ -45,7 +44,7 @@ function expectEdited(source: string, operate: Operate, expected: string, chosen
     });
 }
 
-// (操作の名前, 操作, BOM のない文書での期待, 選ぶノードの id, 足す操作か)。1 (容器) / 2 a / 3 b / 4 c
+// (操作の名前, 操作, BOM のない文書での期待, 選ぶノードの id, 足す操作か)。1 (ルート) / 2 a / 3 b / 4 c
 type Case = [string, Operate, string, number, boolean];
 
 describe.each<[string, string, Case[]]>([
@@ -79,11 +78,11 @@ describe.each<[string, string, Case[]]>([
 });
 
 describe('タスクの行が新しく 1 行目になる', () => {
-    it('BOM を外して書き、bom-removed を添える。タスクの状態は残る', () => {
+    it('BOM は残り、タスクの状態も残る', () => {
         const list = '- a\n- [/] b\n- c\n';
         const expected = '- [/] b\n- c\n';
         expectEdited(list, deleteNode(2), expected, 1, false, []);
-        expectEdited(`${BOM}${list}`, deleteNode(2), expected, 1, false, [{ code: 'bom-removed', count: 1, message: expect.stringContaining('BOM') }]);
-        expect(core.parseDocument(expected).nodes.find((node) => node.refText === 'b')?.task?.state).toBe('doing');
+        expectEdited(`${BOM}${list}`, deleteNode(2), `${BOM}${expected}`, 1, false, []);
+        expect(core.parseDocument(`${BOM}${expected}`).nodes.find((node) => node.refText === 'b')?.task?.state).toBe('doing');
     });
 });

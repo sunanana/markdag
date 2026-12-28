@@ -2,7 +2,8 @@
 // frontmatter の参照 (relations の式、markdag.branches と groups の members の項目) の書き方と書き直し。
 // 参照の書き方は (1) 文書で 1 つの $id、(2) 文書で 1 つの名前、(3) 名前のある祖先の名前/名前 の順に、式の項として読み直して
 // (`-->` と `&` の前後のどこでも項 1 つに読まれるか) 同じノードに解決するものを選び、どれでも決まらなければ 1 行目の末尾に足す
-// $n<番号> (使われていない最小の番号) で指す。印を読まない見出しは、ATX の見出しに書き直してから $n を足す。
+// $n<番号> (使われていない最小の番号) で指す。印を読まない見出しは、ATX の見出しに書き直してから、中の項目と行を分け合う項目は、
+// 自分だけの行に分けてから $n を足す。
 // 本文を書き換えたあとには、書き換える前に 1 つのノードに解決していた参照を追う: 名前を変えたノードに一致した区間は新しい名前に
 // 書き直し (名前の変更の追随)、残ったノードを指せなくなった参照はそのノードの今の書き方に書き直す (参照の守り)。
 // ノードを消したときは、relations の項のうち消したノード (と配下) を指す項だけを外す (削除の追随。chain は前後で分け、
@@ -17,8 +18,9 @@ use std::ops::Range;
 use indexmap::IndexMap;
 
 use super::blocks::{ParsedSource, display_name};
+use super::first_line::{Rewrite, own_line, starts_apart};
 use super::frontmatter::ListAppend;
-use super::headings::{AtxHeading, atx_heading};
+use super::headings::atx_heading;
 use super::lines::{LinePlan, split_carriage};
 use super::value_edits::{Applied, ValueChange, ValueEdit};
 use super::verify::{Correspondence, Expectation, keeps_structure};
@@ -37,11 +39,8 @@ use crate::types::{
 pub(super) enum Reference {
     /// そのまま書ける参照
     Written(String),
-    /// 1 行目 (行の添字) の末尾に $n<番号> を足して指す。番号は呼び出し側が決める。印を読まない見出しは、ATX の見出しに書き直してから足す
-    Marker {
-        line: u32,
-        heading: Option<AtxHeading>,
-    },
+    /// 1 行目 (行の添字) の末尾に $n<番号> を足して指す。番号は呼び出し側が決める。そのままでは印を書けない行は、書き直してから足す
+    Marker { line: u32, rewrite: Option<Rewrite> },
 }
 
 /// ノードを指す参照の書き方。決まらず、$n も書けなければ断る理由。resolver は read のノードの解決
@@ -56,7 +55,7 @@ pub(super) fn reference_of(
     }
     if !node.ref_text.is_empty() {
         candidates.push(escape_segment(&node.ref_text, true));
-        // 容器 (名前のないリストの入れ物) を飛ばした、いちばん近い名前のある祖先
+        // 名前のないノードを飛ばした、いちばん近い祖先
         if let Some(ancestor) = named_ancestor(read, node) {
             candidates.push(format!(
                 "{}/{}",
@@ -81,14 +80,24 @@ pub(super) fn reference_of(
         ));
     }
     match read.first_line(node) {
+        Some(first) if !first.nested.is_empty() => match own_line(read, node) {
+            Some(rewrite) => Ok(Reference::Marker {
+                line: first.index,
+                rewrite: Some(rewrite),
+            }),
+            None => Err(fixed_reason(
+                EditReasonCode::StructureChanged,
+                STRUCTURE_CHANGED,
+            )),
+        },
         Some(first) if first.can_mark => Ok(Reference::Marker {
             line: first.index,
-            heading: None,
+            rewrite: None,
         }),
         Some(first) => match atx_heading(read, node) {
             Some(heading) => Ok(Reference::Marker {
                 line: first.index,
-                heading: Some(heading),
+                rewrite: Some(heading),
             }),
             None => Err(reason(
                 EditReasonCode::MarkerLine,
@@ -315,29 +324,37 @@ pub(super) fn rewrite_references<'a>(
 
     // 行に当てる: 本文の行の末尾の $n、frontmatter の後ろの値から順に書き直しと削除、最後に一覧の末尾への書き足し。
     let mut combined = LinePlan::new(&after.lines);
-    // 印を読まない見出しは ATX の見出しに書き直して $n を足す (下線の行を外すと後ろの行がずれるので、後ろの行から当てる)
+    // 行の数が変わる書き直しがあるので、後ろの行から当てる
     let mut given: Vec<&(u32, u32, String)> = planner.markers.given.iter().collect();
     given.sort_by_key(|(_, line, _)| std::cmp::Reverse(*line));
-    for (_, line, ref_id) in given {
-        let heading = planner
-            .markers
-            .headings
-            .iter()
-            .find(|heading| heading.start == *line);
-        match heading {
-            Some(heading) => {
-                combined.remove(
-                    *line as usize + 1,
-                    (heading.count as usize).saturating_sub(1),
-                );
-                combined.rewrite(*line as usize, marked_line(&heading.line, ref_id));
-            }
-            None => {
-                if let Some(text) = after.lines.get(*line as usize) {
-                    combined.rewrite(*line as usize, marked_line(text, ref_id));
-                }
+    for on_line in given.chunk_by(|(_, one, _), (_, other, _)| one == other) {
+        let Some((_, line, _)) = on_line.first() else {
+            continue;
+        };
+        let rewrite = planner.markers.rewrites.iter().find(|(id, rewrite)| {
+            rewrite.start == *line as usize && on_line.iter().any(|(given, _, _)| given == id)
+        });
+        let (owner, mut rewrite) = match rewrite {
+            Some((owner, rewrite)) => (Some(*owner), rewrite.clone()),
+            None => match after.lines.get(*line as usize) {
+                Some(text) => (None, Rewrite::new(*line, 1, vec![(*text).to_string()])),
+                None => continue,
+            },
+        };
+        for (id, _, ref_id) in on_line {
+            // 分けた行では、書き直した項目は自分の行、中の項目は最後の行に印を書く
+            let at = if owner == Some(*id) {
+                rewrite.own
+            } else {
+                rewrite.lines.len() - 1
+            };
+            if let Some(text) = rewrite.lines.get_mut(at) {
+                let node = after.node(*id);
+                let kept = node.and_then(|node| after.with_box_as_text(node, text));
+                *text = marked_line(kept.as_deref().unwrap_or(text), ref_id);
             }
         }
+        rewrite.apply(&mut combined);
     }
     let text = combined.text();
     let mut notes: Vec<EditNote> = edits.iter().filter_map(|edit| edit.note.clone()).collect();
@@ -392,9 +409,18 @@ pub(super) fn rewrite_references<'a>(
     // 書いたあとの確かめ: 本文の形が変わらず、$n が印として読まれ、frontmatter が書いたとおりの値に読まれ、書いた参照がねらいのノードを指す
     let splices = combined.splices();
     let rewritten = ParsedSource::read(&text);
-    let Some(correspondence) =
-        keeps_structure(after, &rewritten, &splices, &Expectation::default())
-    else {
+    let expectation = Expectation {
+        starts: planner
+            .markers
+            .rewrites
+            .iter()
+            .filter_map(|(id, rewrite)| Some((after.node(*id)?, rewrite)))
+            .flat_map(|(node, rewrite)| starts_apart(after, node, rewrite, &combined))
+            .collect(),
+        marked: planner.markers.given.iter().map(|(id, ..)| *id).collect(),
+        ..Expectation::default()
+    };
+    let Some(correspondence) = keeps_structure(after, &rewritten, &splices, &expectation) else {
         return Err(fixed_reason(
             EditReasonCode::StructureChanged,
             STRUCTURE_CHANGED,
@@ -561,14 +587,14 @@ struct Term {
     matched: Option<Vec<u32>>,
 }
 
-// $n を足すノード (本文を書き換えたあとの原文の id)、その 1 行目の行、足す $id。headings は $n を足す前に ATX の見出しに書き直す見出し
+// $n を足すノード (本文を書き換えたあとの原文の id)、その 1 行目の行、足す $id。rewrites は、$n を足す前に当てる書き直しと、そのノード
 #[derive(Default)]
 struct Markers {
     numbers: MarkerNumbers,
     given: Vec<(u32, u32, String)>,
     // ノード → given の添字
     given_at: HashMap<u32, usize>,
-    headings: Vec<AtxHeading>,
+    rewrites: Vec<(u32, Rewrite)>,
 }
 
 // 参照の書き直しを決める。書き方は本文を書き換えたあとの原文で決め、$n は同じノードに 1 つだけ足す
@@ -613,7 +639,7 @@ impl<'p> Planner<'p> {
         };
         match reference_of(self.after, node, &mut self.resolver)? {
             Reference::Written(text) => Ok(text),
-            Reference::Marker { line, heading } => {
+            Reference::Marker { line, rewrite } => {
                 let markers = &mut self.markers;
                 if let Some((_, _, ref_id)) = markers
                     .given_at
@@ -625,7 +651,9 @@ impl<'p> Planner<'p> {
                 let ref_id = markers.numbers.take();
                 markers.given_at.insert(id, markers.given.len());
                 markers.given.push((id, line, ref_id.clone()));
-                self.markers.headings.extend(heading);
+                self.markers
+                    .rewrites
+                    .extend(rewrite.map(|rewrite| (id, rewrite)));
                 Ok(format!("${ref_id}"))
             }
         }
@@ -842,6 +870,11 @@ fn scoped(scope: SelectorScope, reference: &str) -> String {
         SelectorScope::All => format!("{reference}/**"),
         SelectorScope::Branch => format!("({reference})"),
     }
+}
+
+/// frontmatter に、ノードを指す参照が書いてあるか
+pub(super) fn has_references(read: &ParsedSource<'_>) -> bool {
+    !sites_of(&read.parsed.frontmatter).is_empty()
 }
 
 // frontmatter の参照の値。relations は 4 つの kind の式 (一覧の項目か式 1 つのスカラ)、branches と members は一覧の項目

@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use regress::Regex;
 
+use super::bom::split_bom;
 use crate::model::util::JsValue;
 use crate::types::{TaskMark, TaskState, ToggleTaskResult};
 
@@ -56,7 +57,8 @@ pub fn task_mark_of(state: TaskState) -> TaskMark {
 // 行頭の記号。大文字の X は完了として読む。リスト項目は行頭の記号のあと、見出しは # のあと。
 // 下線で書く見出しは行が記号から始まるので、見出しと分かっている行にだけ使う
 // 規則 2.4: 先読みを含むので regress に固定し、断片は原文の文字のまま組む (ECMAScript の意味、フラグなし)
-const LIST_PREFIX: &str = r"[ \t]*(?:[-*+]|\d+[.)])[ \t]+";
+// リストの印は、`- 1. [ ] a` のように 1 行に並ぶことがある。番号は 9 桁まで (CommonMark)
+const LIST_PREFIX: &str = r"[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)+";
 const HEADING_PREFIX: &str = r"[ \t]*(?:#{1,6}[ \t]+)?";
 const MARK: &str = r"\[( |x|X|\/|-)\](?=[ \t])";
 // 規則 1 章 (A-021): 定数の正規表現は LazyLock と expect
@@ -123,7 +125,13 @@ pub fn toggle_task(
         return None;
     }
     let index = line as u32;
-    let current = *lines.get(index as usize)?;
+    let written = *lines.get(index as usize)?;
+    // 文書の先頭の BOM は、読まずに返す行に残す
+    let (bom, current) = if index == 0 {
+        split_bom(written)
+    } else {
+        ("", written)
+    };
     // 規則 2.2: g なしの replace は最初の 1 か所だけ。置き換えは find の範囲で手で組む (規則 2.4)
     let found = TASK_LINE.find(current)?;
     let range = found.range();
@@ -140,10 +148,10 @@ pub fn toggle_task(
         if raw == "X" { "x" } else { raw }.to_string(),
     ))?;
     let next = next_task_mark(mark, cycle)?;
-    let text = format!("{before}{prefix}[{}]{after}", next.as_str());
+    let text = format!("{bom}{before}{prefix}[{}]{after}", next.as_str());
     // DESIGN (b): 変えないなら None。書き換えても行が同じ (1 要素の cycle で `[x]` → `[x]`) ときも、
     // 包みが継ぎ足さないことで対になっていないサロゲートを原文のまま保つ
-    if text == current {
+    if text == written {
         return None;
     }
     Some(ToggleTaskResult { line: index, text })

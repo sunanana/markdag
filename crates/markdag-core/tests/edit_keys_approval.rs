@@ -485,20 +485,19 @@ fn edit_approval_first_move_out_restarts_from_the_number_the_list_started_with()
 }
 
 #[test]
-fn edit_approval_first_delete_and_move_in_a_list_container_restart_from_the_first_number() {
-    // 見出しの下に種類の違うリストが 2 つ (容器と 1 行目を分け合う最初の項目。A-01)。
-    // 1 R / 2 容器 / 3 p / 4 q / 5 容器 / 6 a / 7 b / 8 c
+fn edit_approval_first_delete_and_move_beside_another_list_restart_from_the_first_number() {
+    // 見出しの下に種類の違うリストが 2 つ。1 R / 2 p / 3 q / 4 a / 5 b / 6 c
     let source = "# R\n- p\n- q\n\n1. a\n2. b\n3. c\n";
-    let result = delete_nodes(source, &[(6, "1. a")]);
-    assert_rewritten(source, &result, "# R\n- p\n- q\n\n1. b\n2. c\n", (5, ""));
+    let result = delete_nodes(source, &[(4, "1. a")]);
+    assert_rewritten(source, &result, "# R\n- p\n- q\n\n1. b\n2. c\n", (1, "R"));
 
-    let result = move_node(source, (6, "1. a"), (7, "2. b"));
+    let result = move_node(source, (4, "1. a"), (5, "2. b"));
     assert_moved(
         source,
         &result,
         "# R\n- p\n- q\n\n1. b\n    - a\n2. c\n",
-        (7, "a"),
-        6,
+        (5, "a"),
+        4,
     );
 }
 

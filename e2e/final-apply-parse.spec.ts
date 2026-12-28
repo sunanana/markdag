@@ -99,7 +99,7 @@ test.describe('見出しの詳細 (plan.md の 10)', () => {
 });
 
 test.describe('リストだけの文書の最初の項目の印 (plan.md の 5。B-107 / B-135)', () => {
-    // 1 入れ物 (ルート) / 2 設計 / 3 実装 / 4 テスト
+    // 1 名前のないルート / 2 設計 / 3 実装 / 4 テスト
     const GROUPED = ['---', 'markdag:', '    groups:', '        画面班:', '            label: 画面班', '            color: "#3B7DD8"', '            boundary: true', '---', '', '- 設計 %画面班', '- 実装', '- テスト', ''].join('\n');
 
     test('最初の項目に %グループ を書くと、グループに入るのは最初の項目だけで、枠はその項目を囲み、2 つ目からの項目は枠の外', async ({ page }) => {
@@ -112,7 +112,7 @@ test.describe('リストだけの文書の最初の項目の印 (plan.md の 5�
         expect(apart(frame, await boxOf(page, `${nodeSelector(4)} .mdag-box`)), 'テストの箱は枠と重ならない').toBe(true);
     });
 
-    test('最初の項目に #タグ を書くと、タグは最初の項目にだけ出て、入れ物の丸には出ない', async ({ page }) => {
+    test('最初の項目に #タグ を書くと、タグは最初の項目にだけ出て、名前のないルートの丸には出ない', async ({ page }) => {
         await renderDoc(page, ['---', 'markdag:', '---', '', '- 設計 #担当:山田', '- 実装', '- テスト', ''].join('\n'));
         await expect(page.locator(nodeSelector(2))).toBeVisible();
         expect(await shownTags(page)).toEqual({ '2': '#担当:山田' });

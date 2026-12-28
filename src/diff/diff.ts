@@ -40,7 +40,7 @@ export interface DocumentDiff {
     limited: boolean;
 }
 
-export type NodeKind = 'heading' | 'item' | 'root' | 'list' | 'block';
+export type NodeKind = 'heading' | 'item' | 'root' | 'block';
 
 // どちらのドキュメントのノードか
 export interface NodeSide {
@@ -69,7 +69,7 @@ export interface NodeDiff {
     // 後の 1 行目の文字。名前のないノードは ''
     label: string;
     kind: NodeKind;
-    // 件数に入れるか。足した・消えたのうち、名前のない入れ物だけ false
+    // 件数に入れるか。足した・消えたのうち、名前のないルートだけ false
     counted: boolean;
     // 動いて中身も変わったら 'moved'
     status: 'added' | 'moved' | 'changed';
@@ -194,7 +194,7 @@ export interface DiffVisibility {
 export interface VisibleDiff {
     // 図に出ているノードのうち、差分のあるもの
     nodes: Array<{ id: number; shown: ChangeRef[]; hidden: ChangeRef[] }>;
-    // 残像の場所が図に出ている、消えたノード (前の番号。件数に入れない入れ物も入る)
+    // 残像の場所が図に出ている、消えたノード (前の番号。件数に入れない、名前のないルートも入る)
     removed: number[];
     // 移動元の残像の場所が図に出ている、動いたノード (前の番号)
     movedFrom: number[];

@@ -224,9 +224,9 @@ fn same_nodes_and_lines_for_each_frontmatter_fence() {
         ),
         (
             "\u{feff}---\nmarkdag: {}\n---\n# R\n\n- a %g\n",
-            false,
-            "{}",
-            "R@3-4 a %g@5-6",
+            true,
+            "{\"markdag\":{}}",
+            "R@3-4 a%g@5-6",
         ),
         (
             "---\nmarkdag: [\n---\n# R\n\n- a %g\n",
@@ -282,7 +282,7 @@ fn same_nodes_and_lines_for_each_frontmatter_fence() {
             "---\ntitle: 題\nmarkdag:\n---\n- a %g\n- b\n",
             true,
             "{\"title\":\"題\",\"markdag\":null}",
-            "題@4-6 a%g@4-5 b@5-6",
+            "題@- a%g@4-5 b@5-6",
         ),
         (
             "---\n\n---\nmarkdag: {}\n---\n- a %g\n",
@@ -542,6 +542,7 @@ fn assert_same_edits(expected: &str, least: usize) {
 }
 
 // 期待値は 0.16.1 の答え。フロー形式と複数行の値の frontmatter、単独の \r、BOM、番号付きのリストのある文書に、操作の全部を当てたもの
+// (BOM のある文書の分は、BOM のない同じ文書での答えの頭に BOM を付けたもの)
 #[test]
 fn same_edits_for_each_way_of_writing() {
     assert_same_edits(include_str!("fixtures/core_speed/edits.json"), 300);

@@ -103,7 +103,7 @@ function expectResult(outcome: core.EditOutcome, expected: string, chosen: Targe
 const bodyOf = (text: string): string => text.split('---\n').at(-1) ?? '';
 
 describe('K-002: BOM で始まる文書でも、BOM のない文書と同じく番号を振り直す (BOM は残る)', () => {
-    // BOM のないリストだけの文書。1 (容器) / 2 a / 3 b / 4 c
+    // BOM のないリストだけの文書。1 (ルート) / 2 a / 3 b / 4 c
     const LIST = '1. a\n2. b\n3. c\n';
     const cases: Array<[string, (source: string) => core.EditOutcome, string, Target, boolean]> = [
         ['上に足す', (source) => addSiblingBefore(source, [3, '2. b']), `1. a\n2. ${NEW}\n3. b\n4. c\n`, [3, `2. ${NEW}`], true],
@@ -149,14 +149,20 @@ describe('K-004: 番号のずれたリストの末尾に足すと、全体を図
         expectResult(moveNode(source, [7, 'x'], [2, '作業']), expected, [6, '4. x'], false);
     });
 
-    it('合流で末尾に足す: 始点の枝がリストの入れ物なら最後の項目に足し、前の項目も図の番号にそろえる (本文だけを比べる)', () => {
-        // 1 R / 2 入れ物 / 3 p / 4 q / 5 入れ物 / 6 a / 7 b / 8 c
+    it('合流点は、いちばん後ろの始点の項目の次に同じリストの項目として足し、ほかの項目も図の番号にそろえる (本文だけを比べる)', () => {
+        // 1 R / 2 p / 3 q / 4 a / 5 b / 6 c
         const source = '---\nmarkdag:\n---\n# R\n- p\n- q\n\n1. a\n5. b\n6. c\n';
-        const outcome = joinIntoNew(source, [6, '1. a'], [7, '2. b']);
-        const after = editedSource(outcome);
-        expect(bodyOf(after)).toBe(`# R\n- p\n- q\n\n1. a\n2. b\n3. c\n4. ${JOINED}\n`);
-        expect(childrenOf(after, 5)).toEqual(['1. a', '2. b', '3. c', `4. ${JOINED}`]);
-        if (outcome.status === 'edited') expect(outcome.select).toEqual(selected([9, `4. ${JOINED}`]));
+        const cases: Array<[Target, string[], number, string]> = [
+            [[5, '2. b'], ['1. a', '2. b', `3. ${JOINED}`, '4. c'], 6, `3. ${JOINED}`],
+            [[6, '3. c'], ['1. a', '2. b', '3. c', `4. ${JOINED}`], 7, `4. ${JOINED}`],
+        ];
+        for (const [last, items, id, refText] of cases) {
+            const outcome = joinIntoNew(source, [4, '1. a'], last);
+            const after = editedSource(outcome);
+            expect(bodyOf(after)).toBe(`# R\n- p\n- q\n\n${items.join('\n')}\n`);
+            expect(childrenOf(after, 1)).toEqual(['p', 'q', ...items]);
+            if (outcome.status === 'edited') expect(outcome.select).toEqual(selected([id, refText]));
+        }
     });
 
     it('今の決まりのまま: 連番のリストは続きの番号、全部同じ番号のリストは同じ番号で末尾に足す', () => {
@@ -169,7 +175,7 @@ describe('K-004: 番号のずれたリストの末尾に足すと、全体を図
             const moved = `# R\n\n## 作業\n${a}. a\n${b}. b\n${c}. c\n\n## 後で\n- x\n- y\n`;
             expectResult(moveNode(moved, [7, 'x'], [2, '作業']), `# R\n\n## 作業\n${a}. a\n${b}. b\n${c}. c\n${n}. x\n\n## 後で\n- y\n`, [6, '4. x'], false);
             const joined = `---\nmarkdag:\n---\n# R\n- p\n- q\n\n${a}. a\n${b}. b\n${c}. c\n`;
-            expect(bodyOf(editedSource(joinIntoNew(joined, [6, '1. a'], [7, '2. b'])))).toBe(`# R\n- p\n- q\n\n${a}. a\n${b}. b\n${c}. c\n${n}. ${JOINED}\n`);
+            expect(bodyOf(editedSource(joinIntoNew(joined, [4, '1. a'], [6, '3. c'])))).toBe(`# R\n- p\n- q\n\n${a}. a\n${b}. b\n${c}. c\n${n}. ${JOINED}\n`);
         }
     });
 });

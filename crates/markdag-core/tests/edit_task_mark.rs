@@ -5,13 +5,12 @@
 // - タスク解除: 状態によらず (`[ ]` `[/]` `[x]` `[X]` `[-]`) 記号とあとの空白を外す。外したあとに別の書き方に読まれる名前は `\` で逃がす。
 //   名前が空のタスクの項目は記号を `\` で逃がして名前として残す
 // - 2 つ以上: タスクにできるものだけを見て、1 つでもタスクでないものがあればそれだけに書き (タスクのものは状態のまま)、全部タスクなら全部外す。
-//   タスクにできないノード (表、コード、リストの入れ物、自分の行を持たないルート、名前が空の項目、1 行目が文章でない項目。markdag キーの有無によらない) と、
-//   タスク解除で外すと HTML のブロックとして読まれて見出しでなくなるタスクは飛ばし、1 つもなければ断る。指したノードは全部選び直す。
-//   名前が HTML のブロックで始まる項目は `\` を足さずに付け外しする (図の形か名前が変わるものは書かない)
-// - 名前 (refText) と id、親子、名前のあとの印、frontmatter (relations と groups) は変えない。BOM は 1 行目に書くときだけ外す。CRLF と改行で終わらない文書はそのまま
+//   タスクにできないノード (表、コード、自分の行を持たないルート、名前が空の項目、中身が段落から始まらない項目。markdag キーの有無によらない) と、
+//   タスク解除で外すと HTML のブロックとして読まれて見出しでなくなるか中身が変わるタスクは飛ばし、1 つもなければ断る。指したノードは全部選び直す。
+//   HTML で始まる名前のタスクは `\` を足さずに外す
+// - 名前 (refText) と id、親子、名前のあとの印、frontmatter (relations と groups) は変えない。BOM は残す。CRLF と改行で終わらない文書はそのまま
 // - U1: 下線の見出しは見出しの文字の行の先頭に書き、下線の行は変えない。U2: 規則の requireUpstreamDone は当てない
 // 読み取りだけのグループ (U2 の readonlyGroups) は編集の層が操作に渡さないことで守るので、ここでは見ない (editSource が規則をどう扱うかは spec.md が決めていない)。
-// 番号付きの項目の作業中と中止の解除 (修正案 T-007) と、BOM のすぐあとのタスクの記号の読み方 (修正案 T-002) は答えが出ていないので見ない。
 // 公開の markdag_core::edit (edit_source、inspect_node) と解析 (parse_document) だけを使う。指すノードは操作の前に原文の解析で id と refText を確かめる。
 // 関数名は `cargo test -p markdag-core edit_` で選ばれるよう edit_ で始める
 use markdag_core::edit::{edit_source, inspect_node};
@@ -162,15 +161,23 @@ fn tag_pairs(node: &OutlineNode) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-// 書き換えの前とあとで、タスクの状態のほかは図の形が同じ: ノードの数、id、名前、親、行の範囲、グループ、$id、タグ、詳細、frontmatter
+// 書き換えの前とあとで、タスクの状態のほかは図の形が同じ: 行の範囲と、下の全部
 fn assert_same_outline(before: &str, after: &str) {
+    assert_same_nodes(before, after);
+    for (a, b) in nodes_of(before).iter().zip(&nodes_of(after)) {
+        assert_eq!(a.lines, b.lines, "id {} の行: {after:?}", a.id);
+    }
+}
+
+// 行の範囲を見ない比べ (行の数が変わる書き換え): ノードの数、id、名前、親、グループ、$id、タグ、詳細、frontmatter
+fn assert_same_nodes(before: &str, after: &str) {
     let old = nodes_of(before);
     let new = nodes_of(after);
     assert_eq!(old.len(), new.len(), "ノードの数: {after:?}");
     for (a, b) in old.iter().zip(new.iter()) {
         assert_eq!(
-            (a.id, &a.ref_text, a.parent, &a.lines, &a.groups, &a.ref_id),
-            (b.id, &b.ref_text, b.parent, &b.lines, &b.groups, &b.ref_id),
+            (a.id, &a.ref_text, a.parent, &a.groups, &a.ref_id),
+            (b.id, &b.ref_text, b.parent, &b.groups, &b.ref_id),
             "id {} が変わらない: {after:?}",
             a.id
         );
@@ -186,12 +193,18 @@ fn assert_same_outline(before: &str, after: &str) {
 
 // 書き換えた結果: 原文の全体、選び直すのは指したノードの全部、名前の入力は開かない、図の形はタスクの状態のほか同じ
 fn assert_toggled(source: &str, result: &Value, expected: &str, targets: &[Target]) {
+    assert_toggled_moving_lines(source, result, expected, targets);
+    assert_same_outline(source, expected);
+}
+
+// 2 行をつなぐか空行をはさむ書き換えの結果。行の範囲は変わる
+fn assert_toggled_moving_lines(source: &str, result: &Value, expected: &str, targets: &[Target]) {
     assert_eq!(applied(source, result), expected, "{source:?}: {result}");
     let mut wanted = targets.to_vec();
     wanted.sort();
     assert_eq!(selected_targets(result), wanted, "{result}");
     assert_eq!(result["rename"], Value::Null, "{result}");
-    assert_same_outline(source, expected);
+    assert_same_nodes(source, expected);
 }
 
 fn assert_no_notes(result: &Value) {
@@ -653,8 +666,8 @@ fn edit_task_mark_skips_nodes_that_cannot_be_tasks() {
 }
 
 #[test]
-fn edit_task_mark_skips_list_containers_and_roots_without_a_line() {
-    // リストの入れ物と自分の行を持たないルートもタスクにできない (spec.md「タスクにできるノード」)。項目と一緒なら飛ばす
+fn edit_task_mark_skips_roots_without_a_line() {
+    // 自分の行を持たないルートもタスクにできない (spec.md「タスクにできるノード」)。項目と一緒なら飛ばす
     let source = "---\ntitle: 買い物リスト\n---\n\n- 牛乳\n- 卵\n";
     let root = named(source, "買い物リスト");
     let mut targets = vec![(root.id, root.ref_text.clone())];
@@ -667,20 +680,14 @@ fn edit_task_mark_skips_list_containers_and_roots_without_a_line() {
         &targets,
     );
 
-    // 見出しの下に 2 つあるリストの入れ物 (名前を持たない、項目の親)
+    // 見出しの下に 2 つあるリストの項目は、どちらも見出しの子で、一緒に付けられる
     let source = "# 二つのリスト\n\n- 赤\n- 青\n\n1. 一号\n2. 二号\n";
-    let red = named(source, "赤");
-    let container = node_of(source, red.parent.expect("親がある"));
-    let targets = vec![
-        (container.id, container.ref_text.clone()),
-        (red.id, "赤".to_string()),
-    ];
-    assert_eq!(kind_of(source, &targets[0]), "list");
+    let targets = by_names(source, &["赤", "1. 一号"]);
     let result = toggle(source, &targets);
     assert_toggled(
         source,
         &result,
-        "# 二つのリスト\n\n- [ ] 赤\n- 青\n\n1. 一号\n2. 二号\n",
+        "# 二つのリスト\n\n- [ ] 赤\n- 青\n\n1. [ ] 一号\n2. 二号\n",
         &targets,
     );
 }
@@ -863,14 +870,12 @@ fn edit_task_mark_keeps_a_document_without_a_final_newline() {
 }
 
 #[test]
-fn edit_task_mark_removes_the_bom_only_when_writing_the_first_line() {
-    // spec.md「書き換え」: 文書の先頭に BOM があり 1 行目のノードに記号を書くときは BOM を外す (data/task-mark-bom-first-line、
-    // data/task-mark-bom-heading-crlf)。2 行目から下だけを書くときは BOM に触らない (screen/task-bom-first-line、data/task-unmark-bom-later-lines)。
-    // BOM を外した知らせを editSource が出すかは決まっていないので、知らせは見ない
+fn edit_task_mark_keeps_the_bom() {
+    // 1 行目のノードに記号を書くときも、2 行目から下だけを書くときも、BOM は文書の先頭に残る
     let source = "\u{feff}- 一行目の項目\n- 二行目の項目\n- [ ] 三行目のタスク\n";
     let targets = by_names(source, &["一行目の項目", "二行目の項目"]);
     let result = toggle(source, &targets);
-    let expected = "- [ ] 一行目の項目\n- [ ] 二行目の項目\n- [ ] 三行目のタスク\n";
+    let expected = "\u{feff}- [ ] 一行目の項目\n- [ ] 二行目の項目\n- [ ] 三行目のタスク\n";
     assert_toggled(source, &result, expected, &targets);
     for (id, name) in &targets {
         assert_eq!(state_of(expected, *id).as_deref(), Some("todo"), "{name}");
@@ -881,7 +886,7 @@ fn edit_task_mark_removes_the_bom_only_when_writing_the_first_line() {
     assert_toggled(
         source,
         &result,
-        "- [ ] 一行目の項目\n- 二行目の項目\n- [ ] 三行目のタスク\n",
+        "\u{feff}- [ ] 一行目の項目\n- 二行目の項目\n- [ ] 三行目のタスク\n",
         &targets,
     );
 
@@ -900,7 +905,7 @@ fn edit_task_mark_removes_the_bom_only_when_writing_the_first_line() {
     assert_toggled(
         source,
         &result,
-        "# [ ] 引っ越し\r\n\r\n## 準備\r\n- 見積もりを取る\r\n",
+        "\u{feff}# [ ] 引っ越し\r\n\r\n## 準備\r\n- 見積もりを取る\r\n",
         &targets,
     );
 
@@ -967,11 +972,10 @@ fn assert_refused_because(result: &Value, code: &str, message: &str) {
 
 #[test]
 fn edit_task_mark_refuses_items_whose_first_line_is_not_text() {
-    // markdag キーのない文書で、項目の 1 行目の印のあとが段落の書き始めでない形は、タスクにできないノード。1 つだけを指せば原文を変えずに
+    // markdag キーのない文書で、項目の中身が段落から始まらない形は、タスクにできないノード。1 つだけを指せば原文を変えずに
     // marker-line で断り、事実の canToggleTask は false。印のあとの空白が 5 桁以上 (字下げのコード。タブは 4 の倍数の桁まで進めて数える)、
-    // 見出し、引用、リスト (1 行に 2 つの印は外側と内側の両方)、柵、区切り線、1 行目が空で 2 行目から名前を読む項目。
-    // 番号付きの項目のコードの中に記号を書かない (B-01)。HTML のブロックで始まる項目は例外で、下の付け外しのテストが見る
-    let forms: [(&str, &[u32]); 16] = [
+    // 見出し、引用、柵、区切り線、HTML のブロック、参照の定義だけの項目。番号付きの項目のコードの中に記号を書かない (B-01)
+    let forms: [(&str, &[u32]); 15] = [
         ("-     a", &[2]),
         ("-      a", &[2]),
         ("-\t\ta", &[2]),
@@ -980,14 +984,13 @@ fn edit_task_mark_refuses_items_whose_first_line_is_not_text() {
         ("1.\t\ta", &[2]),
         ("- # a", &[2]),
         ("- > a", &[2]),
-        ("1. - a", &[2, 3]),
-        ("- - a", &[2]),
-        ("- 1. a", &[2]),
         ("- ```\n  x\n  ```", &[2]),
         ("- ~~~", &[2]),
         ("- ***", &[2]),
-        ("-\n  a", &[2]),
-        ("1.\n   a", &[2]),
+        ("- <div>a</div>", &[2]),
+        ("- <div>a</div>\n\n  a", &[2]),
+        ("1. <div>a</div>", &[2]),
+        ("- [a]: http://x", &[2]),
     ];
     for (form, ids) in forms {
         let source = format!("# R\n\n{form}\n- z\n");
@@ -1012,12 +1015,12 @@ fn edit_task_mark_refuses_items_whose_first_line_is_not_text() {
 #[test]
 fn edit_task_mark_keeps_the_empty_name_reason_for_items_without_a_name() {
     // 名前が空の項目の理由 (empty-name と、名前を付けるよう求める文) は、本当に名前が空の項目 (1 行目にも 2 行目からも名前がない) だけに出す。
-    // markdag キーのある文書の 1 行目が空の項目は、2 行目があっても名前を持たない (A-219)。2 行目から名前を読む項目は上の 1 行目が文章でない理由 (B-03)
+    // 2 行目から名前を読む項目には、markdag キーの有無によらず付けられる
     let sources = [
         "# R\n\n- \n- z\n".to_string(),
         "# R\n\n-\n- z\n".to_string(),
         "# R\n\n1.\n2. z\n".to_string(),
-        format!("{KEYED}# R\n\n-\n  a\n- z\n"),
+        format!("{KEYED}# R\n\n-\n- z\n"),
     ];
     for source in &sources {
         let target = by_ids(source, &[2]).remove(0);
@@ -1033,7 +1036,8 @@ fn edit_task_mark_keeps_the_empty_name_reason_for_items_without_a_name() {
 
 #[test]
 fn edit_task_mark_skips_items_whose_first_line_is_not_text_among_other_targets() {
-    // 2 つ以上を指せば、1 行目が文章でない項目は飛ばして残りを書く (全体を断らない)。飛ばした項目の行は変えず、指したノードは全部選び直す
+    // 2 つ以上を指せば、中身が段落から始まらない項目は飛ばして残りを書く (全体を断らない)。飛ばした項目の行は変えず、指したノードは全部選び直す。
+    // 名前が 2 行目の項目は、2 行をつないで書く
     let source = "# R\n\n1. a\n2.     b\n3. # c\n4. d\n";
     let targets = by_ids(source, &[2, 3, 4, 5]);
     let result = toggle(source, &targets);
@@ -1047,10 +1051,10 @@ fn edit_task_mark_skips_items_whose_first_line_is_not_text_among_other_targets()
     let source = "# R\n\n-     a\n-\n  b\n- c\n";
     let targets = by_ids(source, &[2, 3, 4]);
     let result = toggle(source, &targets);
-    assert_toggled(
+    assert_toggled_moving_lines(
         source,
         &result,
-        "# R\n\n-     a\n-\n  b\n- [ ] c\n",
+        "# R\n\n-     a\n- [ ] b\n- [ ] c\n",
         &targets,
     );
 }
@@ -1059,7 +1063,7 @@ fn edit_task_mark_skips_items_whose_first_line_is_not_text_among_other_targets()
 fn edit_task_mark_refuses_unmarking_tasks_that_would_be_read_as_html_blocks() {
     // 記号を外すと本文が HTML のブロックとして読まれて見出しでなくなる下線の見出しのタスクは、キーの有無によらずタスク解除できないノード。
     // `\` で逃がして HTML を文字に変える書き換えはしない。1 つだけを指せば原文を変えずに marker-line で断り、事実の canToggleTask は false (A-01、B-02)。
-    // 項目は外しても Markdown の表示が記号のほか変わらないので外す (下の付け外しのテスト)
+    // 項目は、外しても中身が記号のほか変わらなければ外す (下の付け外しのテスト)
     let sources = [
         "# R\n\n[x] <div>a</div>\n---\n".to_string(),
         "# R\n\n[/] <p>a</p>\n---\n".to_string(),
@@ -1138,7 +1142,7 @@ fn edit_task_mark_skips_tasks_that_cannot_be_unmarked_among_other_targets() {
 #[test]
 fn edit_task_mark_inspect_tells_whether_the_task_mark_can_be_toggled() {
     // 事実の canToggleTask: タスクでないノードは記号を付けられるか、タスクは記号を外せるか。自分の行を持つ見出しと項目 (ルート、下線の見出し、
-    // 名前が `[ ]` の項目、どの状態のタスクも) はでき、名前が空の項目、表、リストの入れ物、自分の行を持たないルートはできない
+    // 名前が `[ ]` の項目、どの状態のタスクも) はでき、名前が空の項目、表、自分の行を持たないルートはできない
     let source = "# R\n\n## 準備\n- a\n- [/] b\n- \\[ ] c\n- \n\n下線\n---\n\n## 費用\n\n| x | y |\n| - | - |\n| 1 | 2 |\n";
     for target in by_names(source, &["R", "準備", "a", "b", "[ ] c", "下線", "費用"]) {
         assert_eq!(
@@ -1165,19 +1169,13 @@ fn edit_task_mark_inspect_tells_whether_the_task_mark_can_be_toggled() {
     let titled = "---\ntitle: 買い物リスト\n---\n\n- 牛乳\n- 卵\n";
     let root = by_names(titled, &["買い物リスト"]).remove(0);
     assert_eq!(facts_of(titled, &root)["canToggleTask"], json!(false));
-
-    let lists = "# 二つのリスト\n\n- 赤\n- 青\n\n1. 一号\n2. 二号\n";
-    let container = node_of(lists, named(lists, "赤").parent.expect("親がある"));
-    let target = (container.id, container.ref_text.clone());
-    assert_eq!(facts_of(lists, &target)["kind"], "list");
-    assert_eq!(facts_of(lists, &target)["canToggleTask"], json!(false));
 }
 
-// ---- 1 行目が文章でない項目は markdag キーの有無によらない。名前が HTML のブロックで始まる項目はその例外 ----
+// ---- 中身が段落から始まらない項目は markdag キーの有無によらない ----
 // 1 行目が文章かは、markdag キーのある文書でも、Markdown (CommonMark / GFM) として 1 行目の中身が段落になるかで決める
 // (キーのある文書の解析は 1 行目を文字として読むが、記号を書くと Markdown の表示では記号がコードの字になったりブロックの前に出たりする)。
-// 名前が HTML のブロックで始まる項目は、記号の有無で Markdown の表示がチェックのほか変わらず、図の名前も変わらないので、
-// キーの有無によらず `\` を足さずに付け外しする。下線の見出しは外すと見出しでなくなるので、外せないまま
+// HTML で始まる名前のタスクは段落なので、`\` を足さずに外せる。外したあとの項目は HTML のブロックから始まるので、もう 1 度は付けられない。
+// 下線の見出しは外すと見出しでなくなるので、外せないまま
 
 #[test]
 fn edit_task_mark_refuses_items_whose_first_line_is_not_text_in_documents_with_the_markdag_key() {
@@ -1191,9 +1189,11 @@ fn edit_task_mark_refuses_items_whose_first_line_is_not_text_in_documents_with_t
         "1.\t\ta",
         "- # a",
         "- > a",
-        "- - a",
-        "1. - a",
-        "- 1. a",
+        "- <div>a</div>",
+        "- <div> a",
+        "* <p>a</p>",
+        "- <!-- c -->",
+        "1. <div>a</div>",
         "- ```\n  x\n  ```",
         "- ~~~",
         "- ***",
@@ -1228,42 +1228,21 @@ fn edit_task_mark_skips_items_whose_first_line_is_not_text_among_other_targets_i
 }
 
 #[test]
-fn edit_task_mark_toggles_items_whose_name_starts_with_html_without_escaping() {
-    // 名前が HTML のブロックで始まる項目と、`\` で逃がしてある項目は、キーの有無によらずタスク化とタスク解除を行き来する。
-    // `\` は足さず、あるものは残す。名前と id は変わらない。番号付きの項目はキーのある文書だけ (キーのない文書は下の名前が変わる形)
-    let pairs = [
-        ("", "- <div>a</div>", "- [ ] <div>a</div>"),
-        ("", "- <div> a", "- [ ] <div> a"),
-        ("", "* <p>a</p>", "* [ ] <p>a</p>"),
-        ("", "- \\<div>a</div>", "- [ ] \\<div>a</div>"),
-        ("", "- <!-- c -->", "- [ ] <!-- c -->"),
-        (KEYED, "- <div>a</div>", "- [ ] <div>a</div>"),
-        (KEYED, "- <div> a", "- [ ] <div> a"),
-        (KEYED, "* <p>a</p>", "* [ ] <p>a</p>"),
-        (KEYED, "- \\<div>a</div>", "- [ ] \\<div>a</div>"),
-        (KEYED, "- <!-- c -->", "- [ ] <!-- c -->"),
-        (KEYED, "1. <div>a</div>", "1. [ ] <div>a</div>"),
-    ];
-    for (head, plain, task) in pairs {
+fn edit_task_mark_toggles_items_whose_name_starts_with_escaped_html() {
+    // `\` で逃がした HTML で始まる項目は段落なので、キーの有無によらずタスク化とタスク解除を行き来する。`\` は残し、名前と id は変わらない
+    let (plain, task) = ("- \\<div>a</div>", "- [ ] \\<div>a</div>");
+    for head in ["", KEYED] {
         let source = format!("{head}# R\n\n{plain}\n- z\n");
         let marked = format!("{head}# R\n\n{task}\n- z\n");
-        let targets = by_ids(&source, &[2]);
-        let facts = facts_of(&source, &targets[0]);
-        assert_eq!(facts["task"], json!(false), "{source:?}: {facts}");
-        assert_eq!(facts["canToggleTask"], json!(true), "{source:?}: {facts}");
-        let result = toggle(&source, &targets);
-        assert_toggled(&source, &result, &marked, &targets);
-        assert_no_notes(&result);
-        assert_eq!(state_of(&marked, 2).as_deref(), Some("todo"), "{marked:?}");
-
-        let targets = by_ids(&marked, &[2]);
-        let facts = facts_of(&marked, &targets[0]);
-        assert_eq!(facts["task"], json!(true), "{marked:?}: {facts}");
-        assert_eq!(facts["canToggleTask"], json!(true), "{marked:?}: {facts}");
-        let result = toggle(&marked, &targets);
-        assert_toggled(&marked, &result, &source, &targets);
-        assert_no_notes(&result);
-        assert_eq!(state_of(&source, 2), None, "{source:?}");
+        for (from, to, state) in [(&source, &marked, Some("todo")), (&marked, &source, None)] {
+            let targets = by_ids(from, &[2]);
+            let facts = facts_of(from, &targets[0]);
+            assert_eq!(facts["canToggleTask"], json!(true), "{from:?}: {facts}");
+            let result = toggle(from, &targets);
+            assert_toggled(from, &result, to, &targets);
+            assert_no_notes(&result);
+            assert_eq!(state_of(to, 2).as_deref(), state, "{to:?}");
+        }
     }
 }
 
@@ -1309,48 +1288,47 @@ fn edit_task_mark_mixed_targets_unmark_html_names_with_other_tasks() {
 }
 
 #[test]
-fn edit_task_mark_refuses_html_names_whose_reading_changes_with_the_mark_without_the_markdag_key() {
-    // markdag キーのない文書の解析は、記号のない 1 行目を HTML のブロックとして読み、記号のある 1 行目を段落として読む。すぐ下 (空行なし) に
-    // 詳細の引用、子のリスト、名前の続きの行が続くと、記号がなければ HTML のブロックがその行を飲み込み、記号があれば段落のあとの引用やリスト、
-    // 段落の続きに読まれる。番号付きの項目は記号の有無で名前が変わる。どちらも図の形か名前か内容が変わるので書かない: 付けるなら 1 行目が
-    // 文章でない項目、外すなら記号を外すと HTML として読まれるタスクとして、事実の canToggleTask は false、1 つだけなら原文を変えずに断る。
-    // キーのある文書は 1 行目を文字として読むので、どちらの向きも書く
-    let pairs = [
-        ("- <div>a</div>\n  > 詳細", "- [ ] <div>a</div>\n  > 詳細"),
-        ("- <div>a</div>\n  - b", "- [ ] <div>a</div>\n  - b"),
-        ("- <div>a</div>\n  続き", "- [ ] <div>a</div>\n  続き"),
-        ("1. <div>a</div>", "1. [ ] <div>a</div>"),
+fn edit_task_mark_unmarks_html_names_with_lines_below() {
+    // markdag キーのない文書の解析は、記号のない 1 行目を HTML のブロックとして読むので、すぐ下 (空行なし) の詳細の引用と子のリストを HTML のブロックが
+    // 飲み込む。間に空行を 1 つはさんで外し、図の形と名前と内容を変えない。空行をはさんでも内容が変わる名前の続きの行は、記号を外すと HTML として
+    // 読まれるタスクとして断る。キーのある文書は 1 行目を文字として読むので、そのまま外す
+    let cases = [
+        (
+            "- [ ] <div>a</div>\n  > 詳細",
+            "- <div>a</div>\n  > 詳細",
+            Some("- <div>a</div>\n\n  > 詳細"),
+        ),
+        (
+            "- [ ] <div>a</div>\n  - b",
+            "- <div>a</div>\n  - b",
+            Some("- <div>a</div>\n\n  - b"),
+        ),
+        ("- [ ] <div>a</div>\n  続き", "- <div>a</div>\n  続き", None),
+        (
+            "1. [ ] <div>a</div>",
+            "1. <div>a</div>",
+            Some("1. <div>a</div>"),
+        ),
     ];
-    for (plain, task) in pairs {
-        for (source, message) in [
-            (format!("# R\n\n{plain}\n- z\n"), NOT_TEXT),
-            (format!("# R\n\n{task}\n- z\n"), HTML_AFTER_UNMARK),
-        ] {
-            let target = by_ids(&source, &[2]).remove(0);
+    for (task, keyed, bare) in cases {
+        for (head, expected) in [(KEYED, Some(keyed)), ("", bare)] {
+            let source = format!("{head}# R\n\n{task}\n- z\n");
+            let targets = by_ids(&source, &[2]);
             assert_eq!(
-                facts_of(&source, &target)["canToggleTask"],
-                json!(false),
+                facts_of(&source, &targets[0])["canToggleTask"],
+                json!(expected.is_some()),
                 "{source:?}"
             );
-            let result = toggle(&source, &[target]);
-            assert_refused_because(&result, "marker-line", message);
+            let result = toggle(&source, &targets);
+            match expected {
+                Some(expected) => assert_toggled_moving_lines(
+                    &source,
+                    &result,
+                    &format!("{head}# R\n\n{expected}\n- z\n"),
+                    &targets,
+                ),
+                None => assert_refused_because(&result, "marker-line", HTML_AFTER_UNMARK),
+            }
         }
-        let source = format!("{KEYED}# R\n\n{plain}\n- z\n");
-        let marked = format!("{KEYED}# R\n\n{task}\n- z\n");
-        let targets = by_ids(&source, &[2]);
-        assert_toggled(&source, &toggle(&source, &targets), &marked, &targets);
-        let targets = by_ids(&marked, &[2]);
-        assert_toggled(&marked, &toggle(&marked, &targets), &source, &targets);
     }
-
-    // 2 つ以上を指せば、そのノードだけを飛ばして残りを書く
-    let source = "# R\n\n- <div>a</div>\n  > 詳細\n- z\n";
-    let targets = by_ids(source, &[2, 3]);
-    let result = toggle(source, &targets);
-    assert_toggled(
-        source,
-        &result,
-        "# R\n\n- <div>a</div>\n  > 詳細\n- [ ] z\n",
-        &targets,
-    );
 }

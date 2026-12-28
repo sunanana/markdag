@@ -1,6 +1,6 @@
 // GUI 編集の差分のレビューで確かめた指摘 (今直すと仕分けたもの) のうち、画面の振る舞いを、ビルドした配布物の markdag/editor で確かめる。
 // 入力とパネルの Esc で図の吹き出しが一緒に閉じないこと (名前の入力とカラーピッカーか詳細表示の選択肢を 1 回の Esc で閉じるのは今のまま)、
-// 容器と 1 行目を分け合う項目の帯のタグのボタン、図の領域の外で離したドラッグ、受け口の中の destroy のあとの onChange を見る。
+// 見出しの下に 2 つあるリストの項目の帯のタグのボタン、図の領域の外で離したドラッグ、受け口の中の destroy のあとの onChange を見る。
 // 見た目そのもの (色、余白、影) は見ない。吹き出し (.mdag-popover の data-id)、入力とパネルの有無、帯のボタンの押せるか、
 // 移す先の印 (data-drop-target)、通知 (.mdag-editor-snackbar と data-kind)、原文の全文、onChange の呼ばれ方、選択を見る。
 // 反映は expect.poll で待ち、「変わらない」「呼ばれない」「開かない」は描画の数コマと 200ms を待ってから見る
@@ -37,13 +37,12 @@ const DOC = docWith(GROUPS, BODY);
 const TASK_A = 3;
 const TASK_B = 4;
 
-// 見出しの下にリストが 2 つある文書。Root 1、リストの入れ物 2、Task A 3、Task B 4、番号のリストの入れ物 5、1. Step 6、2. Next 7。
-// 入れ物は最初の項目と 1 行目を分け合うが、その行の印は最初の項目だけが読む (入れ物は読まない)
+// 見出しの下にリストが 2 つある文書。Root 1、Task A 2、Task B 3、1. Step 4、2. Next 5
 const DOC_LISTS = docWith([], ['# Root', '', '- Task A', '- Task B', '', '1. Step', '2. Next', '']);
-const LISTS_TASK_A = 3;
-const LISTS_TASK_B = 4;
-const LISTS_STEP = 6;
-const LISTS_NEXT = 7;
+const LISTS_TASK_A = 2;
+const LISTS_TASK_B = 3;
+const LISTS_STEP = 4;
+const LISTS_NEXT = 5;
 
 // 横に長い木 (4 段の鎖が 6 本)。倍率を上げてパンすると、図の領域の外 (右) にノードが出る
 function chainsBody(): string[] {
@@ -322,8 +321,8 @@ async function disabledBarButtons(page: Page): Promise<string[] | null> {
     });
 }
 
-test.describe('容器と 1 行目を分け合う項目の帯のタグのボタン (レビュー A-06。design 3.8 の canMark。最後の関門 B-107 / B-135)', () => {
-    // 容器は分け合う行の印を読まず、印は最初の項目だけのものなので、最初の項目も 2 つ目からの項目と同じくタグを付けられる (deviations.md の D-036)
+test.describe('見出しの下に 2 つあるリストの項目の帯のタグのボタン (レビュー A-06。design 3.8 の canMark。最後の関門 B-107 / B-135)', () => {
+    // リストはノードにならないので、最初の項目も 2 つ目からの項目と同じくタグを付けられる
     test('@editor 見出しの下のリストの最初の項目でも、帯の「タグ追加」「タグ選択」が押せ、T でタグのパネルが開く。2 つ目からの項目でも押せる。原文は変わらない', async ({ page }) => {
         await open(page);
         await mount(page, DOC_LISTS);

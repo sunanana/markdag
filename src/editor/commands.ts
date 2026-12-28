@@ -139,7 +139,6 @@ const MISSING_GROUP = '図と原文が合っておらず、このグループが
 
 const CANNOT_RENAME: Record<InspectNodeResult['kind'], string> = {
     root: 'このノードは原文に名前の行を持たないので、名前を変えられません',
-    list: 'このノードはリストの入れ物で、原文に名前の行を持たないので、名前を変えられません',
     block: '表、コード、画像のノードは名前を変えられません',
     heading: 'このノードは名前を変えられません',
     item: 'このノードは名前を変えられません',
@@ -150,7 +149,6 @@ const MISMATCH_DETAILS = '図と原文が合っておらず、このノードが
 const CANNOT_DETAILS: Record<InspectNodeResult['kind'], string> = {
     heading: 'この見出しには詳細を書けません',
     root: 'このノードは原文に自分の行を持たないので、詳細を書けません',
-    list: 'このノードはリストの入れ物で、原文に自分の行を持たないので、詳細を書けません',
     block: '表、コード、画像のノードには詳細を書けません',
     item: 'このノードには詳細を書けません',
 };
@@ -163,7 +161,6 @@ const MISMATCH_TAGS = '図と原文が合っておらず、このノードが原
 const CANNOT_MARK: Record<InspectNodeResult['kind'], string> = {
     heading: 'この見出しにはタグを書けません',
     root: 'このノードは原文に自分の行を持たないので、タグを書けません',
-    list: 'このノードはリストの入れ物で、原文に自分の行を持たないので、タグを書けません',
     block: '表、コード、画像のノードにはタグを書けません',
     item: 'このノードにはタグを書けません',
 };
@@ -361,10 +358,7 @@ function tagNameOf(key: string, value: string | null): string {
 // context.groupLabel はグループの操作で文に出す名前 (まとめる、作る、名前の変更は書き換えたあとの名前、ほかは書き換える前の名前)
 export function editedNotice(op: EditOp, edited: EditedOutcome, extra: readonly string[] = [], context: NoticeContext = {}): string {
     const groupLabel = context.groupLabel ?? '';
-    // 文書の先頭の BOM を外した知らせ (frontmatter を作るときと、1 行目のノードのタスクの記号を付け外しするときと、
-    // 行を足す・消す・移す操作でタスクの行が新しく 1 行目になったとき) は出さない。
-    // 使う人が意識するものではないので、BOM のない文書と同じ文にする
-    const notes = edited.notes.filter((note) => note.code !== 'bom-removed');
+    const { notes } = edited;
     let head: string;
     if (op.kind === 'addChild') head = '子を足しました';
     else if (op.kind === 'addSibling' || op.kind === 'addSiblingBefore') head = '兄弟を足しました';
@@ -511,7 +505,6 @@ export class EditCommands {
     }
 
     // node から step の先 (親か、書いた順で 1 つ上か下の兄弟) を選び、その名前の入力を開く。移る先がなければ何もしない。
-    // 親へ移るときは、名前を持たないリストの入れ物 (ルートでないもの) を飛ばして、その上のノードへ移る (行を持たないルートは名前が title なので移る)。
     // 名前を変えられないノードでは、選んで見える所へ動かし、開かずに理由を知らせる (名前の入力と同じ)
     renameToward(step: OutlineStep, node: NodeTarget): void {
         if (!this.leaveInputs()) return;
@@ -1190,21 +1183,11 @@ export class EditCommands {
         return this.host.view.getDocument()?.parsed.nodes.find((node) => node.id === id)?.parent === null;
     }
 
-    // 描いている図で、id のノードから step の先のノード (書いた順の親か兄弟)。親は、名前を持たないリストの入れ物を飛ばしたその上。なければ null
+    // 描いている図で、id のノードから step の先のノード (書いた順の親か兄弟)。なければ null
     private stepTarget(step: OutlineStep, id: number): NodeTarget | null {
         const nodes = this.host.view.getDocument()?.parsed.nodes ?? [];
-        const nodeOf = (target: number | null): OutlineNode | undefined => (target === null ? undefined : nodes.find((item) => item.id === target));
-        let node = nodeOf(outlineTarget(step, id, nodes));
-        while (step === 'parent' && node !== undefined && node.parent !== null && this.isListContainer(node)) node = nodeOf(node.parent);
+        const target = outlineTarget(step, id, nodes);
+        const node = nodes.find((item) => item.id === target);
         return node ? targetOf(node) : null;
-    }
-
-    // リストの入れ物 (容器。原文に名前の行を持たないノード) か
-    private isListContainer(node: OutlineNode): boolean {
-        try {
-            return nodeFacts(this.host.source, targetOf(node))?.kind === 'list';
-        } catch {
-            return false;
-        }
     }
 }

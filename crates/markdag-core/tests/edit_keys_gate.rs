@@ -349,23 +349,32 @@ fn edit_gate_k004_move_into_a_list_with_shifted_numbers_aligns_the_whole_list() 
 }
 
 #[test]
-fn edit_gate_k004_join_at_the_end_of_a_list_with_shifted_numbers_aligns_the_whole_list() {
-    // 見出しの下に種類の違うリストが 2 つ (リストの入れ物)。いちばん後ろの始点の枝が入れ物なので、合流点はそのリストの最後の項目に
-    // 足す。番号のずれたリストなら、前の項目も図の番号にそろえる (本文だけを比べる。合流の行の書き方は見ない)。
-    // 1 R / 2 入れ物 / 3 p / 4 q / 5 入れ物 / 6 a / 7 b / 8 c
+fn edit_gate_k004_join_beside_a_list_with_shifted_numbers_aligns_the_whole_list() {
+    // 見出しの下に種類の違うリストが 2 つ。合流点は、いちばん後ろの始点の項目の次に、同じリストの項目として足す。
+    // 番号のずれたリストなら、ほかの項目も図の番号にそろえる (本文だけを比べる。合流の行の書き方は見ない)。
+    // 1 R / 2 p / 3 q / 4 a / 5 b / 6 c
     let source = "---\nmarkdag:\n---\n# R\n- p\n- q\n\n1. a\n5. b\n6. c\n";
-    let result = join_into_new(source, &[(6, "1. a"), (7, "2. b")]);
-    let after = applied(source, &result);
-    assert_eq!(
-        body_of(&after),
-        "# R\n- p\n- q\n\n1. a\n2. b\n3. c\n4. 合流点\n",
-        "{after:?}"
-    );
-    assert_eq!(
-        children_of(&after, 5),
-        ["1. a", "2. b", "3. c", "4. 合流点"]
-    );
-    assert_eq!(result["select"], selected((9, "4. 合流点")), "{result}");
+    for (last, body, id, number) in [
+        ((5, "2. b"), "1. a\n2. b\n3. 合流点\n4. c\n", 6, 3),
+        ((6, "3. c"), "1. a\n2. b\n3. c\n4. 合流点\n", 7, 4),
+    ] {
+        let result = join_into_new(source, &[(4, "1. a"), last]);
+        let after = applied(source, &result);
+        assert_eq!(
+            body_of(&after),
+            format!("# R\n- p\n- q\n\n{body}"),
+            "{after:?}"
+        );
+        let names = body.lines().map(str::to_string);
+        let expected: Vec<String> = ["p", "q"]
+            .map(str::to_string)
+            .into_iter()
+            .chain(names)
+            .collect();
+        assert_eq!(children_of(&after, 1), expected);
+        let joined = format!("{number}. 合流点");
+        assert_eq!(result["select"], selected((id, &joined)), "{result}");
+    }
 }
 
 #[test]
@@ -395,7 +404,7 @@ fn edit_gate_k004_sequential_and_same_number_lists_keep_their_rules() {
         );
 
         let source = format!("---\nmarkdag:\n---\n# R\n- p\n- q\n\n{a}. a\n{b}. b\n{c}. c\n");
-        let result = join_into_new(&source, &[(6, "1. a"), (7, "2. b")]);
+        let result = join_into_new(&source, &[(4, "1. a"), (6, "3. c")]);
         let after = applied(&source, &result);
         assert_eq!(
             body_of(&after),

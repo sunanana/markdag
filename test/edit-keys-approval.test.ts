@@ -105,7 +105,7 @@ function splitFrontmatter(text: string): { inner: string[]; body: string } | nul
 }
 
 describe('ルートのタイトル: 見出しのない文書のルートの名前を変えられる (名前は frontmatter の title)', () => {
-    it('名前を変えられ、名前の入力の初めの値は今の title (なければ空)。ルートが容器のものと容器でないもの', () => {
+    it('名前を変えられ、名前の入力の初めの値は今の title (なければ空)。リストだけの文書と、リストが 2 つの文書', () => {
         const cases: Array<[string, string]> = [
             ['---\ntitle: リストだけ\n---\n- 甲\n- 乙\n', 'リストだけ'],
             ['- 甲\n- 乙\n', ''],
@@ -210,13 +210,13 @@ describe('U7-first: 連番のリストで先頭を消すか外へ移したとき
         expectRewritten(moveNode(steps((index) => `${index + 1}.`), [3, '1. 停止'], [4, '2. 更新']), after, [4, '停止']);
     });
 
-    it('容器と 1 行目を分け合う最初の項目 (見出しの下に種類の違うリストが 2 つ。A-01) を消すか移す', () => {
-        // 1 R / 2 容器 / 3 p / 4 q / 5 容器 / 6 a / 7 b / 8 c
+    it('見出しの下に種類の違うリストが 2 つあるときの、番号付きのリストの最初の項目 (A-01) を消すか移す', () => {
+        // 1 R / 2 p / 3 q / 4 a / 5 b / 6 c
         const source = '# R\n- p\n- q\n\n1. a\n2. b\n3. c\n';
-        expectRewritten(deleteNodes(source, [6, '1. a']), '# R\n- p\n- q\n\n1. b\n2. c\n', [5, '']);
+        expectRewritten(deleteNodes(source, [4, '1. a']), '# R\n- p\n- q\n\n1. b\n2. c\n', [1, 'R']);
         const moved = '# R\n- p\n- q\n\n1. b\n    - a\n2. c\n';
-        expect(nodeOf(moved, 7).parent).toBe(6);
-        expectRewritten(moveNode(source, [6, '1. a'], [7, '2. b']), moved, [7, 'a']);
+        expect(nodeOf(moved, 5).parent).toBe(4);
+        expectRewritten(moveNode(source, [4, '1. a'], [5, '2. b']), moved, [5, 'a']);
     });
 });
 

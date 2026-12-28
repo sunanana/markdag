@@ -190,6 +190,13 @@ impl<'a> LinePlan<'a> {
         }
     }
 
+    /// 原文の行 (添字) が、いま何番目にあるか。外した行は None
+    pub(super) fn position_of(&self, index: u32) -> Option<usize> {
+        self.lines
+            .iter()
+            .position(|line| origin(line) == Some(index))
+    }
+
     /// at の位置 (at 番目の行の前。列の長さなら末尾) に新しい行を差し込む
     pub(super) fn insert(&mut self, at: usize, lines: Vec<String>) {
         let at = at.min(self.lines.len());

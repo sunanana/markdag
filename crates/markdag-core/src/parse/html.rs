@@ -2,7 +2,7 @@
 // ノードごとの HTML を書く層。comrak の AST を markdown-it と同じ形のトークンの列に直し、markdown-it の renderer と同じ規則で書き出す。
 // 書き出した文字がそのままノードの内容になるので、改行の入れ方 (renderToken の needLf と、隠れた段落の直後の '\n')、
 // 属性の順 (要素固有の属性のあとに data-lines)、文字参照 (& < > " だけ)、void 要素 (`<br>` `<img ...>`) までそろえる。
-// ブロックの要素には行の範囲 (data-lines) を付け、見出しと項目の最初の段落の `[ ] ` と `[x] ` を checkbox の絵にし、
+// ブロックの要素には行の範囲 (data-lines) を付け、見出しと項目の最初の段落の頭のタスクの記号を、状態の絵にし、
 // 本文の折りたたみの印 (`<!-- markdag: fold -->`) を書き出しから取り出してトークンに持たせる。
 // アウトラインの組み立ては、ノードごとにこの列の区間を書き出して内容にする (DOM の要素の outerHTML の代わり)。
 // リンクの href は markdown-it の normalizeLink (mdurl の parse / format / encode と punycode の toASCII) で直し、validateLink が
@@ -12,17 +12,47 @@ use std::collections::HashMap;
 
 use comrak::nodes::{AstNode, LineColumn, ListType, NodeValue, TableAlignment};
 
+use super::columns::{ReadLines, before_rewriting, line_at, row_shift};
+use super::definitions::text_line;
 use super::icon_marks::{IconMark, Piece, render_icon_mark, split_icon_marks};
 use super::inline_marks;
+use super::task::task_mark_of;
+use super::task_marks::{TaskMarks, WrittenMark, split_mark};
 use crate::model::util::{JS_WHITESPACE, js_trim, to_u32};
-use crate::types::SourcePosition;
+use crate::types::{SourcePosition, TaskIcons, TaskState};
 
-// checkbox の絵は 16 x 16、viewBox は「0 -3 24 24」。枠は 4〜20 の角丸の正方形で、作業中と中止の絵は
-// この枠の内側 (6〜18) に印を重ねて作るので、大きさと枠を変えるときはそちらも合わせる
+// 絵は 16 x 16、viewBox は「0 -3 24 24」。枠は 4〜20 の角丸の正方形
 /// 未完了 (`[ ] `) の絵
-pub(super) const UNMARKED: &str = r#"<svg width="16" height="16" viewBox="0 -3 24 24"><path fill-rule="evenodd" d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z"/></svg>"#;
+const UNMARKED: &str = r#"<svg width="16" height="16" viewBox="0 -3 24 24"><path fill-rule="evenodd" d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z"/></svg>"#;
 /// 完了 (`[x] `) の絵。枠の内側にチェックの形を抜いたもの
-pub(super) const MARKED: &str = r#"<svg width="16" height="16" viewBox="0 -3 24 24"><path fill-rule="evenodd" d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.3 12.6 7.1-7.1-1.4-1.4-5.7 5.7-2.6-2.6-1.4 1.4z"/></svg>"#;
+const MARKED: &str = r#"<svg width="16" height="16" viewBox="0 -3 24 24"><path fill-rule="evenodd" d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.3 12.6 7.1-7.1-1.4-1.4-5.7 5.7-2.6-2.6-1.4 1.4z"/></svg>"#;
+
+// 作業中と中止の絵は、未完了の枠の内側 (6〜18) に、左半分の塗りと横線を足した形
+const DOING_FILL: &str = r#"<path d="M7 6h5v12H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"/>"#;
+const CANCELED_BAR: &str = r#"<path d="M8 11h8v2H8z"/>"#;
+
+/// タスクの状態ごとの記号の絵。解析の結果にも入れ、単体の HTML がタスクの状態を進めるときに、内容の頭の絵を差し替えるのに使う
+pub(super) fn task_icons() -> TaskIcons {
+    let inside = |shape: &str| match UNMARKED.strip_suffix("</svg>") {
+        Some(frame) => format!("{frame}{shape}</svg>"),
+        None => UNMARKED.to_string(),
+    };
+    TaskIcons {
+        todo: UNMARKED.to_string(),
+        done: MARKED.to_string(),
+        doing: inside(DOING_FILL),
+        canceled: inside(CANCELED_BAR),
+    }
+}
+
+pub(super) fn icon_of(icons: &TaskIcons, state: TaskState) -> &str {
+    match state {
+        TaskState::Todo => &icons.todo,
+        TaskState::Doing => &icons.doing,
+        TaskState::Done => &icons.done,
+        TaskState::Canceled => &icons.canceled,
+    }
+}
 
 /// markdown-it のトークンの種類のうち、この層が作るもの
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,25 +150,35 @@ pub(super) struct Tokens<'a, 's> {
     ranges: HashMap<NodeKey<'a>, (usize, usize)>,
     /// 本文の行 (frontmatter を除いたもの。comrak の sourcepos の行はこの添字 + 1)
     lines: Vec<&'s str>,
+    /// 1 行目を文字にするために書き換える前の行。書き換えていなければ None
+    written: Option<Vec<&'s str>>,
     frontmatter_lines: usize,
     /// 本文の `:alias:` を印にするか (文書が markdag.icons を書いているとき)。印にしたものを書き出した順に集める
     icon_marks: Option<RefCell<Vec<IconMark>>>,
+    task_marks: &'s TaskMarks,
+    task_icons: TaskIcons,
 }
 
 impl<'a, 's> Tokens<'a, 's> {
-    /// 文書の最上位のブロックを順にトークンにする (markdown-it の parse の結果にあたる)
+    /// 文書の最上位のブロックを順にトークンにする (markdown-it の parse の結果にあたる)。
+    /// body は読んだ本文、written はノードの 1 行目を文字にするために書き換える前の本文
     pub(super) fn build(
         root: &'a AstNode<'a>,
         body: &'s str,
+        written: &'s str,
         frontmatter_lines: usize,
         icons: bool,
+        task_marks: &'s TaskMarks,
     ) -> Self {
         let mut tokens = Tokens {
             toks: Vec::new(),
             ranges: HashMap::new(),
             lines: split_lines(body),
+            written: (icons && body != written).then(|| split_lines(written)),
             frontmatter_lines,
             icon_marks: icons.then(|| RefCell::new(Vec::new())),
+            task_marks,
+            task_icons: task_icons(),
         };
         for child in root.children() {
             tokens.block(child, false);
@@ -154,16 +194,56 @@ impl<'a, 's> Tokens<'a, 's> {
             .unwrap_or_default()
     }
 
-    fn writer(&self) -> Writer<'_, 's> {
-        Writer::new(
-            &self.lines,
-            self.icon_marks.as_ref(),
-            self.frontmatter_lines,
-        )
+    fn writer(&self, read: ReadLines) -> Writer<'_, 's> {
+        Writer {
+            lines: &self.lines,
+            written: self.written.as_deref(),
+            read,
+            icon_marks: self.icon_marks.as_ref(),
+            frontmatter_lines: self.frontmatter_lines,
+        }
+    }
+
+    // 段落か見出しの頭に描くタスクの記号の絵。段落は、項目の最初の子のときだけ
+    fn task_icon_of(&self, block: &'a AstNode<'a>) -> Option<(TaskState, &str)> {
+        let mark = if matches!(block.data().value, NodeValue::Heading(_)) {
+            self.task_marks.of_heading(block, &self.lines)?
+        } else if block.previous_sibling().is_none() {
+            self.task_marks.of_item(block.parent()?)?
+        } else {
+            return None;
+        };
+        Some((mark.state, icon_of(&self.task_icons, mark.state)))
+    }
+
+    /// 段落の字が残る最初の行 (文書の全体での行の添字)
+    pub(super) fn text_line(&self, paragraph: &'a AstNode<'a>) -> usize {
+        text_line(paragraph, &self.lines).saturating_sub(1) + self.frontmatter_lines
+    }
+
+    /// 段落の中身 (書き出した HTML)
+    pub(super) fn inline_of(&self, paragraph: &'a AstNode<'a>) -> &str {
+        self.range_of(paragraph)
+            .and_then(|(open, _)| self.toks.get(open + 1))
+            .map_or("", |tok| &tok.content)
+    }
+
+    /// 見出しに書いたタスクの記号
+    pub(super) fn heading_mark(&self, heading: &'a AstNode<'a>) -> Option<WrittenMark> {
+        self.task_marks.of_heading(heading, &self.lines)
     }
 
     pub(super) fn range_of(&self, node: &'a AstNode<'a>) -> Option<(usize, usize)> {
         self.ranges.get(&key_of(node)).copied()
+    }
+
+    /// 読んだ本文の行 (comrak の sourcepos の行。1 始まり)。ない行は空
+    pub(super) fn line(&self, number: usize) -> &'s str {
+        number
+            .checked_sub(1)
+            .and_then(|index| self.lines.get(index))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// 本文の行のうち、comrak の sourcepos の行 after より後ろで before より前のもの (どちらも 1 始まりで、両端は含めない) が
@@ -183,13 +263,32 @@ impl<'a, 's> Tokens<'a, 's> {
         self.toks.get(open)?.map
     }
 
-    // comrak の sourcepos の行 (1 始まりで終わりの行を含む) を、文書の全体での 0 始まりの [開始, 終了) にする
+    // comrak の sourcepos の行 (1 始まりで終わりの行を含む) を、文書の全体での 0 始まりの [開始, 終了) にする。
+    // comrak は、字下げのコードと閉じていない囲みのコードのあとに空行があると、コードの終わりを 1 行目と答えるので、
+    // コードの終わりは中身の行の数からも出す
     fn map_of(&self, node: &'a AstNode<'a>) -> (usize, usize) {
-        let sourcepos = node.data().sourcepos;
+        let data = node.data();
+        let (start, end) = (data.sourcepos.start.line, data.sourcepos.end.line);
+        let end = match &data.value {
+            NodeValue::CodeBlock(code) => {
+                let below = split_lines(&code.literal).len();
+                end.max((start + below).saturating_sub(usize::from(!code.fenced)))
+            }
+            _ => end,
+        };
         (
-            sourcepos.start.line.saturating_sub(1) + self.frontmatter_lines,
-            sourcepos.end.line + self.frontmatter_lines,
+            start.saturating_sub(1) + self.frontmatter_lines,
+            end + self.frontmatter_lines,
         )
+    }
+
+    // 最後の項目の終わりの行。comrak は、中の最後がコードかヘッダーだけの表のとき、項目をその途中で終わらせることがあるので、
+    // 中の最後のブロックの終わりまで広げる
+    fn end_of_last_block(&self, item: &'a AstNode<'a>) -> usize {
+        std::iter::successors(item.last_child(), |last| last.last_child())
+            .take_while(|last| last.data().value.block())
+            .map(|last| self.map_of(last).1)
+            .fold(self.map_of(item).1, usize::max)
     }
 
     fn push(&mut self, tok: Tok) -> usize {
@@ -227,12 +326,13 @@ impl<'a, 's> Tokens<'a, 's> {
             NodeValue::Paragraph => {
                 let map = self.map_of(node);
                 let open = self.open("p", Some(map), tight);
-                // 段落のうち checkbox の絵にするのは項目の最初の子の段落だけ
-                let first_in_item = in_item && node.previous_sibling().is_none();
                 let mut comments = Vec::new();
-                let html = self
-                    .writer()
-                    .block_inline(node, tight, first_in_item, &mut comments);
+                let html = self.writer(ReadLines::of(node, &self.lines)).block_inline(
+                    node,
+                    in_item,
+                    self.task_icon_of(node),
+                    &mut comments,
+                );
                 self.inline_tok(html, comments);
                 let close = self.close("p", tight);
                 self.ranges.insert(key_of(node), (open, close));
@@ -242,7 +342,12 @@ impl<'a, 's> Tokens<'a, 's> {
                 let map = self.map_of(node);
                 let open = self.open(tag, Some(map), false);
                 let mut comments = Vec::new();
-                let html = self.writer().block_inline(node, true, true, &mut comments);
+                let html = self.writer(ReadLines::of(node, &self.lines)).block_inline(
+                    node,
+                    true,
+                    self.task_icon_of(node),
+                    &mut comments,
+                );
                 self.inline_tok(html, comments);
                 let close = self.close(tag, false);
                 self.ranges.insert(key_of(node), (open, close));
@@ -317,10 +422,10 @@ impl<'a, 's> Tokens<'a, 's> {
         let items: Vec<&'a AstNode<'a>> = node.children().collect();
         let mut item_maps = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
-            let (start_line, end_line) = self.map_of(item);
+            let start_line = self.map_of(item).0;
             let end_line = match items.get(index + 1) {
                 Some(next) => self.map_of(next).0,
-                None => self.end_with_blank_lines(item, end_line),
+                None => self.end_with_blank_lines(item, self.end_of_last_block(item)),
             };
             item_maps.push((start_line, end_line));
         }
@@ -405,7 +510,7 @@ impl<'a, 's> Tokens<'a, 's> {
             let section_map = (self.map_of(first).0, self.map_of(last).1);
             self.open(section, Some(section_map), false);
             for row in rows.iter().copied() {
-                self.table_row(node, row, cell_tag, alignments);
+                self.table_row(row, cell_tag, alignments);
             }
             self.close(section, false);
         }
@@ -415,12 +520,11 @@ impl<'a, 's> Tokens<'a, 's> {
 
     fn table_row(
         &mut self,
-        table: &'a AstNode<'a>,
         row: &'a AstNode<'a>,
         cell_tag: &'static str,
         alignments: &[TableAlignment],
     ) {
-        let columns = self.row_columns(table, row);
+        let shift = row_shift(row, &self.lines);
         let map = self.map_of(row);
         self.open("tr", Some(map), false);
         for (index, cell) in row.children().enumerate() {
@@ -435,43 +539,12 @@ impl<'a, 's> Tokens<'a, 's> {
                 open.attrs.push(("style", format!("text-align:{align}")));
             }
             self.push(open);
-            let mut writer = self.writer();
-            writer.columns = columns;
-            writer.pipe_shifts = writer.pipe_shifts_of(cell);
-            let html = writer.table_cell(cell);
+            let read = ReadLines::of_cell(cell, shift, &self.lines);
+            let html = self.writer(read).table_cell(cell);
             self.inline_tok(html, Vec::new());
             self.close(cell_tag, false);
         }
         self.close("tr", false);
-    }
-
-    // comrak は本体の行のセルの桁を「表の開始の桁 + 行の中の位置」で付けるので、行の字下げが表の最初の行と違うと桁がずれる。
-    // (comrak が付けた開始の桁, 行の最初の空白でない字の桁) を返し、Writer がその差を戻す。
-    // 行の最初の空白でない字は、字下げと、表を囲む引用の数だけの `>` とその後ろの空白を除いた後 (comrak の first_nonspace)。見出しの行はずれない
-    fn row_columns(&self, table: &'a AstNode<'a>, row: &'a AstNode<'a>) -> (usize, usize) {
-        if matches!(row.data().value, NodeValue::TableRow(true)) {
-            return (0, 0);
-        }
-        let quotes = table
-            .ancestors()
-            .filter(|ancestor| matches!(ancestor.data().value, NodeValue::BlockQuote))
-            .count();
-        let line = self
-            .lines
-            .get(row.data().sourcepos.start.line.saturating_sub(1))
-            .copied()
-            .unwrap_or("");
-        let mut rest = line.trim_start_matches([' ', '\t']);
-        for _ in 0..quotes {
-            match rest.strip_prefix('>') {
-                Some(after) => rest = after.trim_start_matches([' ', '\t']),
-                None => break,
-            }
-        }
-        (
-            table.data().sourcepos.start.column,
-            line.len() - rest.len() + 1,
-        )
     }
 
     // 要素固有の属性のあとに、行の範囲を持つトークンなら data-lines を書く (表のセルは範囲を持たない)
@@ -498,15 +571,26 @@ impl<'a, 's> Tokens<'a, 's> {
         }
     }
 
-    // markdown-it の Renderer.renderToken の写し (すべて block のトークン)
-    fn render_token(&self, index: usize, tok: &Tok) -> String {
+    /// 書き出さないトークン (空行のないリストの段落の開きと閉じ) か
+    pub(super) fn is_hidden(&self, index: usize) -> bool {
+        self.toks.get(index).is_some_and(|tok| tok.hidden)
+    }
+
+    /// 段落を、要素のタグで包んで書くか (詰まったリストの項目の直下の段落は包まない)
+    pub(super) fn is_wrapped(&self, paragraph: &'a AstNode<'a>) -> bool {
+        self.range_of(paragraph)
+            .is_some_and(|(open, _)| !self.is_hidden(open))
+    }
+
+    // markdown-it の Renderer.renderToken の写し (すべて block のトークン)。after_hidden は、前に書くトークンが隠れた段落か
+    fn render_token(&self, index: usize, tok: &Tok, after_hidden: bool) -> String {
         if tok.hidden {
             return String::new();
         }
         let closing = tok.kind == Kind::Close;
         let mut out = String::new();
         // 隠れた段落のあとに続く開きのタグの前に改行を入れる
-        if !closing && index > 0 && self.toks.get(index - 1).is_some_and(|prev| prev.hidden) {
+        if !closing && after_hidden {
             out.push('\n');
         }
         out.push_str(if closing { "</" } else { "<" });
@@ -519,7 +603,7 @@ impl<'a, 's> Tokens<'a, 's> {
         out
     }
 
-    fn render_one(&self, index: usize, tok: &Tok) -> String {
+    fn render_one(&self, index: usize, tok: &Tok, after_hidden: bool) -> String {
         match tok.kind {
             Kind::Inline | Kind::HtmlBlock => tok.content.clone(),
             // markdown-it の code_block の規則: `<pre` + 属性 + `><code>`
@@ -542,19 +626,37 @@ impl<'a, 's> Tokens<'a, 's> {
                     escape_html(&tok.content)
                 )
             }
-            Kind::Open | Kind::Close | Kind::Hr => self.render_token(index, tok),
+            Kind::Open | Kind::Close | Kind::Hr => self.render_token(index, tok, after_hidden),
         }
     }
 
     /// トークンの区間 [from, to) を書き出す。前後の隣のトークン (隠れた段落、needLf) は列の全体で見る
     pub(super) fn render_range(&self, from: usize, to: usize) -> String {
-        self.toks
-            .iter()
-            .enumerate()
-            .take(to)
-            .skip(from)
-            .map(|(index, tok)| self.render_one(index, tok))
-            .collect()
+        let after_hidden = from
+            .checked_sub(1)
+            .is_some_and(|before| self.is_hidden(before));
+        self.render_after(after_hidden, from, to)
+    }
+
+    /// トークンの区間 [from, to) を、列の前のトークンでなく、隠れた段落 (after_hidden が真のとき) かほかのもののあとに書くとして書き出す
+    pub(super) fn render_after(&self, after_hidden: bool, from: usize, to: usize) -> String {
+        let mut after_hidden = after_hidden;
+        let mut out = String::new();
+        for (index, tok) in self.toks.iter().enumerate().take(to).skip(from) {
+            out.push_str(&self.render_one(index, tok, after_hidden));
+            after_hidden = tok.hidden;
+        }
+        out
+    }
+
+    /// 隠れた段落 (開きが open、閉じが close のトークン) を、別の隠れた段落のすぐあとに、段落のタグごと書き出す
+    pub(super) fn render_shown_paragraph(&self, open: usize, close: usize) -> String {
+        let attrs = self.toks.get(open).map(Self::render_attrs);
+        format!(
+            "\n<p{}>{}</p>\n",
+            attrs.unwrap_or_default(),
+            self.render_range(open + 1, close)
+        )
     }
 
     /// トークンの区間 [from, to) で取り出した本文の折りたたみの印 (トークンの順)
@@ -570,7 +672,7 @@ impl<'a, 's> Tokens<'a, 's> {
     /// 段落の中身を書き出す (画像だけの段落の img のノードの内容)
     pub(super) fn render_inline(&self, node: &'a AstNode<'a>) -> String {
         let mut out = String::new();
-        self.writer().inline(node, &mut out);
+        self.writer(ReadLines::default()).inline(node, &mut out);
         out
     }
 
@@ -630,51 +732,20 @@ fn is_blank(line: &str, in_quote: bool) -> bool {
     }
 }
 
-// 表のセルの原文のうち、comrak が落とす `\` (`\|` の `\`) の位置 (セルの頭からのバイト、昇順)。
-// comrak と同じく前から読み、`\` は次の 1 字と対にする。だから `\\|` の `\` は落とされず、`\\\|` は 3 つ目だけが落とされる
-fn dropped_backslashes(cell: &str) -> Vec<usize> {
-    let mut found = Vec::new();
-    let mut backslash = None;
-    for (at, c) in cell.char_indices() {
-        match backslash.take() {
-            Some(before) if c == '|' => found.push(before),
-            Some(_) => {}
-            None if c == '\\' => backslash = Some(at),
-            None => {}
-        }
-    }
-    found
-}
-
 /// インラインの HTML を書く (markdown-it の renderInline と既定の規則)。原文の文字 (sourcepos の区間) を読むために本文の行を持つ
 struct Writer<'l, 's> {
     lines: &'l [&'s str],
-    /// 表の本体の行の桁の直し (comrak が付けた開始の桁, 本当の開始の桁)。表の外は (0, 0)
-    columns: (usize, usize),
-    /// 書いているセルで comrak が落とした `\` ごとの境目 (昇順)。k 番目 (0 始まり) は「その `\` の原文の桁 − k」で、
-    /// 字下げの差を直した comrak の桁がこの値以上なら、その `\` より右にある。印を読まない文書と、表の外では空
-    pipe_shifts: Vec<usize>,
+    /// 書き換える前の行 (書き換えていなければ None)
+    written: Option<&'l [&'s str]>,
+    /// 書いている文字の入れ物の、読まれた行
+    read: ReadLines,
     /// 本文の `:alias:` を印にするなら、印にしたものを集める先
     icon_marks: Option<&'l RefCell<Vec<IconMark>>>,
     /// 原文の行番号に直すために足す行数 (frontmatter の行数)
     frontmatter_lines: usize,
 }
 
-impl<'l, 's> Writer<'l, 's> {
-    fn new(
-        lines: &'l [&'s str],
-        icon_marks: Option<&'l RefCell<Vec<IconMark>>>,
-        frontmatter_lines: usize,
-    ) -> Self {
-        Writer {
-            lines,
-            columns: (0, 0),
-            pipe_shifts: Vec::new(),
-            icon_marks,
-            frontmatter_lines,
-        }
-    }
-
+impl Writer<'_, '_> {
     /// 文字のノードを書く。印を読む文書では `:alias:` を印の要素にする。lead と trail は前と後ろから削る字の数 (表のセルの端の空白)
     fn text<'a>(
         &self,
@@ -691,13 +762,9 @@ impl<'l, 's> Writer<'l, 's> {
             return;
         };
         let sourcepos = node.data().sourcepos;
-        let line = self
-            .lines
-            .get(sourcepos.start.line.saturating_sub(1))
-            .copied()
-            .unwrap_or("");
-        let start = self.mark_column(sourcepos.start.column).saturating_sub(1);
-        let end = self.mark_column(sourcepos.end.column).min(line.len());
+        let line = self.read.text(self.lines, sourcepos.start.line);
+        let start = self.read.byte(sourcepos.start);
+        let end = (self.read.byte(sourcepos.end) + 1).min(line.len());
         // 文字のノードは 1 行に収まる (段落の中の改行は別のノード)。収まらなければ原文と突き合わせない
         let source = (sourcepos.start.line == sourcepos.end.line)
             .then(|| line.get(start..end.max(start)).unwrap_or(""));
@@ -709,14 +776,12 @@ impl<'l, 's> Writer<'l, 's> {
             match piece {
                 Piece::Text(plain) => out.push_str(&escape_html(&plain)),
                 Piece::Mark { alias, offset } => {
-                    let byte = start + offset;
-                    let column = line.get(..byte).map_or(0, |before| before.chars().count()) + 1;
                     marks.borrow_mut().push(IconMark {
-                        at: SourcePosition {
-                            line: to_u32(sourcepos.start.line + self.frontmatter_lines),
-                            column: to_u32(column),
-                            length: to_u32(alias.chars().count() + 2),
-                        },
+                        at: self.position(
+                            sourcepos.start.line,
+                            start + offset,
+                            alias.chars().count() + 2,
+                        ),
                         alias: alias.clone(),
                     });
                     out.push_str(&render_icon_mark(&alias));
@@ -725,65 +790,45 @@ impl<'l, 's> Writer<'l, 's> {
         }
     }
 
-    // comrak の桁を原文の桁に直す
-    fn column(&self, column: usize) -> usize {
-        let (comrak_start, source_start) = self.columns;
-        (column + source_start).saturating_sub(comrak_start)
-    }
-
-    // comrak の桁を、印を読むための原文の桁に直す。字下げの差に加えて、セルの中で落とされた `\` の数だけ右へ戻す。
-    // TODO(spec): 端の空白を削る所と拒まれたリンクは column のままなので、`\|` のあるセルでは原文の区間が左へずれる
-    fn mark_column(&self, column: usize) -> usize {
-        let column = self.column(column);
-        column + self.pipe_shifts.partition_point(|&shift| shift <= column)
-    }
-
-    fn pipe_shifts_of<'a>(&self, cell: &'a AstNode<'a>) -> Vec<usize> {
-        if self.icon_marks.is_none() {
-            return Vec::new();
+    // 読まれた字の中のバイト位置の、原文での位置
+    fn position(&self, line: usize, byte: usize, length: usize) -> SourcePosition {
+        let (number, mut byte) = self.read.written(line, byte);
+        let mut line = line_at(self.lines, number);
+        if let Some(written) = self.written {
+            let before = line_at(written, number);
+            byte = before_rewriting(before, line, byte);
+            line = before;
         }
-        // セルの範囲は `\` を落とす前の行の桁で付いている
-        let sourcepos = cell.data().sourcepos;
-        let start = self.column(sourcepos.start.column);
-        dropped_backslashes(&self.source_between(sourcepos.start, sourcepos.end))
-            .into_iter()
-            .enumerate()
-            .map(|(dropped, at)| start + at - dropped)
-            .collect()
+        SourcePosition {
+            line: to_u32(number + self.frontmatter_lines),
+            column: to_u32(line.get(..byte).map_or(0, |before| before.chars().count()) + 1),
+            length: to_u32(length),
+        }
     }
 
     /// sourcepos の位置 (1 始まりの行と、バイトで数えた 1 始まりの桁) から行の終わりまで
-    fn line_from(&self, at: LineColumn) -> &'s str {
-        let line = self
-            .lines
-            .get(at.line.saturating_sub(1))
-            .copied()
-            .unwrap_or("");
+    fn line_from(&self, at: LineColumn) -> &str {
         // TODO(port): Rust 側の不到達 (sourcepos の行が本文にない、または comrak の桁が文字の境界でない)。その場合は空とみなす
-        line.get(self.column(at.column).saturating_sub(1)..)
-            .unwrap_or("")
+        let line = self.read.text(self.lines, at.line);
+        line.get(self.read.byte(at)..).unwrap_or_default()
     }
 
-    /// sourcepos の区間 [from, to] (to の字を含む) の原文。行をまたぐなら '\n' でつなぐ
+    /// sourcepos の区間 [from, to] (to の字を含む) の、読まれた字。行をまたぐなら '\n' でつなぐ
     fn source_between(&self, from: LineColumn, to: LineColumn) -> String {
         let mut out = String::new();
-        for line_number in from.line..=to.line {
-            let line = self
-                .lines
-                .get(line_number.saturating_sub(1))
-                .copied()
-                .unwrap_or("");
-            let start = if line_number == from.line {
-                self.column(from.column).saturating_sub(1)
+        for number in from.line..=to.line {
+            let line = self.read.text(self.lines, number);
+            let start = if number == from.line {
+                self.read.byte(from)
             } else {
                 0
             };
-            let end = if line_number == to.line {
-                self.column(to.column).min(line.len())
+            let end = if number == to.line {
+                (self.read.byte(to) + 1).min(line.len())
             } else {
                 line.len()
             };
-            if line_number > from.line {
+            if number > from.line {
                 out.push('\n');
             }
             // TODO(port): Rust 側の不到達 (sourcepos の行が本文にない、または comrak の桁が文字の境界でない)。その場合は空とみなす
@@ -793,12 +838,12 @@ impl<'l, 's> Writer<'l, 's> {
     }
 
     /// 段落と見出しのインラインを書く。strip なら、直下の子 (強調などの中は見ない) の本文の折りたたみの印を書き出しから除き、
-    /// 値を書いた順に comments に入れる。checkbox なら、原文の先頭の `[ ] ` と `[x] ` を絵にする
+    /// 値を書いた順に comments に入れる。task は先頭にあるタスクの記号の状態と絵で、記号とあとの空白を、絵と空白にする
     fn block_inline<'a>(
         &self,
         node: &'a AstNode<'a>,
         strip: bool,
-        checkbox: bool,
+        task: Option<(TaskState, &str)>,
         comments: &mut Vec<String>,
     ) -> String {
         // 子ごとの書き出し。取り除いた印は空の文字
@@ -817,43 +862,28 @@ impl<'l, 's> Writer<'l, 's> {
             pieces.push(piece);
         }
         let html = pieces.concat();
-        let Some(icon) = checkbox.then(|| self.checkbox_icon(node)).flatten() else {
+        let Some((state, icon)) = task else {
             return html;
         };
-        // 書き出しの頭の `[ ]` か `[x]` のすぐ後が空白か改行なら、記号を絵に替える
-        let after_mark = ["[ ]", "[x]"]
-            .iter()
-            .find_map(|mark| html.strip_prefix(mark))
-            .filter(|rest| rest.starts_with(' ') || rest.starts_with("<br>"));
-        if let Some(rest) = after_mark {
-            return format!("{icon}{rest}");
-        }
-        // 同じ名前の参照の定義があると、記号は最初の子のリンクになる。リンクごと絵に替える
-        if node
-            .first_child()
-            .is_some_and(|first| matches!(first.data().value, NodeValue::Link(_)))
-        {
-            return format!("{icon}{}", pieces.get(1..).unwrap_or_default().concat());
-        }
-        html
-    }
-
-    // ブロックの原文の始まりから、行頭の空白と ATX の見出しの `#` を除いた先が `[ ] ` なら未完了、`[x] ` なら完了の絵。
-    // 書き出した HTML でなく原文を見るので、エスケープした `\[ ]` は絵にならない。大文字の `[X]` は前処理が小文字に直してから来る
-    fn checkbox_icon<'a>(&self, node: &'a AstNode<'a>) -> Option<&'static str> {
-        let data = node.data();
-        let mut head = self
-            .line_from(data.sourcepos.start)
-            .trim_start_matches([' ', '\t']);
-        if matches!(&data.value, NodeValue::Heading(heading) if !heading.setext) {
-            head = head.trim_start_matches('#').trim_start_matches([' ', '\t']);
-        }
-        if head.starts_with("[ ] ") {
-            Some(UNMARKED)
-        } else if head.starts_with("[x] ") {
-            Some(MARKED)
-        } else {
-            None
+        // 記号のあとのタブは、空白と同じに書く
+        let drawn = |rest: &str| match rest.strip_prefix('\t') {
+            Some(rest) => format!("{icon} {rest}"),
+            None => format!("{icon}{rest}"),
+        };
+        match split_mark(&html) {
+            // 記号のほかに何もなければ、記号の字を名前にする
+            Some((_, "")) => format!("[{}]", task_mark_of(state).as_str()),
+            Some((_, rest)) if rest.starts_with([' ', '\t']) || rest.starts_with("<br>") => {
+                drawn(rest)
+            }
+            // 同じ名前の参照の定義があると、記号は最初の子のリンクになる。リンクごと絵に替える
+            _ if node
+                .first_child()
+                .is_some_and(|first| matches!(first.data().value, NodeValue::Link(_))) =>
+            {
+                drawn(&pieces.get(1..).unwrap_or_default().concat())
+            }
+            _ => html,
         }
     }
 
@@ -1034,7 +1064,7 @@ pub(super) fn validate_link(url: &str) -> bool {
 }
 
 /// markdown-it の normalizeLink: mdurl で読み、http / https / mailto (と protocol なし) のホスト名を punycode にし、書き戻して百分率符号化する
-pub(super) fn normalize_link(url: &str) -> String {
+pub(crate) fn normalize_link(url: &str) -> String {
     let mut parsed = Url::parse(url);
     if let Some(hostname) = parsed.hostname.as_ref().filter(|host| !host.is_empty()) {
         let recode = match parsed.protocol.as_deref() {

@@ -87,7 +87,7 @@ const BODY_B_ADDED_A_CLEARED = designBody(['- Task A', '- Task B', '    > 新し
 // 本文の Leaf だけを変えた文書 (外からの差し替えに使う)
 const DOC_OTHER = docWith(EDIT, designBody([...TASK_A_LINES, '- Task B']).map((line) => (line === '- Leaf' ? '- Leaf 2' : line)));
 
-// 詳細を書けないノード。行を持たないルート (title だけ)、リストだけの文書のルートの容器、表
+// 詳細を書けないノード。行を持たないルート (リストの種類が 2 つの文書、1 つの文書)、表
 const DOC_LINELESS = ['---', 'title: T', 'markdag:', '    editor:', '        mode: edit', '---', '- a', '', '1. b', ''].join('\n');
 const DOC_LIST_ROOT = ['---', 'title: 手順', 'markdag:', '    editor:', '        mode: edit', '---', '- 設計', '- 実装', ''].join('\n');
 const DOC_TABLE = docWith(EDIT, ['# R', '', '## T', '', '| x | y |', '| - | - |', '| 1 | 2 |', '', '## U', '', '- u', '']);
@@ -982,12 +982,12 @@ test.describe('変換中のキー (段 20。B-15、5.2 の軸 D)', () => {
 });
 
 test.describe('詳細を書けないノード (段 20。B-124、3.2、3.8、A-01、B-02)', () => {
-    test('@editor 行を持たないルート、リストだけの文書のルート (容器)、表では、帯の「詳細編集」が押せず (押しても開かない)、D では詳細の入力が開かずに理由の通知が出る。原文は変わらない (B-124。見出しは詳細を持てるので外した。D-042)', async ({ page }) => {
+    test('@editor 行を持たないルート、リストだけの文書のルート、表では、帯の「詳細編集」が押せず (押しても開かない)、D では詳細の入力が開かずに理由の通知が出る。原文は変わらない (B-124。見出しは詳細を持てるので外した。D-042)', async ({ page }) => {
         test.setTimeout(90_000);
         await open(page);
         const cases = [
             { name: '行を持たないルート', doc: DOC_LINELESS, id: 1, kind: 'root' },
-            { name: 'リストだけの文書のルート', doc: DOC_LIST_ROOT, id: 1, kind: 'list' },
+            { name: 'リストだけの文書のルート', doc: DOC_LIST_ROOT, id: 1, kind: 'root' },
             { name: '表', doc: DOC_TABLE, id: 3, kind: 'block' },
         ];
         let first = true;

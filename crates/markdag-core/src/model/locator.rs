@@ -17,11 +17,12 @@ use crate::model::scalar_keys::ScalarKeys;
 use crate::model::util::{
     JS_WHITESPACE, JsValue, js_slice, js_to_string, js_trim_end, scalar_value, to_u32,
 };
+use crate::parse::split_bom;
 use crate::types::{PathStep, SourcePosition};
 
 // frontmatter の囲いの判定。値の読み取り (解析の層) と位置付きの解析がずれると、診断の位置と読んだ値が食い違うので、
 // ここに 1 つだけ置いて両方で使う。
-// 開きは文書の 0 バイト目からの `---` と改行 (LF か CRLF)。BOM、空行、`----`、`--- `、CR だけの改行は開きにしない
+// 開きは文書の先頭 (BOM があれば、そのあと) からの `---` と改行 (LF か CRLF)。空行、`----`、`--- `、CR だけの改行は開きにしない
 pub(crate) static FRONTMATTER_OPEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A---\r?\n").expect("固定の正規表現"));
 // 閉じは文書の先頭から探して最初の「LF、`---`、改行」。開きの後ろからは探さないので、空の frontmatter (`---\n---\n`) では
@@ -174,7 +175,7 @@ pub struct BlockItem {
 impl FrontmatterLocator {
     /// 原文: FrontmatterLocator の constructor
     pub fn new(source: Option<&str>) -> FrontmatterLocator {
-        let text = source.unwrap_or("");
+        let (_, text) = split_bom(source.unwrap_or(""));
         let open = FRONTMATTER_OPEN.find(text);
         // 閉じは text の先頭から探す (空の frontmatter `---\n---\n` では close (3) < start (4))
         let close = open.and_then(|_| FRONTMATTER_CLOSE.find(text));
@@ -2201,12 +2202,13 @@ mod tests {
                 "---\r\nmarkdag:\r\n  edgeHighlight: true\r\n---\r\n# R\r\n",
                 Some((0, 3)),
             ),
-            // frontmatter がない、閉じていない、閉じの行のあとに改行がない、BOM のすぐあとの --- (どれも frontmatter として読まれない)
+            // frontmatter がない、閉じていない、閉じの行のあとに改行がない (どれも frontmatter として読まれない)
             ("# R\n", None),
             ("# no frontmatter\n---\na: 1\n---\n", None),
             ("---\na: 1\n", None),
             ("---\na: 1\n---", None),
-            ("\u{feff}---\na: 1\n---\n# R\n", None),
+            // 先頭の BOM は読み飛ばす
+            ("\u{feff}---\na: 1\n---\n# R\n", Some((0, 2))),
         ] {
             assert_eq!(
                 FrontmatterLocator::new(Some(source)).fence_lines(),
