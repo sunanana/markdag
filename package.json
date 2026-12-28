@@ -72,19 +72,12 @@
     "devDependencies": {
         "@dagrejs/dagre": "^3.1.1",
         "@playwright/test": "^1.66.1",
-        "@types/d3-selection": "^3.0.12",
-        "@types/d3-zoom": "^3.0.8",
         "@types/node": "^22.20.4",
-        "d3-shape": "^3.2.0",
         "monaco-editor": "^0.56.0",
         "typescript": "^7.0.2",
         "vite": "^8.3.0",
         "vite-node": "^6.0.0",
         "vitest": "^5.0.1",
         "yaml": "^2.9.1"
-    },
-    "dependencies": {
-        "d3-selection": "^3.0.0",
-        "d3-zoom": "^3.0.0"
     }
 }

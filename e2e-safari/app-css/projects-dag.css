@@ -1,5 +1,5 @@
 /* 使う側のアプリ projects-dag の CSS のうち、markdag の図に効く所を写したもの (確認用の頁に足す。アプリには手を入れない)。
-   写した元: /Users/suna/sunaco/mac-apps/projects-dag/src/styles.css (2026-11-05 に読んだ)。
+   写した元: projects-dag の src/styles.css (2026-11-05 に読んだ)。
    L1-23 (配色の変数。明暗の切り替えはない)、L249 (配色の変数の上書き)、L253-269 (作業中のノード、変わったノード、縁取りの色と影を外す所)、
    L288-292 (@keyframes dv-node)、L299-305 (既読のあとのフェード)。
    図の入れ物の印 (.dv-markdag)、変わったノードの印 (.dv-changed)、既読のあとの印 (.pane.lingering) は projects-dag.js が付ける */

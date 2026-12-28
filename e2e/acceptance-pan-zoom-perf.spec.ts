@@ -114,7 +114,7 @@ function installHelpers(): void {
         press(p?: { x: number; y: number }) {
             const at = p ?? blank();
             this.pressAt = at;
-            // 押下は、その点にある要素に送る (d3-zoom の filter は押した要素が箱かを見る)
+            // 押下は、その点にある要素に送る (図は、押した要素が箱かを見て、ドラッグを始めるかを決める)
             const target = document.elementFromPoint(at.x, at.y) ?? viewport;
             target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: at.x, clientY: at.y }));
             mouse('mousedown', at, target);

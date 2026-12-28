@@ -1,5 +1,5 @@
 // 図を描くコード例を、公開したときと同じファイルを読むブラウザの頁で動かし、描くたびに、図に目当ての要素があるかを数える。
-// 頁の読むファイルは配布物と、それが使う外部ライブラリだけで、外への通信は断る
+// 頁の読むファイルは配布物だけで、外への通信は断る
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import type { Browser } from '@playwright/test';
@@ -13,25 +13,14 @@ const TYPES: Record<string, string> = { '.js': 'text/javascript', '.wasm': 'appl
 
 interface Manifest {
     name: string;
-    module?: string;
     exports?: Record<string, string | { import: string }>;
-    dependencies?: Record<string, string>;
 }
-const LIBRARIES = 'node_modules';
 
-// 名前だけの import の行き先。公開の入口は配布物のファイル、配布物が使う外部ライブラリは ESM の入口
+// 名前だけの import の行き先。公開の入口を、配布物のファイルに向ける
 async function importMap(root: string): Promise<string> {
-    const read = async (path: string): Promise<Manifest> => JSON.parse(await readFile(join(root, path, 'package.json'), 'utf8')) as Manifest;
-    const own = await read('.');
+    const own = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as Manifest;
     const imports: Record<string, string> = {};
     for (const [entry, target] of Object.entries(own.exports ?? {})) if (typeof target !== 'string') imports[own.name + entry.slice(1)] = ORIGIN + target.import.slice(1);
-    const waiting = Object.keys(own.dependencies ?? {});
-    for (const name of waiting) {
-        const { module, dependencies } = await read(join(LIBRARIES, name));
-        if (module === undefined) throw new Error(`${name} に ESM の入口がない`);
-        imports[name] = `${ORIGIN}/${LIBRARIES}/${name}/${module}`;
-        waiting.push(...Object.keys(dependencies ?? {}).filter((next) => !waiting.includes(next)));
-    }
     return JSON.stringify({ imports });
 }
 
@@ -57,7 +46,7 @@ async function drawExample(browser: Browser, root: string, html: string, block: 
             if (origin !== ORIGIN) return route.abort();
             if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
             if (pathname === '/example.js') return route.fulfill({ contentType: 'text/javascript', body: code });
-            if (!['/dist/', `/${LIBRARIES}/`].some((folder) => pathname.startsWith(folder))) return route.fulfill({ status: 404 });
+            if (!pathname.startsWith('/dist/')) return route.fulfill({ status: 404 });
             return route.fulfill({ contentType: TYPES[extname(pathname)] ?? 'application/octet-stream', body: await readFile(join(root, pathname)) });
         });
         await page.goto(`${ORIGIN}/`);

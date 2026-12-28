@@ -1,6 +1,6 @@
 // ライブラリの配布物を dist/ に作る。
-// ES モジュール版は依存を外に出し (使う側のバンドラが解決する)、IIFE 版は依存をすべて含めて script タグ 1 本で動くようにする。
-// 依存を外に出すかどうかは出力の形ごとに変えられないので、ビルドを 2 回に分ける。
+// ES モジュール版は wasm を隣のファイルから読み、IIFE 版は wasm も含めて script タグ 1 本で動くようにする。
+// wasm を焼き込むかどうかは出力の形ごとに変えられないので、ビルドを分ける。
 // スタイルシートと frontmatter のスキーマは、単体でも参照できるよう、別のファイルでも置く。
 // CSS は、どの配布物でも、コメントと空白を削った同じ文字にする (規則と値は元のスタイルシートと同じ)。
 // 単体の HTML を書き出す入口は、外部と通信しない入口の IIFE 版とスタイルシートを焼き込んだ ES モジュールにするので、IIFE 版のあとに作る。
@@ -14,14 +14,10 @@ import { compactStyle, compactStylePlugin } from './style';
 import { buildWasm, DIST_WASM } from './wasm';
 
 const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
-const pkg = JSON.parse(readFileSync(here('../package.json'), 'utf8')) as { dependencies?: Record<string, string> };
-const dependencies = Object.keys(pkg.dependencies ?? {});
 
 const shared: InlineConfig = {
     configFile: false,
     logLevel: 'warn',
-    // 依存の中に残る Node.js 向けの分岐を、ブラウザで動く形に固定する
-    define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [compactStylePlugin],
     build: { outDir: here('../dist/'), emptyOutDir: false, cssMinify: false },
 };
@@ -60,7 +56,6 @@ await build({
             fileName: (_format, entryName) => `${entryName}.js`,
         },
         rollupOptions: {
-            external: (id) => dependencies.some((name) => id === name || id.startsWith(`${name}/`)),
             output: { chunkFileNames: 'chunks/[name].js' },
         },
     },

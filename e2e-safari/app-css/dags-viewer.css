@@ -1,5 +1,5 @@
 /* 使う側のアプリ dags-viewer の CSS のうち、markdag の図に効く所を写したもの (確認用の頁に足す。アプリには手を入れない)。
-   写した元: /Users/suna/sunaco/mac-apps/dags-viewer/src/styles.css (2026-11-05 に読んだ)。
+   写した元: dags-viewer の src/styles.css (2026-11-05 に読んだ)。
    L1-47 (配色の変数の明暗)、L436-448 (検索の一致。この頁では一致の要素を作らないので効かない)、L467 (配色の変数の上書き)、
    L471-482 (作業中のノードの地、変わったノードの地と影と動き)、L513-517 (@keyframes dv-node)、L524-530 (既読のあとのフェード)。
    図の入れ物の印 (.dv-markdag) と変わったノードの印 (.dv-changed) と明暗 (html の data-theme) は dags-viewer.js が付ける */

@@ -2,20 +2,29 @@
 // panic の場所の文字列に、依存の crate と標準ライブラリのソースの絶対パスが入るのを、ビルドのときに書き換えている。
 // 実物の検査は試験の準備で作った wasm を読む。配布物に写す経路は、cargo と書き込みを差し替えて別に確かめる。
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildWasm, compileWasm, DIST_WASM, localPathRemaps, wasmRustflags } from '../scripts/wasm';
+import { buildWasm, compileWasm, DIST_WASM, localHomes, localPathRemaps, localPathsIn, localPlaces, wasmRustflags } from '../scripts/wasm';
 
-const replaced = vi.hoisted(() => ({ spawnSync: vi.fn(), copyFileSync: vi.fn(), mkdirSync: vi.fn(), statSync: vi.fn() }));
+const replaced = vi.hoisted(() => ({ spawnSync: vi.fn(), copyFileSync: vi.fn(), mkdirSync: vi.fn(), statSync: vi.fn(), builtWasm: vi.fn(), userInfo: vi.fn() }));
 vi.mock('node:child_process', async (importOriginal) => ({ ...(await importOriginal<typeof import('node:child_process')>()), spawnSync: replaced.spawnSync }));
-vi.mock('node:fs', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('node:fs')>()),
-    copyFileSync: replaced.copyFileSync,
-    mkdirSync: replaced.mkdirSync,
-    statSync: replaced.statSync,
-}));
+vi.mock('node:fs', async (importOriginal) => {
+    const original = await importOriginal<typeof import('node:fs')>();
+    return {
+        ...original,
+        copyFileSync: replaced.copyFileSync,
+        mkdirSync: replaced.mkdirSync,
+        statSync: replaced.statSync,
+        // 作った wasm の代わりを置いたときだけ、それを読ませる
+        readFileSync: (...args: Parameters<typeof original.readFileSync>) => replaced.builtWasm(...args) ?? original.readFileSync(...args),
+    };
+});
+vi.mock('node:os', async (importOriginal) => {
+    const original = await importOriginal<typeof import('node:os')>();
+    return { ...original, userInfo: () => replaced.userInfo() ?? original.userInfo() };
+});
 
 // 差し替えていない mkdirSync。試験の置き場を作るのに使う
 const { mkdirSync } = await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -24,23 +33,89 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const RELEASE_WASM = join(ROOT, 'target/wasm32-unknown-unknown/release/markdag_wasm.wasm');
 const HOME = '/Users/someone';
 
-// 落ちたときにどのソースのパスかが分かるよう、見つけた所から先の文字も返す
-function occurrences(bytes: Buffer, needle: string): string[] {
-    const found: string[] = [];
-    for (let at = bytes.indexOf(needle); at !== -1; at = bytes.indexOf(needle, at + 1)) found.push(bytes.toString('latin1', at, at + 100));
-    return found;
-}
-
 describe('ビルドした wasm', () => {
     const wasm = readFileSync(RELEASE_WASM);
 
-    it.each([...new Set(['/Users/', `${homedir()}/`, `${realpathSync.native(homedir())}/`])])('ホームのパスが入っていない (%s)', (place) => {
-        const found = occurrences(wasm, place);
+    it.each(localPlaces(...localHomes()))('ホームのパスが入っていない (%s)', (place) => {
+        const found = localPathsIn(wasm, [place]);
         expect(found.slice(0, 3), `${found.length} か所に入っている`).toEqual([]);
     });
 
     it('依存の crate のパスの文字列は残っている (上の検査が空回りしていない)', () => {
-        expect(occurrences(wasm, '/registry/src/').length).toBeGreaterThan(0);
+        expect(localPathsIn(wasm, ['/registry/src/']).length).toBeGreaterThan(0);
+    });
+});
+
+describe('localHomes', () => {
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        replaced.userInfo.mockReset();
+    });
+
+    it('環境の HOME と、OS のユーザー情報のホームを並べる', () => {
+        vi.stubEnv('HOME', '/elsewhere');
+        replaced.userInfo.mockReturnValue({ homedir: HOME });
+        expect(localHomes()).toEqual(['/elsewhere', HOME]);
+    });
+
+    it('同じなら 1 つにまとめ、空文字の HOME は入れない', () => {
+        replaced.userInfo.mockReturnValue({ homedir: HOME });
+        vi.stubEnv('HOME', HOME);
+        expect(localHomes()).toEqual([HOME]);
+        vi.stubEnv('HOME', '');
+        expect(localHomes()).toEqual([HOME]);
+    });
+
+    it('OS のユーザー情報が取れなければ、環境の HOME だけにする', () => {
+        vi.stubEnv('HOME', HOME);
+        replaced.userInfo.mockImplementation(() => {
+            throw new Error('uv_os_get_passwd returned ENOENT');
+        });
+        expect(localHomes()).toEqual([HOME]);
+    });
+});
+
+describe('localPlaces', () => {
+    it('ホームがどこでも /Users/ を入れ、渡したホームを続ける', () => {
+        expect(localPlaces()).toEqual(['/Users/']);
+        expect(localPlaces('/no-such-home/taro', `${HOME}/`)).toEqual(['/Users/', '/no-such-home/taro/', `${HOME}/`]);
+    });
+
+    it.each(['/', '//', '/home', '/cargo', '/rustup', '/cargo/'])('名前の入らない場所 (%s) は入れない。正しく書き換えたパスを残ったパスと見なさないため', (home) => {
+        // macOS の /home はリンクなので、解決した場所は入ってよい
+        const places = localPlaces(home);
+        expect(places).toContain('/Users/');
+        for (const nameless of ['/', '//', '/home/', '/cargo/', '/rustup/']) expect(places).not.toContain(nameless);
+    });
+
+    it('リンクなら、解決した場所も入れる', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'markdag-places-'));
+        try {
+            mkdirSync(join(dir, 'real'));
+            symlinkSync(join(dir, 'real'), join(dir, 'link'));
+            expect(localPlaces(join(dir, 'link'))).toEqual(['/Users/', `${join(dir, 'link')}/`, `${realpathSync.native(join(dir, 'real'))}/`]);
+        } finally {
+            rmSync(dir, { recursive: true });
+        }
+    });
+});
+
+describe('localPathsIn', () => {
+    const REWRITTEN = '\0/cargo/registry/src/index-1/a-1.0.0/src/lib.rs\0/rustup/toolchains/x/lib/rustlib/src/rust/library/core/src/a.rs\0/home/work/b.rs\0/rustc/abc/library/std/src/c.rs\0https://example.com/d';
+
+    it('残ったパスを、見つけた所から先の文字と一緒に全部返す', () => {
+        const wasm = Buffer.from(`\0asm${REWRITTEN}\0${HOME}/x.rs\0/somewhere/taro/y.rs\0/Users/other/z.rs`);
+        const found = localPathsIn(wasm, localPlaces('/somewhere/taro'));
+        expect(found).toHaveLength(3);
+        expect(found.map((text) => text.split('\0')[0])).toEqual([`${HOME}/x.rs`, '/Users/other/z.rs', '/somewhere/taro/y.rs']);
+    });
+
+    it('名前が ASCII でないホームのパスも見つける', () => {
+        expect(localPathsIn(Buffer.from('\0/no-such-home/太郎/x.rs'), localPlaces('/no-such-home/太郎'))).toHaveLength(1);
+    });
+
+    it.each(['/', '/home', '/cargo', '/rustup'])('ホームが %s でも、正しく書き換えたパスを拒まない', (home) => {
+        expect(localPathsIn(Buffer.from(REWRITTEN), localPlaces(home))).toEqual([]);
     });
 });
 
@@ -86,6 +161,31 @@ describe('localPathRemaps', () => {
 
     it('末尾の / や途中の . で書き方が違うだけの場所は、同じ場所として扱う', () => {
         expect(localPathRemaps({ CARGO_HOME: `${HOME}/./.cargo/`, RUSTUP_HOME: `${HOME}//.rustup` }, `${HOME}/`)).toEqual(localPathRemaps({}, HOME));
+    });
+
+    it('ホームが / なら、ホームの書き換えを作らない。中の .cargo と .rustup は書き換える', () => {
+        expect(localPathRemaps({}, '/')).toEqual([
+            { from: '/.cargo', to: '/cargo' },
+            { from: '/.rustup', to: '/rustup' },
+        ]);
+    });
+
+    it('ホームが 2 つなら、どちらも、既定の .cargo と .rustup と一緒に書き換える', () => {
+        expect(localPathRemaps({}, '/elsewhere', HOME)).toEqual([
+            { from: '/elsewhere', to: '/home' },
+            { from: HOME, to: '/home' },
+            { from: '/elsewhere/.cargo', to: '/cargo' },
+            { from: '/elsewhere/.rustup', to: '/rustup' },
+            { from: `${HOME}/.cargo`, to: '/cargo' },
+            { from: `${HOME}/.rustup`, to: '/rustup' },
+        ]);
+    });
+
+    it('ホームが分からなくても、CARGO_HOME と RUSTUP_HOME は書き換える', () => {
+        expect(localPathRemaps({ CARGO_HOME: '/opt/no-such-cargo', RUSTUP_HOME: '/opt/no-such-rustup' })).toEqual([
+            { from: '/opt/no-such-cargo', to: '/cargo' },
+            { from: '/opt/no-such-rustup', to: '/rustup' },
+        ]);
     });
 
     describe('リンクを通る場所', () => {
@@ -212,12 +312,16 @@ describe('cargo を呼ぶ所と配布物に写す所', () => {
         vi.stubEnv('RUSTFLAGS', '--cfg probe');
         // 期待を呼び出した環境の置き場所に左右させない
         vi.stubEnv('HOME', HOME);
+        replaced.userInfo.mockReturnValue({ homedir: HOME });
+        replaced.builtWasm.mockImplementation((path) => (path === RELEASE_WASM ? Buffer.from('\0/cargo/registry/src/lib.rs') : undefined));
         vi.stubEnv('CARGO_HOME', '/opt/no-such-cargo');
         vi.stubEnv('RUSTUP_HOME', '/opt/no-such-rustup');
     });
 
     afterEach(() => {
         vi.unstubAllEnvs();
+        replaced.userInfo.mockReset();
+        replaced.builtWasm.mockReset();
     });
 
     it('buildWasm は書き換えの指定を付けて作り、明示した出力先の wasm を dist/ に写す', () => {
@@ -247,6 +351,19 @@ describe('cargo を呼ぶ所と配布物に写す所', () => {
     ])('cargo が失敗したら例外にして、dist/ に写さない: %s', (_label, result, message) => {
         replaced.spawnSync.mockReturnValue(result);
         expect(() => buildWasm()).toThrow(new Error(message));
+        expect(replaced.copyFileSync).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['環境の HOME', '/no-such-home/env/x.rs'],
+        ['OS のユーザー情報のホーム', '/no-such-home/user/x.rs'],
+        ['どのホームにも当たらない /Users/', '/Users/other/x.rs'],
+    ])('作った wasm にパスが残っていたら例外にして、dist/ に写さない: %s', (_label, path) => {
+        vi.stubEnv('HOME', '/no-such-home/env');
+        replaced.userInfo.mockReturnValue({ homedir: '/no-such-home/user' });
+        replaced.builtWasm.mockReturnValue(Buffer.from(`\0/cargo/registry/src/lib.rs\0${path}\0`));
+        expect(() => buildWasm()).toThrow(`1 か所残っている`);
+        expect(() => buildWasm()).toThrow(path);
         expect(replaced.copyFileSync).not.toHaveBeenCalled();
     });
 

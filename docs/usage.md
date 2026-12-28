@@ -26,11 +26,11 @@ npm install
 npm run build
 ```
 
-The build compiles the Rust crates first (`cargo build -p markdag-wasm --target wasm32-unknown-unknown --release`), so it needs a Rust toolchain with the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`). `npm run build:wasm` rebuilds only `dist/markdag.wasm`.
+The build compiles the Rust crates first, so it needs a Rust toolchain with the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`). To rebuild only `dist/markdag.wasm`, run `npm run build:wasm`. Do not call `cargo build` for it yourself: the script passes the flags that replace the paths of your machine in the file, and the build fails if a path under `/Users/` or under your home directory is left. If you put `CARGO_HOME` or `RUSTUP_HOME` elsewhere, their paths are replaced too, but the build does not check them. To add compiler flags of your own, set the `RUSTFLAGS` environment variable; `rustflags` in a cargo configuration file is not used.
 
 | File | What it is |
 | --- | --- |
-| `dist/markdag.js` | ES module of the default entry. Dependencies are left as imports for your bundler |
+| `dist/markdag.js` | ES module of the default entry |
 | `dist/core.js` | ES module of the `markdag/core` entry |
 | `dist/editor.js`, `dist/editor.dev.js` | ES module of the `markdag/editor` entry, and its development entry (a plain re-export). It has no `init`: it shares the WebAssembly module with `dist/markdag.js` and `dist/core.js` through `dist/chunks/`. There is no IIFE file for it |
 | `dist/chunks/` | Code shared by the two ES modules, and `wasm-embedded.js` (`markdag.wasm` as base64, read only by the development entries) |
@@ -1043,7 +1043,7 @@ Methods of `MarkdagView` (also reachable as `diagram.view`):
 | `clearDiff(fadeMs?)`, `getDiff()`, `getVisibleDiff()` | Mark the differences as read, and read those that are shown. See [Drawing the differences](#drawing-the-differences) |
 | `getTransform()` | The current `{ x, y, k }`. A diagram point `(px, py)` is drawn at `(x + px * k, y + py * k)` from the top-left of the container |
 | `setTransform({ x, y, k })` | Replace the transform. Not clamped to the zoom limits. Non-finite values are ignored |
-| `panBy(dx, dy)` | Move the diagram by CSS pixels of the container. Under an ancestor scaled with `transform` or `zoom`, these are the pixels before that scaling |
+| `panBy(dx, dy)` | Move the diagram by CSS pixels of the container. Under an ancestor scaled with `transform` or `zoom`, these are the pixels before that scaling. The reader's drag, wheel and pinch follow the pointer under a scaled ancestor, but not under a rotated or skewed one: there the diagram moves by a different distance than the pointer |
 | `zoomBy(factor, { x, y })` | Multiply the scale. The diagram point under `{ x, y }` (container coordinates) stays in place. Clamped to the zoom limits (0.05 to 8) |
 | `fit(inset?)` | Fit the whole diagram. `inset` (`{ left, top, right, bottom }`, CSS pixels of the container as in `panBy`, a missing side is 0) leaves that much of the container's edges out; when nothing is left, the whole container is used |
 | `focusNode(id, k)` | Open the ancestors of the node, then put it near the top-left at scale `k` |

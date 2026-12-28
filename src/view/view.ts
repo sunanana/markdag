@@ -4,8 +4,6 @@
 // 相手に付いていかせる重ね置きの層を出す (選択の状態と重ねる要素の中身は外が持つ)。見た目は同梱のスタイルシートが持つ。
 // グループの枠は、1 つの矩形のまとまりにできれば箱として置き、枠どうしとメンバーでないノードが重ならないようにする (配置は Rust)。
 // まとまりにできない枠だけ、メンバーでないノードが枠の矩形に入り込まないよう、間隔を空けて配置をやり直す (枠の分割は行わない)。
-import { select } from 'd3-selection';
-import { zoom, zoomIdentity, zoomTransform, type D3ZoomEvent, type ZoomBehavior } from 'd3-zoom';
 import { visibleDiff, type DocumentDiff, type VisibleDiff } from '../diff/diff';
 import type { LayoutInput } from '../layout/input-types';
 import { boundsOf, layoutDocument, LAYOUT_DEFAULTS, type DocumentLayout, type EdgeUnderSiblings, type FrameRoom, type PlacedAggregate, type PlacedEdge, type Rect, type UnderHeading } from '../layout/layout';
@@ -36,6 +34,7 @@ import { wrapEmoji } from './emoji';
 import { groupBands, groupLabels } from './group-parts';
 import { redrawIconMark } from './icon-mark';
 import { frameLabelParts, groupIconRefs, groupLogoHtml, IconSvgStore, legendLogoHtml, nodeIconRefs, tagLineContent, tagParts, withIconMarks, type IconRenderContext } from './icons';
+import { movedFrom, PanZoom } from './pan-zoom';
 import { arrowMarker, placeAfter, svgElement } from './svg';
 import { setSearchPort, type GroupMark, type SearchListener, type SearchMarks, type SearchPort, type ShownPlaces, type Travel } from './search-port';
 
@@ -340,12 +339,10 @@ const NEST_STEP = framePadding(1).side - framePadding(0).side;
 const AGGREGATE_KEY_PREFIX = 'aggregate:';
 // focusNode で指定したノードを置く、図の領域の上の位置。左と上にはみ出して描かれる内容も見えるよう、隅から離している
 const FOCUS_POINT = { x: 160, y: 120 };
+// 見る人のズームと zoomBy の、倍率の下限と上限
+const SCALE_LIMITS = { min: 0.05, max: 8 };
 
 const stop = (event: Event): void => event.stopPropagation();
-// 押してから離すまでにこれより動いたら、クリックとして扱わない (図のドラッグの終わりで選んでしまわないため)
-const CLICK_SLOP = 4;
-const movedFrom = (press: { x: number; y: number } | null, event: MouseEvent): boolean =>
-    press !== null && Math.hypot(event.clientX - press.x, event.clientY - press.y) > CLICK_SLOP;
 // 図の領域の中で、自分のクリックを持つもの (枠のほか)
 const OWN_CLICKS = '.mdag-edge-hit, .mdag-aggregate-point, .mdag-box, .mdag-fold';
 
@@ -1239,7 +1236,7 @@ export class MarkdagView {
     private readonly edgeLayer: SVGSVGElement;
     private readonly nodeLayer: HTMLDivElement;
     private readonly controlLayer: SVGSVGElement;
-    private readonly behavior: ZoomBehavior<HTMLDivElement, unknown>;
+    private readonly panZoom: PanZoom;
     private readonly observer: ResizeObserver;
 
     private nodes: OutlineNode[] = [];
@@ -1506,31 +1503,10 @@ export class MarkdagView {
             { capture: true },
         );
 
-        this.behavior = zoom<HTMLDivElement, unknown>()
-            .scaleExtent([0.05, 8])
-            .filter((event: MouseEvent | WheelEvent | TouchEvent) => this.startsPanZoom(event))
-            .on('zoom', (event: D3ZoomEvent<HTMLDivElement, unknown>) => {
-                const { x, y, k } = event.transform;
-                const sliding = this.slide !== null && sameTransform(this.slide.now, { x, y, k });
-                if (!sliding) this.stopSlide();
-                // メソッドの呼び出しによる変更には、もとになった操作のイベントが付かない。操作の終わりを待つ間 (ホイールのあとなど) に
-                // 図が自分で動くと、前の操作のイベントが付いたまま届くので、それは除く
-                const byUser = event.sourceEvent != null && !sliding && !this.measuring;
-                if (k !== this.zoomScale) this.drawnDiff?.raster.follow(k);
-                this.drawTransform({ x, y, k });
-                if (this.resharing) return;
-                if (k !== this.zoomScale) {
-                    this.applyLod(k, byUser);
-                    // 倍率 0 の間は、増えたものに重ねる色の場所を読めないので、見えるようになったところで置く
-                    if (this.zoomScale === 0) this.showMotion(this.displayed, this.animation === 0);
-                    this.zoomScale = k;
-                    this.searchListener?.rescaled();
-                }
-                this.positionPopover();
-                this.placeOverlays();
-                if (!this.measuring) this.hooks.onTransform?.({ x, y, k }, byUser);
-            });
-        select(this.viewport).call(this.behavior).on('dblclick.zoom', null);
+        this.panZoom = new PanZoom(this.viewport, SCALE_LIMITS, {
+            accepts: (event) => this.startsPanZoom(event),
+            moved: (transform, byInput) => this.transformMoved(transform, byInput),
+        });
         // 画面の外にあるノードの入力欄へフォーカスが移ると、ブラウザが図の領域をスクロールして、ズームとパンの状態と表示がずれる。
         // スクロールの対象にならない overflow: clip を使えないブラウザのために、スクロールされたら元に戻す
         this.viewport.addEventListener('scroll', () => this.viewport.scrollTo(0, 0));
@@ -2034,7 +2010,7 @@ export class MarkdagView {
             return copies?.hide();
         }
         const { isReduced } = motion;
-        const { k } = zoomTransform(this.viewport);
+        const { k } = this.panZoom.transform;
         const { scale } = this.clientSpace();
         pulses.show(isReduced ? [] : [...rects.keys()].flatMap((id) => this.elements.get(id) ?? []), this.frameLayer.getBoundingClientRect(), { x: k * scale.x, y: k * scale.y });
         copies?.show(
@@ -2112,7 +2088,7 @@ export class MarkdagView {
         return this.pointer !== null && Math.abs(clientX - this.pointer.x) < 1 && Math.abs(clientY - this.pointer.y) < 1;
     }
 
-    // パンとズームを始める入力か (d3-zoom が押下とホイールのたびに読む)。ホイールはいつでも通す (ctrl つきのピンチを含む)。
+    // パンとズームを始める入力か (ホイールの 1 回、押下、指が触れるたびに聞かれる)。ホイールはいつでも通す (ctrl つきのピンチを含む)。
     // ctrl つきの押下は通さない。ボタンの押下は dragToPan に従い、指の押下はいつでも通す。
     // GUI 編集では、ノードの箱の上の主ボタンと指の押下はパンにしない (中ボタンは dragToPan に従って通す)
     private startsPanZoom(event: MouseEvent | WheelEvent | TouchEvent): boolean {
@@ -2257,6 +2233,7 @@ export class MarkdagView {
         if (this.destroyed) return;
         this.teardown.abort();
         runAll([
+            () => this.panZoom.destroy(),
             ...this.added.map(
                 ({ listeners }) =>
                     () =>
@@ -2368,12 +2345,33 @@ export class MarkdagView {
     }
 
     getTransform(): ViewTransform {
-        const { x, y, k } = zoomTransform(this.viewport);
+        const { x, y, k } = this.panZoom.transform;
         return { x, y, k };
     }
 
+    // 表示位置が置き換わるたびに呼ばれる。byInput は、見る人の入力が続いている間か (アプリの呼び出しだけなら false)
+    private transformMoved({ x, y, k }: Readonly<ViewTransform>, byInput: boolean): void {
+        const sliding = this.slide !== null && sameTransform(this.slide.now, { x, y, k });
+        if (!sliding) this.stopSlide();
+        // 操作の終わりを待つ間 (ホイールのあとなど) に図が自分で動いた分も、入力が続いている間のものとして届くので、それは除く
+        const byUser = byInput && !sliding && !this.measuring;
+        if (k !== this.zoomScale) this.drawnDiff?.raster.follow(k);
+        this.drawTransform({ x, y, k });
+        if (this.resharing) return;
+        if (k !== this.zoomScale) {
+            this.applyLod(k, byUser);
+            // 倍率 0 の間は、増えたものに重ねる色の場所を読めないので、見えるようになったところで置く
+            if (this.zoomScale === 0) this.showMotion(this.displayed, this.animation === 0);
+            this.zoomScale = k;
+            this.searchListener?.rescaled();
+        }
+        this.positionPopover();
+        this.placeOverlays();
+        if (!this.measuring) this.hooks.onTransform?.({ x, y, k }, byUser);
+    }
+
     // 表示位置を外の層と図の層に書く。表示位置を変える道筋 (見る人の操作、setTransform、panBy、zoomBy、fit、focusNode など) は、
-    // どれも d3-zoom の zoom の受け口からここを通る。画面の画素の大きさは書くたびに読む (ウィンドウを別の画面へ動かしても次に書くときに合う)
+    // どれも表示位置の知らせからここを通る。画面の画素の大きさは書くたびに読む (ウィンドウを別の画面へ動かしても次に書くときに合う)
     // 差分を出している間は、倍率の一部を図の層の中身に持たせる (中身は CSS がこの変数の値だけ縮める)
     private drawTransform(transform: ViewTransform): void {
         const share = this.drawnDiff?.raster.scale;
@@ -2386,12 +2384,12 @@ export class MarkdagView {
         this.drawnDiff?.lineBlur.follow((share ?? 1) * window.devicePixelRatio);
     }
 
-    // 表示位置は変えずに、倍率の分け方だけを 2 つの層に書き直す。書く道筋を 1 つに保つため、これも d3-zoom の受け口を通し、
-    // 表示位置が変わったときの続き (吹き出し、重ねた要素、外への知らせ) は受け口の側で省く
+    // 表示位置は変えずに、倍率の分け方だけを 2 つの層に書き直す。書く道筋を 1 つに保つため、これも表示位置の知らせを通し、
+    // 表示位置が変わったときの続き (吹き出し、重ねた要素、外への知らせ) は知らせを受けた側で省く
     private reshareScale(): void {
         this.resharing = true;
         try {
-            select(this.viewport).call(this.behavior.transform, zoomTransform(this.viewport));
+            this.panZoom.reapply();
         } finally {
             this.resharing = false;
         }
@@ -2400,23 +2398,22 @@ export class MarkdagView {
     // 表示位置を、指定のとおりに置き換える (倍率の上限と下限には丸めない)。数値として使えない指定は無視する
     setTransform({ x, y, k }: ViewTransform): void {
         if (![x, y, k].every(Number.isFinite) || k <= 0) return;
-        select(this.viewport).call(this.behavior.transform, zoomIdentity.translate(x, y).scale(k));
+        this.panZoom.moveTo({ x, y, k });
     }
 
     // 図を、図の要素の中の px の距離で動かす (図の倍率によらない)
     panBy(dx: number, dy: number): void {
-        const { k } = zoomTransform(this.viewport);
-        // 移動の指定は図の座標で受け取られる (倍率が掛かる) ので、図の倍率で割っておく
-        select(this.viewport).call(this.behavior.translateBy, dx / k, dy / k);
+        this.panZoom.panBy(dx, dy);
     }
 
     // 今の倍率に factor を掛ける。point (図の領域の左上からの位置) にある図の場所は、その位置のまま動かない。
     // 使う側のアプリはズームの操作 (右ボタンを押しながらのホイールなど) をこの呼び出しの繰り返しで作るので、
-    // 見る人のホイールとピンチと同じくズームの操作として LoD を使う (d3-zoom の受け口には元の操作のイベントが付かないので、ここで決め直す)
+    // 見る人のホイールとピンチと同じくズームの操作として LoD を使う。続いている操作に加わらない呼び出しは、見る人の入力として
+    // 知らされないので、ここで決め直す
     zoomBy(factor: number, point: { x: number; y: number }): void {
-        const before = zoomTransform(this.viewport).k;
-        select(this.viewport).call(this.behavior.scaleBy, factor, [point.x, point.y]);
-        const { k } = zoomTransform(this.viewport);
+        const before = this.panZoom.transform.k;
+        this.panZoom.zoomBy(factor, point);
+        const { k } = this.panZoom.transform;
         if (k !== before) this.applyLod(k, true);
     }
 
@@ -2570,11 +2567,15 @@ export class MarkdagView {
     // 操作でない変化 (setTransform、fit、focusNode など 1 回で移るもの) では使い始めない (移った先の文字の前に代わりの絵を挟まない)。
     // 操作の間は、止まったら文字に戻すタイマーを掛け直す。GUI 編集でも閲覧と同じに使う (名前と詳細の入力欄は重ね置きの層にあり、箱の中身ではないので隠れない)
     private applyLod(k: number, zooming: boolean): void {
+        // 倍率の知らせを受けたアプリのコードが、図を片付けていることがある
+        if (this.destroyed) return;
         const shown = (zooming || this.lodShown) && usesLod(k, window.devicePixelRatio, this.lodShown);
+        // タイマーは目印より先に掛ける。目印が付くのを見張るアプリのコードが、その場で図を片付けたら、このタイマーも止まるように
+        if (shown && zooming) {
+            window.clearTimeout(this.lodTimer);
+            this.lodTimer = window.setTimeout(() => this.toggleLod(false), LOD_SETTLE);
+        }
         this.toggleLod(shown);
-        if (!shown || !zooming) return;
-        window.clearTimeout(this.lodTimer);
-        this.lodTimer = window.setTimeout(() => this.toggleLod(false), LOD_SETTLE);
     }
 
     // 図の要素に data-lod を付け外しする (箱の中身を代わりの絵にする見た目の規則が読む)。外すときはタイマーも止める
@@ -2637,7 +2638,7 @@ export class MarkdagView {
         const shown = this.outlineOf(drawn.frame, this.displayed);
         const goal = this.outlineOf(drawn.frame, this.targets);
         if (shown && goal) {
-            const { k } = zoomTransform(this.viewport);
+            const { k } = this.panZoom.transform;
             const [dx, dy] = [(goal.x - shown.x) * k, (goal.y - shown.y) * k];
             outline.x += dx;
             outline.y += dy;
@@ -2654,7 +2655,7 @@ export class MarkdagView {
         const center = this.foldOffset(id);
         const box = this.nodeRects([id]).get(id);
         if (!center || !box) return 0;
-        const { k } = zoomTransform(this.viewport);
+        const { k } = this.panZoom.transform;
         const out = this.nodeDirection(id) === 'TB' ? center.y - box.height : center.x - box.width;
         return out + FOLD_EXTENT * k + SEARCH_LABEL_GAP;
     }
@@ -2722,7 +2723,7 @@ export class MarkdagView {
         const k = Math.min(2, (area.width * 0.94) / Math.max(bounds.width, 1), (area.height * 0.92) / Math.max(bounds.height, 1));
         const x = area.x + (area.width - bounds.width * k) / 2 - bounds.x * k;
         const y = area.y + (area.height - bounds.height * k) / 2 - bounds.y * k;
-        select(this.viewport).call(this.behavior.transform, zoomIdentity.translate(x, y).scale(k));
+        this.panZoom.moveTo({ x, y, k });
     }
 
     // 指定のノードの箱の左上を、図の領域の決まった位置に置いて、倍率を合わせる。
@@ -2735,8 +2736,9 @@ export class MarkdagView {
         if (!this.hasNode(id) || !this.openAncestors(id, false)) return;
         const rect = this.targets.get(id);
         if (!rect) return;
-        const transform = zoomIdentity.translate(FOCUS_POINT.x - (rect.x + paddingX) * k, FOCUS_POINT.y - rect.y * k).scale(k);
-        select(this.viewport).call(this.behavior.transform, transform);
+        // 型のない呼び出しから文字列の数が来ても、表示位置は数で持つ
+        const scale = Number(k);
+        this.panZoom.moveTo({ x: FOCUS_POINT.x - (rect.x + paddingX) * scale, y: FOCUS_POINT.y - rect.y * scale, k: scale });
     }
 
     // 選んだノードに data-selected を付け、ほかのノードから外す。文書にない id は捨てる。
@@ -2783,7 +2785,7 @@ export class MarkdagView {
     nodeRects(ids?: Iterable<number>, options: NodeRectsOptions = {}): Map<number, Rect> {
         const visible = this.visibleIds();
         const space = clientSpaceOf(this.viewport);
-        const { k } = zoomTransform(this.viewport);
+        const { k } = this.panZoom.transform;
         const rects = new Map<number, Rect>();
         for (const id of ids ?? visible) {
             const box = visible.has(id) ? this.boxes.get(id) : undefined;
@@ -2808,7 +2810,7 @@ export class MarkdagView {
         if (!this.hasFold(id) || !this.visibleIds().has(id)) return null;
         const rect = this.displayed.get(id) ?? this.targets.get(id);
         if (!rect) return null;
-        const { k } = zoomTransform(this.viewport);
+        const { k } = this.panZoom.transform;
         const [cx, cy] = this.foldCenterOf(id, rect);
         // ノードの箱は配置の矩形から横へ paddingX ずらして置く
         return { x: (cx - rect.x - paddingX) * k, y: (cy - rect.y) * k };
@@ -2939,7 +2941,7 @@ export class MarkdagView {
         if (entries.length === 0) return;
         const isOver = this.watchDocument();
         this.whilePlacing(() => {
-            const context: OverlayContext = { space: this.clientSpace(), visible: this.visibleIds(), k: zoomTransform(this.viewport).k };
+            const context: OverlayContext = { space: this.clientSpace(), visible: this.visibleIds(), k: this.panZoom.transform.k };
             for (const entry of entries) if (!isOver()) this.placeOverlay(entry, context);
         });
         // 重ねた要素か、置き場の範囲を答える関数が文書を替えたら、途中まで前の文書で決めた位置なので、替わった図に合わせて置き直す

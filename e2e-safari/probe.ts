@@ -1,6 +1,6 @@
 // 測る頁に埋める計測の関数 (ブラウザの中で動く)。頁を作る部品が JavaScript に変えて <script type="module"> で埋める。
 // 道具は do JavaScript で window.__mdagProbe.run(key, 名前, 引数) を呼び、終わった結果を take(key) で取りに行く (do JavaScript は Promise を待てないため)。
-// パンとズームはページの中の合成のイベント (d3-zoom が受ける mousedown / mousemove / mouseup と wheel) で送る。本物の OS の入力は cliclick の部品が送る。
+// パンとズームはページの中の合成のイベント (図が受ける mousedown / mousemove / mouseup と wheel) で送る。本物の OS の入力は cliclick の部品が送る。
 // この頁は markdag の公開の API (mountStandalone が window.markdagStandalone に置く view) だけを読み、図の中の要素の作りには頼らない。
 export {};
 

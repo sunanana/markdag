@@ -1,5 +1,5 @@
-// 表示位置を変える道筋が、どれも d3-zoom の zoom のハンドラから、外の層と図の層に書く 1 か所 (drawTransform) を通ることを確かめる。
-// 2 つの形で見る: (a) 図の描画のソースを読み、2 つの層に書く所、それを呼ぶ所、表示位置を変えるメソッドの d3-zoom の呼び方を調べる。
+// 表示位置を変える道筋が、どれもパンとズームの部品 (PanZoom) の知らせから、外の層と図の層に書く 1 か所 (drawTransform) を通ることを確かめる。
+// 2 つの形で見る: (a) 図の描画のソースを読み、2 つの層に書く所、それを呼ぶ所、表示位置を変えるメソッドの PanZoom の呼び方を調べる。
 // (b) DOM の代わりに小さな偽物の要素を置いて図を作り、メソッドと見る人の操作 (ホイール、ドラッグ) を通して、書いた値と回数と順を見る。
 // (b) では、LoD の付け外しが道筋で決まること (ズームの操作だけが使い始め、倍率が最後に変わってから 200ms で外す) も見る
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -11,6 +11,7 @@ import { layerTransforms, MarkdagView, type ViewHooks, type ViewTransform } from
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SRC = join(ROOT, 'src');
 const VIEW_FILE = join(SRC, 'view', 'view.ts');
+const PAN_ZOOM_FILE = join(SRC, 'view', 'pan-zoom.ts');
 
 // ---- (a) ソースを読む ----
 
@@ -157,13 +158,20 @@ const bodyOf = (name: string): string => {
     return masked.slice(span.start, span.end + 1);
 };
 
-// d3-zoom の zoom のハンドラ (.on('zoom', ...) の括弧の中)
-function zoomHandlerSpan(): Span {
-    const found = [...code.matchAll(/\.on\(\s*(['"`])zoom(?:\.[^'"`]*)?\1/g)];
+// PanZoom を作る式 (new PanZoom( ... ) の括弧の中)
+function panZoomSpan(): Span {
+    const found = [...masked.matchAll(/this\.panZoom = new PanZoom\(/g)];
     const match = found[0];
-    if (found.length !== 1 || !match) throw new Error(`zoom のハンドラが ${found.length} 個ある`);
-    const open = match.index + '.on'.length;
+    if (found.length !== 1 || !match) throw new Error(`PanZoom を作る所が ${found.length} 個ある`);
+    const open = match.index + match[0].length - 1;
     return { start: open, end: closingOf(masked, open) };
+}
+
+// name( を呼ぶ所の位置 (定義は除く)
+function callsOf(name: string): number[] {
+    const definition = memberSpan(name);
+    const line = { start: definition.start, end: masked.indexOf('\n', definition.start) };
+    return [...masked.matchAll(new RegExp(String.raw`\b${name}\s*\(`, 'g'))].map((match) => match.index).filter((index) => !within(index, line));
 }
 
 const LAYER_REF = /this\.(?:panLayer|canvas)(?![\w$])/g;
@@ -186,61 +194,57 @@ describe('表示位置を書く道筋 (ソースを読む)', () => {
         expect(panLayerWords.map((match) => masked.slice(match.index - 20, match.index + 20).trim())).toEqual([expect.stringMatching(/private readonly panLayer:/)]);
     });
 
-    it('drawTransform を呼ぶのは d3-zoom の zoom のハンドラだけで、ハンドラは 1 つ。ハンドラは 2 つの層を書いてから吹き出し、重ねた要素、onTransform に進む', () => {
-        const handler = zoomHandlerSpan();
-        const definition = memberSpan('drawTransform');
-        const definitionLine = { start: definition.start, end: masked.indexOf('\n', definition.start) };
-        const calls = [...masked.matchAll(/\bdrawTransform\s*\(/g)].filter((match) => !within(match.index, definitionLine));
-        expect(calls).toHaveLength(1);
-        const call = calls[0]?.index ?? -1;
-        expect(within(call, handler)).toBe(true);
-        expect(masked.slice(call - 'this.'.length, call)).toBe('this.');
-        const handlerText = masked.slice(handler.start, handler.end + 1);
-        const order = ['drawTransform(', 'positionPopover(', 'placeOverlays(', 'onTransform'].map((word) => handlerText.indexOf(word));
+    it('drawTransform を呼ぶのは表示位置の知らせを受ける transformMoved だけで、transformMoved を呼ぶのは PanZoom に渡した受け口だけ。2 つの層を書いてから吹き出し、重ねた要素、onTransform に進む', () => {
+        const draws = callsOf('drawTransform');
+        expect(draws).toHaveLength(1);
+        expect(within(draws[0] ?? -1, memberSpan('transformMoved'))).toBe(true);
+        const hears = callsOf('transformMoved');
+        expect(hears).toHaveLength(1);
+        expect(within(hears[0] ?? -1, panZoomSpan())).toBe(true);
+        const text = bodyOf('transformMoved');
+        const order = ['drawTransform(', 'positionPopover(', 'placeOverlays(', 'onTransform'].map((word) => text.indexOf(word));
         expect(order.every((position) => position >= 0)).toBe(true);
         expect([...order].sort((a, b) => a - b)).toEqual(order);
-        // ハンドラは this.behavior を作る式の続きで付け、behavior を図の領域 (viewport) の要素に付ける
-        const created = masked.indexOf('this.behavior = zoom');
-        expect(created).toBeGreaterThanOrEqual(0);
-        expect(created).toBeLessThan(handler.start);
-        expect(masked.slice(created, handler.start)).not.toContain(';');
-        expect(masked).toMatch(/select\(this\.viewport\)\.call\(this\.behavior\)/);
+        // 入力の受け口を付ける相手は、図の領域 (viewport) の要素
+        const { start } = panZoomSpan();
+        expect(masked.slice(start, start + 40)).toMatch(/^\(\s*this\.viewport\s*,/);
     });
 
     it.each([
-        ['setTransform', 'transform'],
-        ['panBy', 'translateBy'],
-        ['zoomBy', 'scaleBy'],
-        ['fit', 'transform'],
-        ['focusNode', 'transform'],
-    ])('%s は d3-zoom の behavior.%s を図の領域の要素に呼び、層に直に書かない', (name, method) => {
+        ['setTransform', 'moveTo'],
+        ['panBy', 'panBy'],
+        ['zoomBy', 'zoomBy'],
+        ['fit', 'moveTo'],
+        ['focusNode', 'moveTo'],
+        ['reshareScale', 'reapply'],
+    ])('%s は PanZoom の %s を呼ぶだけで、層に直に書かない', (name, method) => {
         const body = bodyOf(name);
-        expect(body).toMatch(new RegExp(String.raw`select\(this\.viewport\)\.call\(this\.behavior\.${method}\s*,`));
+        expect(body.match(new RegExp(String.raw`this\.panZoom\.${method}\(`, 'g'))).toHaveLength(1);
         expect(body).not.toMatch(/\.style\b/);
-        expect(body).not.toMatch(/drawTransform/);
+        expect(body).not.toMatch(/drawTransform|transformMoved/);
         expect(body).not.toMatch(LAYER_REF);
-        expect(body).not.toMatch(/__zoom/);
     });
 
-    it('ensureVisible は panBy を通してパンし、behavior と層に直に触らない', () => {
+    it('ensureVisible は panBy を通してパンし、PanZoom と層に直に触らない', () => {
         const body = bodyOf('ensureVisible');
         expect(body).toMatch(/this\.panBy\(/);
-        expect(body).not.toMatch(/this\.behavior\b/);
+        expect(body).not.toMatch(/this\.panZoom\b/);
         expect(body).not.toMatch(/\.style\b/);
         expect(body).not.toMatch(/drawTransform/);
         expect(body).not.toMatch(LAYER_REF);
     });
 
-    it('d3-zoom の behavior は図の領域の要素の選択からすぐ呼ぶだけで、動き (transition) を使わない。ダブルクリックのズームは外してある', () => {
-        const uses = [...masked.matchAll(/this\.behavior\b/g)];
-        const strays = uses.filter((match) => {
-            if (masked.startsWith('this.behavior = zoom', match.index)) return false;
-            return !/select\(\s*this\.viewport\s*\)\s*\.call\(\s*$/.test(masked.slice(Math.max(0, match.index - 80), match.index));
+    it('図の描画が PanZoom を使うのは、作る、値を読む、上のメソッドから動かす、捨てる、だけ。PanZoom は値を持って知らせるだけで、要素の transform に書かない', () => {
+        const movers = ['setTransform', 'panBy', 'zoomBy', 'fit', 'focusNode', 'reshareScale'].map(memberSpan);
+        const strays = [...masked.matchAll(/this\.panZoom\b(?!\.transform\b)/g)].filter((match) => {
+            const rest = masked.slice(match.index);
+            if (/^this\.panZoom = new PanZoom\(/.test(rest)) return false;
+            if (/^this\.panZoom\.destroy\(\)/.test(rest)) return !within(match.index, memberSpan('destroy'));
+            return !(/^this\.panZoom\.(?:moveTo|panBy|zoomBy|reapply)\(/.test(rest) && movers.some((span) => within(match.index, span)));
         });
         expect(strays.map((match) => masked.slice(match.index - 40, match.index + 40).trim())).toEqual([]);
-        expect(masked).not.toMatch(/\.transition\s*\(/);
-        expect(masked).not.toMatch(/__zoom/);
-        expect(code).toMatch(/\.on\(\s*'dblclick\.zoom'\s*,\s*null\s*\)/);
+        const panZoom = blankOut(readFileSync(PAN_ZOOM_FILE, 'utf8')).code;
+        expect(panZoom).not.toMatch(/\.transform\s*=(?!=)|setProperty\(\s*['"`]transform|\bpanLayer\b|\bcanvas\b/);
     });
 
     it('外の層と図の層のクラス名は、図の描画のコンストラクタで要素に付けるときにだけ出る (ほかのソースが層を探して書かない)', () => {
@@ -265,7 +269,7 @@ describe('表示位置を書く道筋 (ソースを読む)', () => {
 });
 
 // ---- (b) DOM の代わりの偽物の上で図を作る ----
-// 図を作ることと、表示位置を変える道筋 (d3-zoom の選択、ホイール、ドラッグ) が触る所だけを持つ。node の試験の環境には DOM がないため。
+// 図を作ることと、表示位置を変える道筋 (メソッドの呼び出し、ホイール、ドラッグ) が触る所だけを持つ。node の試験の環境には DOM がないため。
 // style.transform への書き込みは、どの層に書いたかと、drawTransform の中だったかを記録する
 
 interface TransformWrite {
@@ -738,7 +742,7 @@ describe('偽物の DOM の上の図', () => {
             expect(lod()).toBe(true);
         });
 
-        it('ホイールのズームで使い始め、最後のホイールから 200ms で外す (d3-zoom が操作の終わりとする 150ms では外さない)', () => {
+        it('ホイールのズームで使い始め、最後のホイールから 200ms で外す (パンとズームが操作の終わりとする 150ms では外さない)', () => {
             view.setTransform({ x: 0, y: 0, k: 0.5 });
             wheel(500);
             expect(view.getTransform().k).toBeCloseTo(0.25, 12);

@@ -921,14 +921,20 @@ test.describe('動き', () => {
 });
 
 test.describe('薄れ方', () => {
+    // 薄れていくものは 2 つの時計で動く: CSS の動きと、ページのタイマー (線のぼかし、終わりの片付け)。
+    // 混んだ Mac では、決まった時間を待っても、2 つとも同じだけ進んでいるとは限らない。
+    // ページの時計は偽にし、CSS の動きは始まった所で一時停止して、どちらもテストが同じ経過の時刻まで進める
     test('clearDiff の時間をかけて印が消え、ぼかしが外れ、終わるまで場所は動かない', async ({ page }) => {
+        await page.clock.install();
         await draw(page);
-        const found = await page.evaluate(async () => {
-            const { diagram, styleOf, lab, nodeOf } = window as unknown as LookPage;
+        await page.clock.pauseAt(Date.now() + 60_000);
+        const started = await page.evaluate(async () => {
+            const { diagram, styleOf, nodeOf } = window as unknown as LookPage;
             const root = document.querySelector('#host') as HTMLElement;
             nodeOf('変わらない').id = 'same';
             nodeOf('後の 見出し です').id = 'changed';
             const places = (): string => [...document.querySelectorAll<HTMLElement>('.mdag-nodes > .mdag-node')].map((node) => node.style.transform).join();
+            const alpha = (selector: string, name: string): number => Number(/rgba\(.*, ([\d.]+)\)/.exec(styleOf(selector, name))?.[1] ?? 1);
             const look = (): Record<string, number> => ({
                 same: Number(styleOf('#same .mdag-box', 'opacity')),
                 blur: Number(/blur\(([\d.]+)px\)/.exec(styleOf('#same .mdag-box', 'filter'))?.[1] ?? 0),
@@ -939,32 +945,51 @@ test.describe('薄れ方', () => {
                 lines: Number(styleOf('.mdag-diff-lines', 'opacity')),
                 pulses: Number(styleOf('.mdag-diff-pulses', 'opacity')),
                 copies: Number(styleOf('.mdag-diff-copies', 'opacity')),
-                chips: 0,
-                outline: Number(/rgba\(.*, ([\d.]+)\)/.exec(styleOf('.mdag-nodes > [data-diff="added"] .mdag-box', 'outline-color'))?.[1] ?? 1),
-                veil: Number(/rgba\(.*, ([\d.]+)\)/.exec(styleOf('#changed .mdag-content', '-webkit-text-fill-color'))?.[1] ?? 1),
+                outline: alpha('.mdag-nodes > [data-diff="added"] .mdag-box', 'outline-color'),
+                veil: alpha('#changed .mdag-content', '-webkit-text-fill-color'),
             });
             const before = places();
-            const done = diagram.clearDiff(900);
+            let isDone = false;
+            void diagram.clearDiff(900).then(() => (isDone = true));
             await Promise.resolve();
             const marked = root.hasAttribute('data-diff-fading');
-            await lab.sleep(450);
-            const middle = look();
-            await lab.sleep(410);
-            const [last, still] = [look(), places() === before];
-            await done;
-            return { marked, middle, last, still, after: [root.hasAttribute('data-diff-fading'), root.hasAttribute('data-diff'), document.querySelectorAll('[class*="mdag-diff"]').length] };
+            // スタイルを確定させると、薄れる動きが始まる
+            look();
+            // 薄れる動き (CSS の transition と、名前が mdag-fading- の animation) が、手で進める前から動いていたか
+            const fading = document.getAnimations().filter((animation) => animation instanceof CSSTransition || (animation as CSSAnimation).animationName?.startsWith('mdag-fading-'));
+            const states = fading.map((animation) => ({ state: animation.playState, duration: (animation.effect as AnimationEffect).getComputedTiming().duration }));
+            // 明滅などの繰り返しは、薄れ始めた所から続ける。どの動きも、その場で止めてから、テストが決めた分だけ進める
+            const running = document.getAnimations().map((animation) => ({ animation, from: Number(animation.currentTime), fades: fading.includes(animation) }));
+            for (const { animation } of running) animation.pause();
+            Object.assign(window, {
+                fadeAt: (elapsed: number) => {
+                    for (const { animation, from, fades } of running) animation.currentTime = (fades ? 0 : from) + elapsed;
+                    return { look: look(), still: places() === before, isDone, fading: root.hasAttribute('data-diff-fading') };
+                },
+                fadeEnd: () => ({ isDone, left: [root.hasAttribute('data-diff-fading'), root.hasAttribute('data-diff'), document.querySelectorAll('[class*="mdag-diff"]').length] }),
+            });
+            return { marked, states };
         });
-        expect(found.marked).toBe(true);
-        expect(found.still).toBe(true);
+        type FadePage = { fadeAt: (elapsed: number) => { look: Record<string, number>; still: boolean; isDone: boolean; fading: boolean }; fadeEnd: () => { isDone: boolean; left: unknown[] } };
+        const at = (elapsed: number) => page.evaluate((elapsed) => (window as unknown as FadePage).fadeAt(elapsed), elapsed);
+        expect(started.marked).toBe(true);
+        expect(started.states.length).toBeGreaterThan(0);
+        expect(started.states.filter(({ state, duration }) => state !== 'running' || duration !== 900)).toEqual([]);
+        await page.clock.runFor(450);
+        const middle = await at(450);
+        await page.clock.runFor(410);
+        const last = await at(860);
+        for (const { still, isDone, fading } of [middle, last]) expect({ still, isDone, fading }).toEqual({ still: true, isDone: false, fading: true });
         for (const [name, start, end] of [['same', 0.55, 1], ['blur', 1, 0], ['line', 1, 0], ['edge', 0.55, 1], ['ghosts', 1, 0], ['lines', 1, 0], ['pulses', 1, 0], ['copies', 1, 0], ['outline', 1, 0], ['veil', 0, 1]] as const) {
-            const [middle, last] = [found.middle[name] as number, found.last[name] as number];
+            const [half, late] = [middle.look[name] as number, last.look[name] as number];
             const [low, high] = [Math.min(start, end), Math.max(start, end)];
-            expect(middle, name).toBeGreaterThan(low + (high - low) * 0.1);
-            expect(middle, name).toBeLessThan(high - (high - low) * 0.1);
-            expect(Math.abs(last - end), `${name} の終わり`).toBeLessThan(0.2);
+            expect(half, name).toBeGreaterThan(low + (high - low) * 0.1);
+            expect(half, name).toBeLessThan(high - (high - low) * 0.1);
+            expect(Math.abs(late - end), `${name} の終わり`).toBeLessThan(0.2);
         }
-        expect(found.last.del).toBeLessThan(0.2);
-        expect(found.after).toEqual([false, false, 0]);
+        expect(last.look.del).toBeLessThan(0.2);
+        await page.clock.runFor(40);
+        expect(await page.evaluate(() => (window as unknown as FadePage).fadeEnd())).toEqual({ isDone: true, left: [false, false, 0] });
     });
 
     test('図の線、下線、枠、開閉の丸のぼかしは、WebKit では薄れ始めに外れ、ほかでは終わりまで弱まっていく。文字のぼかしと、線の薄さは、どちらでも少しずつ戻る', async ({ page, browserName }) => {
@@ -1077,28 +1102,38 @@ test.describe('薄れ方', () => {
         expect(fresh.length, fresh.join(' ')).toBeLessThan(3);
     });
 
+    // 混んだ Mac では、移る 350ms の間に 2 こましか描かれないことがある。ページの時計を偽にし、1 こま分ずつ進めて、描かれた場所を読む
     test('薄れ終わったあと、残像の分を詰める配置は動いて移り、表示位置は変わらない', async ({ page }) => {
+        await page.clock.install();
         await draw(page, BEFORE, AFTER, { animate: true });
-        const found = await page.evaluate(async () => {
+        await page.clock.pauseAt(Date.now() + 60_000);
+        // 比べる元は、既読にする直前に読む (既読にする呼び出しの中で表示位置が動いても見つけられるように)
+        const start = await page.evaluate(() => {
             const { diagram, idOf } = window as unknown as LookPage;
             const node = document.querySelector<HTMLElement>(`.mdag-node[data-id="${idOf('終わり')}"]`) as HTMLElement;
-            const yOf = (): number => Number(/, ([-\d.e]+)px/.exec(node.style.transform)?.[1]);
-            const transform = JSON.stringify(diagram.view.getTransform());
-            const from = yOf();
-            await diagram.clearDiff(200);
-            const path = [yOf()];
-            for (let frame = 0; frame < 60; frame += 1) {
-                await new Promise(requestAnimationFrame);
-                path.push(yOf());
-            }
-            const to = path.at(-1) as number;
-            const share = path.map((y) => (y - from) / (to - from));
-            return { total: Math.abs(to - from), first: share[0], between: share.filter((value) => value > 0.02 && value < 0.98).length, kept: JSON.stringify(diagram.view.getTransform()) === transform };
+            let isDone = false;
+            const moveAt = () => ({ y: Number(/, ([-\d.e]+)px/.exec(node.style.transform)?.[1]), isDone, transform: JSON.stringify(diagram.view.getTransform()) });
+            Object.assign(window, { moveAt });
+            const before = moveAt();
+            void diagram.clearDiff(200).then(() => (isDone = true));
+            return before;
         });
-        expect(found.total).toBeGreaterThan(20);
-        expect(found.first).toBeLessThan(0.2);
-        expect(found.between).toBeGreaterThan(2);
-        expect(found.kept).toBe(true);
+        const at = () => page.evaluate(() => (window as unknown as { moveAt: () => { y: number; isDone: boolean; transform: string } }).moveAt());
+        await page.clock.runFor(199);
+        expect(await at()).toEqual({ ...start, isDone: false });
+        await page.clock.runFor(1);
+        const path = [await at()];
+        expect(path[0]?.isDone).toBe(true);
+        for (let frame = 0; frame < 60; frame += 1) {
+            await page.clock.runFor(16);
+            path.push(await at());
+        }
+        const to = path.at(-1)?.y as number;
+        const share = path.map(({ y }) => (y - start.y) / (to - start.y));
+        expect(Math.abs(to - start.y)).toBeGreaterThan(20);
+        expect(share[0]).toBeLessThan(0.2);
+        expect(share.filter((value) => value > 0.02 && value < 0.98).length).toBeGreaterThan(2);
+        expect(path.map(({ transform }) => transform)).toEqual(path.map(() => start.transform));
     });
 
     test('薄れている途中で新しい差分に替えると、薄さが残らない', async ({ page }) => {
