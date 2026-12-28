@@ -1,6 +1,6 @@
 // サブコマンドが共有する文書の読み込み。文書のファイルと、frontmatter の markdag.<key>.$ref が指すファイルを
 // 文書のあるディレクトリからの相対で読む (ライブラリはファイルを読まないので、呼び出し側のこの crate が読む)。
-// 文書が使うロゴの SVG も、同じ場所から読む。
+// 文書が使うロゴの SVG も、同じ場所から読む。読んだものは、比べる計算の入力 (DiffInput) と同じ形にまとめる。
 // $ref の取り出し方は Node の check (scripts/check.ts の refsOf) と同じ規則にする。
 
 use std::fs;
@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
+use markdag_core::diff::types::DiffInput;
 use markdag_core::model::icon_uses::document_icon_defs;
 use markdag_core::model::model::{ModelOptions, build_model};
 use markdag_core::model::util::JsValue;
@@ -88,6 +89,20 @@ fn load_yaml_refs(file: &Path, markdown: &str, key: &str) -> IndexMap<String, Js
         loaded.insert(reference, value);
     }
     loaded
+}
+
+/// 文書と、それが指す外のファイルの中身。parsed は source を解析した結果で、place は外のファイルの相対パスの起点になる文書
+/// (標準入力の文書は場所を持たないので、source のファイルとは限らない)
+pub fn with_external_files(place: &Path, source: String, parsed: &ParsedDocument) -> DiffInput {
+    let types = load_type_refs(place, &source);
+    let icons = load_icon_refs(place, &source);
+    let logos = load_icon_svgs(place, parsed, types.clone(), icons.clone());
+    DiffInput {
+        source,
+        types: Some(types),
+        icons: Some(icons),
+        logos: Some(logos),
+    }
 }
 
 /// 文書が使うロゴのうち相対パスの SVG を、書かれたパスをキーにして集める。どの alias を使うかはモデルを組み立てて決める

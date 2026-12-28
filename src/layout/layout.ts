@@ -139,14 +139,20 @@ interface RawDocumentLayout extends Omit<DocumentLayout, 'graph' | 'rects' | 'ga
 }
 
 // 射影から配置までを 1 回の呼び出しで行う (view の配置)。間隔は配置の既定値 (LAYOUT_DEFAULTS) で、枠の余白は Rust の中で前回の配置から求める。
-// 配置に失敗したとき (横位置の制約に閉路があるなど) は、Rust の LayoutError の文面の MarkdagError を投げる
-export function layoutDocument(input: LayoutInput, model: Pick<GraphModel, 'groups' | 'groupsOf'>, options: { direction?: Direction } = {}): DocumentLayout {
+// 配置に失敗したとき (横位置の制約に閉路があるなど) は、Rust の LayoutError の文面の MarkdagError を投げる。
+// hasHiddenRoot は、先頭のノードが、最上位にいくつも並べるための描かない根のとき。深さが 1 つ増えるので、線の太さをその子から数えた深さで決めさせる
+export function layoutDocument(
+    input: LayoutInput,
+    model: Pick<GraphModel, 'groups' | 'groupsOf'>,
+    options: { direction?: Direction; hasHiddenRoot?: boolean } = {},
+): DocumentLayout {
     const { paddingX, spacingHorizontal, spacingVertical } = LAYOUT_DEFAULTS;
+    const lineWidth = options.hasHiddenRoot ? { ...LINE_WIDTH, scale: LINE_WIDTH.scale * 2 } : LINE_WIDTH;
     const raw = callJson<RawDocumentLayout>('layout_document', {
         input,
         groups: model.groups,
         groupsOf: [...model.groupsOf],
-        options: { paddingX, spacingHorizontal, spacingVertical, lineWidth: LINE_WIDTH, ...(options.direction === undefined ? {} : { direction: options.direction }) },
+        options: { paddingX, spacingHorizontal, spacingVertical, lineWidth, ...(options.direction === undefined ? {} : { direction: options.direction }) },
         maxPasses: null,
     });
     return {

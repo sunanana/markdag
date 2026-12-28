@@ -62,9 +62,11 @@ import {
     connectSearchHost,
     render,
     type ClosedMatch,
+    type DiagramUpdater,
     type Diagnostic,
     type Direction,
     type DisplayMode,
+    type DocumentDiff,
     type DragToPan,
     type EdgeTarget,
     type EditorSettings,
@@ -79,8 +81,10 @@ import {
     type OverlayTarget,
     type RenderOptions,
     type SegmentPosition,
+    type UpdateOptions,
     type ViewOptions,
     type ViewTransform,
+    type VisibleDiff,
 } from '../core';
 import { EditCommands, isDropCandidate } from './commands';
 import { nodeFacts } from './facts';
@@ -130,7 +134,7 @@ import { TaskCheck } from './ui/task-check';
 import { Toolbox, type ToolboxItem } from './ui/toolbox';
 
 // render から受け取るオプション。legend と details は編集の層が決めるので受け取らない (図の側の凡例は作らず、凡例のパネルを出す)
-type RenderKeys = 'theme' | 'animate' | 'injectStyle' | 'types' | 'icons' | 'resolveIcon' | 'hookRefs' | 'hooks' | 'search' | 'onDiagnostic' | 'onHookError' | 'onFoldChange' | 'onTransform' | 'onLayout';
+type RenderKeys = 'theme' | 'animate' | 'injectStyle' | 'types' | 'icons' | 'logos' | 'diffFrom' | 'resolveIcon' | 'hookRefs' | 'hooks' | 'search' | 'onDiagnostic' | 'onHookError' | 'onFoldChange' | 'onTransform' | 'onLayout';
 
 export interface EditorOptions extends Pick<RenderOptions, RenderKeys> {
     // 既定は document (文書の markdag.editor.mode に従う)。view、edit、switch は文書の mode だけを上書きする
@@ -149,8 +153,15 @@ export interface MarkdagEditor {
     // 最後に描いた文書の診断 (render の diagnostics と同じ)
     readonly diagnostics: Diagnostic[];
     getSource(): string;
-    // アプリが原文を差し替える。履歴に 1 つ積み、onChange は呼ばない。今と同じ原文なら何もしない。beforeUpdate が取りやめたら原文を変えない
-    setSource(markdown: string): Diagnostic[];
+    // アプリが原文を差し替える。履歴に 1 つ積み、onChange は呼ばない。beforeUpdate が取りやめたら原文を変えない。
+    // options は render の update と同じ (diffFrom を渡すと、前から変わった所を図に出す)。今と同じ原文なら、options のどれかを渡したときだけ
+    // 描き直し (履歴には積まない)、何も渡さなければ何もしない
+    setSource(markdown: string, options?: UpdateOptions): Diagnostic[];
+    // 差分を既読にする、出している差分を読む (render の clearDiff、getDiff、getVisibleDiff と同じ)。
+    // GUI 編集、元に戻す / やり直すのあとも、同じ前のドキュメントとの差分を出し続ける
+    clearDiff(fadeMs?: number): Promise<void>;
+    getDiff(): DocumentDiff | null;
+    getVisibleDiff(): VisibleDiff | null;
     getMode(): EditorMode;
     // mode の設定が switch のときだけ切り替えて true。switch でなければ何もせず false
     setMode(mode: EditorMode): boolean;
@@ -171,7 +182,7 @@ export interface MarkdagEditor {
 const NODE_KEY_COMMANDS: ReadonlySet<KeyCommand> = new Set(['rename', 'add-child', 'add-sibling', 'add-sibling-before', 'rename-parent', 'rename-previous', 'rename-next']);
 
 // 包まずにそのまま render に渡すオプション
-const PASSED_OPTIONS = ['theme', 'animate', 'injectStyle', 'types', 'icons', 'resolveIcon', 'hookRefs', 'hooks', 'search', 'onDiagnostic', 'onHookError'] as const satisfies ReadonlyArray<RenderKeys>;
+const PASSED_OPTIONS = ['theme', 'animate', 'injectStyle', 'types', 'icons', 'logos', 'diffFrom', 'resolveIcon', 'hookRefs', 'hooks', 'search', 'onDiagnostic', 'onHookError'] as const satisfies ReadonlyArray<RenderKeys>;
 
 // ノードを選んでいないときに、グループにまとめる操作 (⌘G / Ctrl+G、道具箱) を求めたときの案内
 const GROUP_IDLE_NOTICE = '何もないところからドラッグしてノードを囲むと、選んだノードをグループにまとめます';
@@ -336,6 +347,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         onHistoryChange: showHistory,
         beforeRedraw,
     });
+    let updateDiagram: DiagramUpdater | null = null;
     const diagram = render(
         container,
         markdown,
@@ -346,9 +358,12 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             onLayout: whileMounted(options.onLayout),
             onTransform: whileMounted(options.onTransform),
             onFoldChange: whileMounted(options.onFoldChange),
+            exposeUpdater: (update: DiagramUpdater) => {
+                updateDiagram = update;
+            },
         }),
     );
-    source.attach(diagram);
+    source.attach(diagram, updateDiagram);
     const { view } = diagram;
     // 描いている途中の受け口が、同じ要素に別の図を描いたら、この図はもう片付いている。編集の層を載せず、要素に何も足さない
     if (view.destroyed) {
@@ -1828,7 +1843,10 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
                 return source.diagnostics;
             },
             getSource: () => source.source,
-            setSource: (next) => (destroyed ? source.diagnostics : source.replace(next)),
+            setSource: (next, options) => (destroyed ? source.diagnostics : source.replace(next, options)),
+            clearDiff: (fadeMs) => diagram.clearDiff(fadeMs),
+            getDiff: () => diagram.getDiff(),
+            getVisibleDiff: () => diagram.getVisibleDiff(),
             getMode: () => mode,
             getSelection: () => structuredClone(selection),
             setMode: (next) => {

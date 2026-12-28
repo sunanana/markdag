@@ -32,7 +32,7 @@ pub struct StandaloneRuntimeOverride {
 }
 
 /// 原文: StandaloneOptions のうち、素材 (StandaloneData) を除いたページの指定。
-/// 素材の欄 (parsed、source、types、hookScripts、view、state、tasks、iconAliases、icons) は render_standalone_page の data で受ける
+/// 素材の欄 (parsed、source、types、hookScripts、view、state、tasks、iconAliases、icons、diff) は render_standalone_page の data で受ける
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct StandaloneOptions {
@@ -73,9 +73,10 @@ pub const DATA_ID: &str = "markdag-data";
 // 開いたときの図の窓口を置く window の名前
 pub const DIAGRAM_GLOBAL: &str = "markdagStandalone";
 
-// 素材の JSON に入れる欄と、その順 (原文の `const data: StandaloneData = { parsed, source, types, hookScripts, view, state, tasks, iconAliases, icons }`)。
-// iconAliases は markdag.icons.$ref の解決結果、icons は解決済みのロゴ (ref → SVG の文字列)。開いたときに同期の resolver になる
-const DATA_KEYS: [&str; 9] = [
+// 素材の JSON に入れる欄と、その順 (原文の `const data: StandaloneData = { parsed, source, types, hookScripts, view, state, tasks, iconAliases, icons, diff }`)。
+// iconAliases は markdag.icons.$ref の解決結果、icons は解決済みのロゴ (ref → SVG の文字列)。開いたときに同期の resolver になる。
+// diff は前のドキュメントとの差分 (比べた結果と、残像を描くための前のドキュメント)
+const DATA_KEYS: [&str; 10] = [
     "parsed",
     "source",
     "types",
@@ -85,6 +86,7 @@ const DATA_KEYS: [&str; 9] = [
     "tasks",
     "iconAliases",
     "icons",
+    "diff",
 ];
 
 // ページの骨組みの CSS。図を置く要素が画面いっぱいになるようにする。色は図のスタイルシートと css が決める

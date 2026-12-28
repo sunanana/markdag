@@ -2,6 +2,7 @@
 // ビルドと出力は呼び出す側が行う。ここが受け取るのは、ビルドを終えたパッケージの場所と対応表
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { drawExamples } from './draw';
 import { canBlockNetwork, checkExamples, runExamples, type DocExamples, type ExampleSpec, type Given } from './examples';
 import { DocError, readBlocks, readHeadings, readTables, type Checked, type Problem } from './markdown';
 import { checkSizes, type SizeClaim } from './sizes';
@@ -98,18 +99,19 @@ export async function evaluate(root: string, spec: EvalSpec, { brotliCache, expo
 
     const sandbox = createSandbox(root);
     try {
-        const [typed, ran, compared, measured] = await Promise.all([
+        const [typed, ran, drawn, compared, measured] = await Promise.all([
             unit('コード例の型', () => checkExamples(sandbox, docs, { givens: spec.givens, examples })),
             unit('コード例の実行', () => runExamples(sandbox, root, docs, examples, { blocksNetwork })),
+            unit('コード例の図', () => drawExamples(root, docs, examples)),
             unit('表の名前', () => (tabled ? checkTables(sandbox, tabled, { tables: spec.tables, skipped: spec.skippedTables }) : NOTHING)),
             unit('大きさ', () => checkSizes(docs, readable(spec.sizes), { dist, brotliCache, exportPage })),
         ]);
-        const checked: EvalCounts = { examples: typed.checked, runs: ran.checked, tables: compared.checked, sizes: measured.checked };
+        const checked: EvalCounts = { examples: typed.checked, runs: ran.checked + drawn.checked, tables: compared.checked, sizes: measured.checked };
         const notices = blocksNetwork ? [] : ['この Node では通信を止められないので、コード例の実行を飛ばした'];
         // 途中で入れ替わった配布物と比べた結果は、合っていてもいなくても当てにならない
         const after = snapshot(dist);
         if (before === null || before !== after) return { problems: [{ at: 'dist', message: '確かめている間に dist が作り直された。もう一度実行する' }], notices, checked };
-        return { problems: inOrder([...read, typed, ran, compared, measured].flatMap(({ problems }) => problems), spec.docs), notices, checked };
+        return { problems: inOrder([...read, typed, ran, drawn, compared, measured].flatMap(({ problems }) => problems), spec.docs), notices, checked };
     } finally {
         sandbox.remove();
     }

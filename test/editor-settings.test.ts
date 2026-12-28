@@ -110,10 +110,10 @@ describe('文書の指定の比べ方 (sameEditorSettings)', () => {
 });
 
 // EditorOptions のうち render から受け取る欄
-type RenderKeys = 'theme' | 'animate' | 'injectStyle' | 'types' | 'icons' | 'resolveIcon' | 'hookRefs' | 'hooks' | 'search' | 'onDiagnostic' | 'onHookError' | 'onFoldChange' | 'onTransform' | 'onLayout';
+type RenderKeys = 'theme' | 'animate' | 'injectStyle' | 'types' | 'icons' | 'logos' | 'diffFrom' | 'resolveIcon' | 'hookRefs' | 'hooks' | 'search' | 'onDiagnostic' | 'onHookError' | 'onFoldChange' | 'onTransform' | 'onLayout';
 // EditorOptions と MarkdagEditor の欄の全部。これ以外の欄 (編集できる範囲、凡例の初めの開閉、モードの記憶、selectAtLine、getModeSetting) は持たない
 type DesignedOptionKeys = RenderKeys | 'mode' | 'onChange' | 'onModeChange' | 'onSelectionChange';
-type DesignedEditorKeys = 'view' | 'diagnostics' | 'getSource' | 'setSource' | 'getMode' | 'setMode' | 'getSelection' | 'undo' | 'redo' | 'setTheme' | 'fit' | 'destroy';
+type DesignedEditorKeys = 'view' | 'diagnostics' | 'getSource' | 'setSource' | 'clearDiff' | 'getDiff' | 'getVisibleDiff' | 'getMode' | 'setMode' | 'getSelection' | 'undo' | 'redo' | 'setTheme' | 'fit' | 'destroy';
 
 describe('入口 markdag/editor の形 (design.md 1.2)', () => {
     it('入口は mountEditor だけを出し、init を出さない (init は markdag/core の入口で待つ)', () => {
@@ -145,7 +145,7 @@ describe('入口 markdag/editor の形 (design.md 1.2)', () => {
         expectTypeOf<MarkdagEditor['view']>().toEqualTypeOf<MarkdagView>();
         expectTypeOf<MarkdagEditor['diagnostics']>().toEqualTypeOf<Diagnostic[]>();
         expectTypeOf<MarkdagEditor['getSource']>().toEqualTypeOf<() => string>();
-        expectTypeOf<MarkdagEditor['setSource']>().toEqualTypeOf<(markdown: string) => Diagnostic[]>();
+        expectTypeOf<MarkdagEditor['setSource']>().toEqualTypeOf<(markdown: string, options?: import('../src/core').UpdateOptions) => Diagnostic[]>();
         expectTypeOf<MarkdagEditor['getMode']>().toEqualTypeOf<() => EditorMode>();
         expectTypeOf<MarkdagEditor['setMode']>().toEqualTypeOf<(mode: EditorMode) => boolean>();
         expectTypeOf<MarkdagEditor['setTheme']>().toEqualTypeOf<(theme: 'light' | 'dark') => void>();

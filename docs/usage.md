@@ -59,7 +59,7 @@ const diagram = render(document.getElementById('diagram')!, markdownText);
 - Called before `init` resolved, the functions that need the module throw `WasmNotReadyError`: `parseDocument`, `buildModel`, `checkFrontmatter`, `render`, `toggleTask`, `nextTaskMark`, `replaceLeadingMark`, `suggestTagKeys`, `suggestTagValues`, `buildStandaloneHtml`, `editSource`, `inspectNode`, `diffDocuments`, `visibleDiff`, `mountEditor` (from `markdag/editor`), and `MarkdagView.setDocument` (the layout). These work without it: `createHookBridge`, `formatTag`, `formatDiagnostics`, `taskMarkOf`, `taskStateOf`, `isTaskMark` and the constants. `isReady()` tells whether the module is loaded.
 - `markdag/standalone` is bundled separately and does not share the module with the other entries: import and await its own `init` before `buildStandaloneHtml`.
 - `markdag/editor` has no `init`. Await `init` from `markdag/core` (or `markdag`) before `mountEditor`: the three entries come from one build and share the loaded module.
-- Errors: `WasmNotReadyError` (called before `init`), `WasmTrapError` (the module aborted inside a call; `functionName` and `panicMessage` say where. The module is re-created, so the next call works), and `MarkdagError` (a call rejected its input; `code` is `invalid-input`, `layout-error`, `standalone-error` or `output`, and `functionName` names the call). All three are exported from every entry.
+- Errors: `WasmNotReadyError` (called before `init`), `WasmTrapError` (the module aborted inside a call; `functionName` and `panicMessage` say where. The module is re-created, so the next call works), and `MarkdagError` (a call rejected its input; `code` is `invalid-input`, `layout-error`, `standalone-error`, `output` or, for an update that a `transformSource` hook may not make, `update-in-transform` (see [Drawing the differences](#drawing-the-differences)); `functionName` names the call). All three are exported from every entry.
 
 In Node, `await init()` reads `markdag.wasm` from the installed package as a file. `parseDocument`, `buildModel` and `checkFrontmatter` then run without a DOM:
 
@@ -79,7 +79,7 @@ With a bundler, `await init()` needs no configuration. `package.json` picks the 
 - Development (Vite's dev server, webpack with `mode: 'development'`, or Node with `--conditions=development`): the entries `dist/*.dev.js`, where `init()` decodes the embedded copy of `markdag.wasm`. Nothing depends on where the dev server puts the entry (Vite's dependency pre-bundling moves it), so no `optimizeDeps` setting is needed and no `.wasm` file is requested. The embedded copy adds about 5.9 MB to the development bundle.
 - Production and everything else without the `development` condition (Vite's `vite build`, webpack with `mode: 'production'`, plain Node): the entries write the location as `new URL('./markdag.wasm', import.meta.url)`, which bundlers recognize as an asset. The build copies `markdag.wasm` into the output as a separate file (Vite: `assets/markdag-<hash>.wasm`, webpack: `<hash>.wasm`), rewrites the URL, and does not include the embedded copy.
 
-Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 6.3 MB in production too.
+Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 6.4 MB in production too.
 
 To load `markdag.wasm` from somewhere else, pass its URL to `init`. The file is exported as `markdag/markdag.wasm`: in Vite, `import wasmUrl from 'markdag/markdag.wasm?url'`; in webpack, `new URL('markdag/markdag.wasm', import.meta.url)`.
 
@@ -164,7 +164,9 @@ Returns a `MarkdagDiagram`:
 | Member | Meaning |
 | --- | --- |
 | `diagnostics` | Diagnostics of the last rendered document (see [validation.md](validation.md)) |
-| `update(markdown)` | Render a new version of the document, keeping zoom, pan and fold state where the tree shape is unchanged. Returns the diagnostics |
+| `update(markdown, options?)` | Render a new version of the document, keeping zoom, pan and fold state where the tree shape is unchanged. `options` passes the files that changed with it, and the earlier version to show the differences from (see [Drawing the differences](#drawing-the-differences)). Returns the diagnostics |
+| `clearDiff(fadeMs?)` | Let the differences fade out and go back to the plain diagram, in 1500 ms unless you pass a time. Without a time, a diagram that draws more than 500 nodes does not fade. Returns a `Promise` that resolves when the plain diagram is there; its nodes may still be moving into the room that was left (see [Drawing the differences](#drawing-the-differences)) |
+| `getDiff()` / `getVisibleDiff()` | The differences that are shown (`DocumentDiff`), and which of them are in sight (`VisibleDiff`), or `null` |
 | `source` | The current source text: the last text given to `update`, or the text a task click, `toggleTasks` or a hook's `ctx.api.update` wrote. It is the text before `transformSource`. When a `beforeUpdate` hook cancelled `update`, it is still the previous text, so the caller can tell |
 | `toggleTasks(ids)` | Advance the task mark of several nodes in one rewrite, as a click on each mark would (`markdag/editor` uses it for Space). `ids` are node ids of the drawn document (`view.getDocument().parsed`); ids that are not in it or are not tasks are skipped, and duplicates count once. Each task is checked as a click checks it: the state is in `markdag.tasks.cycle`, a `transformSource` hook did not move the line, then `markdag.rules` and `beforeTaskToggle` (with `byUser` `true`). The tasks are checked upstream first: a task comes after the tasks among `ids` that are upstream of it, the same upstream that `taskToggle.requireUpstreamDone` checks (the lines from `markdag.relations`, starting at the task and at each of its ancestors, as far as they go, also through tasks that are not in `ids`). Tasks with no such link between them keep document order; where both orders cannot hold, the next task is the first in document order with no unchecked upstream task among `ids`, and when a cycle of relations leaves none, the rest follow in document order. The order of `ids` does not matter, and the lines of the source stay in their order. From the second task on, the hooks see the document with the earlier tasks already advanced, so a task selected together with its upstream task can advance. When all pass, the source is rewritten and drawn once, `onChange` is called once, then `onTaskToggle` for each task, and it returns `true`. Checking stops at the first task refused: the tasks after it are not checked (their `beforeTaskToggle` is not called), only that refusal is reported, as a click would report it (`hook-rejected` through `onDiagnostic`), nothing changes, and it returns `false`. Advanced or not, the `onToggleTask` callbacks added with `view.addHooks` are then called once for each task, in the order checked, as for a click (see [View callbacks](#view-callbacks)). It also returns `false` when no id is a task. `beforeUpdate` does not run, as for a click |
 | `fit()` | Fit the whole diagram in the container |
@@ -188,6 +190,8 @@ Options:
 | `search` | `boolean` | `true` | Let the reader search the diagram with ⌘F / Ctrl+F. `false` leaves the key to the browser, or to a search of your own. See [Searching in the diagram](#searching-in-the-diagram) |
 | `types` | `Record<string, unknown>` | none | The files referenced by `markdag.types.$ref`, keyed by the path exactly as written in the document, each parsed from YAML (`null` when it could not be read). markdag does not read files; see [Tag types from other files](#tag-types-from-other-files) |
 | `icons` | `Record<string, unknown>` | none | The files referenced by `markdag.icons.$ref`, in the same shape as `types`. See [Logo aliases from other files](#logo-aliases-from-other-files) |
+| `logos` | `Record<string, string>` | none | The SVG text of the logos written as relative paths, keyed by the path as written. The diagram takes these paths from here and does not ask `resolveIcon` for them |
+| `diffFrom` | `string \| DiffInput` | none | An earlier version of the document: the diagram shows what changed since. See [Drawing the differences](#drawing-the-differences) |
 | `resolveIcon` | `IconResolver` | none | Returns the SVG of a logo the document names. Without it, logos stay as text. See [Logos](#logos) |
 | `onChange` | `(markdown: string) => void` | none | Called when the reader clicks a task (`- [ ]` or `## [ ]`) or `toggleTasks` advances tasks, and the source text changes |
 | `onFoldChange` | `(folded: number[], byUser: boolean) => void` | none | Called when the fold state changes (see [View callbacks](#view-callbacks)) |
@@ -235,6 +239,15 @@ Colors, fonts and the node width are CSS custom properties that the stylesheet s
 | `--markdag-search-text` | `#1f2933` | `#ffffff` | Text on that background |
 | `--markdag-search-current-bg` | `#ff9f1a` | same | Background of the matching text in the current match, and the outline of its node or frame |
 | `--markdag-search-current-text` | `#1f2933` | same | Text on that background |
+| `--markdag-diff-added` | `#2da44e` | `#3fb950` | [Differences](#drawing-the-differences): outlines, lines and labels of what was added |
+| `--markdag-diff-removed` | `#cf222e` | `#ff7b72` | Differences: removed text, and the outlines and lines of what is gone |
+| `--markdag-diff-changed` | `#9a6700` | `#d29922` | Differences: the labels at the end of a node |
+| `--markdag-diff-moved` | `#8250df` | `#a987f5` | Differences: the earlier place of a moved node, and the line and the copy to the place it has now |
+| `--markdag-diff-ins-bg` | `#d2efd9` | `#22452d` | Differences: background of added text |
+| `--markdag-diff-del-bg` | `#ffe9e8` | `#4a2a2d` | Differences: background of removed text |
+| `--markdag-diff-veil` | `--markdag-text-color` at 60% | same | Differences: the blurred text of a changed node |
+| `--markdag-diff-blur` | `1px` | same | Differences: how much the rest is blurred, in diagram units. `0px` for no blur |
+| `--markdag-diff-fade` | `0.55` | same | Differences: opacity of the rest. `1` for no fade |
 
 Override a variable on the container itself. The stylesheet sets them with the selector `.markdag`: a rule with the same selector takes effect only when it is loaded after the stylesheet (`render` adds it at the end of `<head>` on its first call; with `injectStyle: false`, it is where you load `markdag/style.css`), and a more specific selector, such as `.app .markdag`, takes effect wherever it is. The `dark` values are set with `.markdag.markdag-dark`, so override them with a selector more specific than that, such as `.app .markdag.markdag-dark`. A value set on an ancestor of the container has no effect, because the container sets every variable itself.
 
@@ -357,7 +370,7 @@ Options:
 | `onChange` | `(markdown: string) => void` | none | The source changed through the diagram: an editing operation, undo or redo, a task click, Space on selected tasks, or a hook's `ctx.api.update`. Not called for `setSource` |
 | `onModeChange` | `(mode: EditorMode, byUser: boolean) => void` | none | The mode changed between `view` and `edit`. `byUser` is `true` only for a click on the segment (the view / edit switch in the diagram). Not called on mount |
 | `onSelectionChange` | `(selection: EditorSelection) => void` | none | The selection changed, including the selection the editor picks after a rewrite or a redraw, and the clearing when the mode switches to `view`. Not called on mount |
-| `theme`, `animate`, `injectStyle`, `search`, `types`, `icons`, `resolveIcon`, `hookRefs`, `hooks`, `onDiagnostic`, `onHookError`, `onFoldChange`, `onTransform`, `onLayout` | | | As in the [`render` options](#rendercontainer-markdown-options). `onFoldChange`, `onTransform` and `onLayout` are not called after `destroy` |
+| `theme`, `animate`, `injectStyle`, `search`, `types`, `icons`, `logos`, `diffFrom`, `resolveIcon`, `hookRefs`, `hooks`, `onDiagnostic`, `onHookError`, `onFoldChange`, `onTransform`, `onLayout` | | | As in the [`render` options](#rendercontainer-markdown-options). `onFoldChange`, `onTransform` and `onLayout` are not called after `destroy` |
 
 `legend` and `details` are not options. The editor does not draw the view's legend; it shows its own legend panel (line colors and groups) in the corner `markdag.legend.position` names: in `view` mode with the items `markdag.legend.display` asks for, in `edit` mode with both sections, opened and closed from its heading. In `edit` mode the details are shown as chosen in the toolbox (on hover at first), in `view` mode as the document says. Neither changes the source.
 
@@ -368,11 +381,12 @@ Returns a `MarkdagEditor`:
 | `view` | The `MarkdagView` (see [Driving the view](#driving-the-view)). The application can read it (`getFolded`, `getTransform`) and add its own callbacks with `view.addHooks` |
 | `diagnostics` | Diagnostics of the last drawn document, as `render` reports them |
 | `getSource()` | The current source text |
-| `setSource(markdown)` | Replace the source (the application's own text field changed). Redraws like `update`, keeping zoom, pan and fold state, and pushes the previous text onto the undo history. Does not call `onChange`. An open name or details input is closed without saving (undo and redo do the same). The same text as now does nothing. When a `beforeUpdate` hook cancels, the source stays as it was. Returns the diagnostics |
+| `setSource(markdown, options?)` | Replace the source (the application's own text field changed). Redraws like `update`, with the same `options` (see [Drawing the differences](#drawing-the-differences)), keeping zoom, pan and fold state, and pushes the previous text onto the undo history. Does not call `onChange`. An open name or details input is closed without saving (undo and redo do the same). The same text as now does nothing, unless one of the `options` is given: then the diagram is redrawn, and nothing is added to the history. When a `beforeUpdate` hook cancels, the source stays as it was. Returns the diagnostics |
 | `getMode()` | `'view'` or `'edit'` |
 | `setMode(mode)` | Switch the mode and return `true`, only when the mode setting is `switch` (also with `segment.display: false`). Otherwise does nothing and returns `false`. Calls `onModeChange` with `byUser` `false` when the mode changed |
 | `getSelection()` | A copy of the selection. `{ kind: 'none' }` in `view` mode |
 | `undo()` / `redo()` | Step through the history, in either mode. Calls `onChange` when the source changed. `false` when there is nothing to undo or redo, or a `beforeUpdate` hook cancelled. Up to 200 steps are kept |
+| `clearDiff(fadeMs?)`, `getDiff()`, `getVisibleDiff()` | As for the diagram of `render`. After an edit, undo or redo, the diagram still shows the differences from the same earlier version |
 | `setTheme(theme)` | `'light'` or `'dark'` |
 | `fit()` | Fit the whole diagram. In `edit` mode it uses the area to the right of the toolbox and of a segment in a left corner; in `view` mode the whole container |
 | `destroy()` | See [Destroying the editor](#destroying-the-editor) |
@@ -610,7 +624,7 @@ draw(true);
 ```
 
 - `bridge.viewHooks` is a complete `ViewHooks`: pass it to the constructor as it is. The `viewHooks` option holds the application's own callbacks; the bridge calls them first and then the hooks, and a `before*` callback of the application that returns `false` cancels before any hook runs.
-- `bridge.setDocument(parsed, model, fit)` replaces `view.setDocument`. It swaps in the hooks the document declares (and the `markdag.rules`), rebuilds the document the hooks see, calls `view.setDocument` and then `onDocument`. Calling `view.setDocument` directly still draws, but the hooks and rules keep working on the previous document and `onDocument` is not reported, so always go through the bridge.
+- `bridge.setDocument(parsed, model, fit)` replaces `view.setDocument`. It swaps in the hooks the document declares (and the `markdag.rules`), rebuilds the document the hooks see, calls `view.setDocument` and then `onDocument`. Calling `view.setDocument` directly still draws, but the hooks and rules keep working on the previous document and `onDocument` is not reported, so always go through the bridge. A fourth argument shows the differences from an earlier version (see [Differences without `render`](#differences-without-render)).
 - `bridge.beforeUpdate(next)` runs the `beforeUpdate` hooks; call it before replacing the source from outside (an editor). `bridge.destroy()` reports `onDestroy` and destroys the view. `onDestroy` is reported once, also when the view is destroyed first, by `view.destroy()` or by another diagram drawn in its container.
 - A bridge serves one view and ends with it. After that, `bridge.setDocument` does nothing, `bridge.beforeUpdate` returns `false` and `bridge.transform` returns the text it was given. To draw again, create a new bridge together with the new `MarkdagView`.
 - `hookRefs` is optional. Without it, `markdag.rules` still work and a declared `markdag.hooks.$ref` is reported as `hooks-unresolved` with severity `info`: the application simply does not load hooks. With `hookRefs`, a path that is missing or `null` is a `warning`.
@@ -783,7 +797,7 @@ The types are exported from both entries: `Direction` (`'LR' | 'TB'`), `NodeTarg
 
 ## Comparing two documents
 
-`diffDocuments(base, next)` and `visibleDiff(diff, visibility)`, exported from `markdag` and `markdag/core`, tell what changed between two versions of a document. `base` is the earlier version and `next` the later one. Nodes are paired first, so a node that was renamed or moved is reported as such, and not as one node removed and another added. A node that only got another number, because of a line added above it, is not reported. A node whose new name is not similar to the earlier one (`Login` renamed to `Authentication`, for example), or that was changed a lot while it moved, can be reported as removed and added, also in a small document. To be sure that a node is paired, give it the same `$id` in both versions. In a large document, a node that was moved or changed can also be reported as removed and added (see `limited` below). The functions return data only: they do not draw, do not touch the DOM, and run in Node after `init`.
+`diffDocuments(base, next)` and `visibleDiff(diff, visibility)`, exported from `markdag` and `markdag/core`, tell what changed between two versions of a document. `base` is the earlier version and `next` the later one. Nodes are paired first, so a node that was renamed or moved is reported as such, and not as one node removed and another added. A node that only got another number, because of a line added above it, is not reported. A node whose new name is not similar to the earlier one (`Login` renamed to `Authentication`, for example), or that was changed a lot while it moved, can be reported as removed and added, also in a small document. To be sure that a node is paired, give it the same `$id` in both versions. In a large document, a node that was moved or changed can also be reported as removed and added (see `limited` below). The functions return data only: they do not draw, do not touch the DOM, and run in Node after `init`. To show the differences in the diagram, see [Drawing the differences](#drawing-the-differences).
 
 ```ts
 import { diffDocuments, init, parseDocument, visibleDiff } from 'markdag/core';
@@ -830,7 +844,7 @@ Each side is the source text, or a `DiffInput` when the document points to other
 | `icons` | The files of `markdag.icons.$ref`, as in [Logo aliases from other files](#logo-aliases-from-other-files) |
 | `logos` | The SVG text of the logos written as relative paths (`{ './logo.svg': '<svg ...' }`). A logo is compared only when both sides pass it, and other keys (`set:name`) are not used |
 
-**Keep the earlier version yourself.** markdag does not remember what it drew before. When a document is updated several times before the reader looks at it, the version drawn last is not the one to compare with: keep the whole `DiffInput` (the source and the contents of its files) of the version the reader last saw, and pass it as `base`. Keep it also to draw what is gone: `diff` holds the ids and the first lines of removed nodes, not their contents. `parseDocument` and `buildModel` on the source of `base` give those, looked up by `baseId`.
+**Keep the earlier version yourself.** markdag does not remember what it drew before. When a document is updated several times before the reader looks at it, the version drawn last is not the one to compare with: keep the whole `DiffInput` (the source and the contents of its files) of the version the reader last saw, and pass it as `base`. `diff` holds the ids and the first lines of removed nodes, not their contents. An application that shows them itself gets those from `parseDocument` and `buildModel` on the source of `base`, looked up by `baseId`.
 
 Comparing does not fail. A document whose frontmatter cannot be read is compared as markdag reads it, and the change shows up in `diagnostics`. Only an input of the wrong shape throws `MarkdagError` (`code` `invalid-input`), and a call before `init` throws `WasmNotReadyError`.
 
@@ -890,13 +904,143 @@ The types are exported from both entries: `DiffInput`, `DocumentDiff`, `NodeDiff
 
 From the command line, `markdag diff` prints the same comparison (see [validation.md](validation.md#comparing-two-documents)).
 
+### Drawing the differences
+
+`render`, `update` and the editor's `setSource` take the earlier version as `diffFrom`. The diagram of the later version then shows what changed: what stayed the same is blurred and faded, what was added is green, what is gone stays in its place in red, and a moved node leaves a mark at its earlier place. `clearDiff()` marks the differences as read: they fade out, and the plain diagram is left.
+
+A viewer that follows a document and compares it with the version the reader last marked as read:
+
+```ts
+import { init, render } from 'markdag/core';
+
+await init();
+let latest = await readDocument(); // { source, types, icons, logos }: the text and the contents of the files it points to
+let seen = latest;
+const { source, ...files } = latest;
+const diagram = render(container, source, files);
+
+// The document changed. Several changes may come before the reader looks: they are all compared with `seen`
+watchDocument((next) => {
+    latest = next;
+    const { source, ...files } = next;
+    diagram.update(source, { ...files, diffFrom: seen });
+});
+
+// The reader has seen the differences
+readButton.addEventListener('click', () => {
+    seen = { ...latest, source: diagram.source };
+    void diagram.clearDiff();
+});
+```
+
+The options of `update` and `setSource` (`UpdateOptions`). `render` and `mountEditor` take the same names among their own options:
+
+| Option | Type | Meaning |
+| --- | --- | --- |
+| `diffFrom` | `string \| DiffInput` | The earlier version, as in [The input](#the-input). Without it, the diagram is drawn without differences, also when it showed some before |
+| `types`, `icons` | `Record<string, unknown>` | The contents now of the files the document points to, in the same shape as the [`render` options](#rendercontainer-markdown-options). What you pass replaces the earlier object as a whole (`{}` for no files); what you leave out stays as it was |
+| `logos` | `Record<string, string>` | The SVG text of the logos written as relative paths, keyed by the path as written. The diagram takes these paths from here and does not ask `resolveIcon` for them, so this is how to show an SVG file that changed. Replaced and kept like `types`. Other keys (`set:name`) are not used, and a string that is not an SVG leaves the logo as text without a diagnostic |
+
+- Differences are shown only while the application asks for them with `diffFrom`. While they are shown, the diagram goes on comparing with the same earlier version when the source is rewritten in the diagram: a click on a task, `toggleTasks`, `ctx.api.update` of a hook, and an edit, undo or redo in `markdag/editor`. What the reader changes is then shown as a difference too. When such a rewrite comes while the differences fade out, the plain diagram is drawn at once.
+- `diffFrom`, `types`, `icons` or `logos` of the wrong shape throw `MarkdagError` (`code` `invalid-input`). Then, and when a `beforeUpdate` hook cancels the update, nothing changes: the source, the diagram and its differences stay.
+- `transformSource` hooks rewrite both versions before they are compared, so that a rewrite is not reported as a difference. For the earlier version these are the hooks its own frontmatter declares, taken from the same `hookRefs`, and the `hooks` of the application. There, the methods of `ctx.api` that change the diagram do nothing, `ctx.api.update` throws `MarkdagError` (`code` `update-in-transform`) as it does for the later version (see the next item), and a hook that throws is skipped without a diagnostic. `ctx.doc`, `ctx.api.getFolded()` and `ctx.api.getTransform()` are the same for both versions, those of the diagram drawn last; the text to rewrite is `ctx.source`.
+- While a `transformSource` hook runs, an update that involves differences is refused: any update when the one in progress has an earlier version to compare with, and an update that brings or keeps one. It throws `MarkdagError` (`code` `update-in-transform`) before `beforeUpdate` is asked and changes nothing, and a hook that lets the error through is skipped like any hook that throws. Make the update after the hook has returned.
+- `clearDiff(fadeMs)` takes 1500 ms by default; with `0` there is no fade. It starts when the code that called it has finished (in a microtask), so a call from a hook or a callback does not interrupt a draw. Right after the call the diagram still looks as before; when the promise resolves, the marks and the nodes that are gone are no longer there.
+- Await the promise before you call `fit()`, which goes by the places where the nodes will end up. Elements read right after the promise can still be on their way: after a fade, with `animate` on, the nodes move into the room of what is gone. For their final places use what `onLayout` reports, or `view.nodeRects(undefined, { settled: true })`, instead of `getBoundingClientRect()`.
+- `clearDiff` keeps zoom, pan and the fold state, and the node elements are not built again. Its promise also resolves when another update or `destroy()` ended the fade early, and it never rejects. Another call while the fade waits to start or is running returns the same promise and does not change the time, except that `0` ends the fade. When the reader asks for reduced motion, or when nothing the diagram draws has changed, there is no fade. A call while an update is being drawn (from `onDetailsHide`, for example) marks the differences of that update as read.
+- In a very large diagram the fade can keep the page busy for seconds, so without `fadeMs` there is no fade when the diagram draws more than 500 nodes. Nodes in folded branches do not count, and the nodes that are gone but still drawn do. They are counted when the fade would start. A time you pass is used whatever the size.
+- `getDiff()` returns the `DocumentDiff` that is shown, and `getVisibleDiff()` the `VisibleDiff` for the current fold state, details and tags, so you do not have to put a `DiffVisibility` together. Both are `null` when no differences are shown, and from the call of `clearDiff()` on. When the two versions differ in nothing the diagram draws, the diagram looks as without `diffFrom`, and `getDiff()` still returns the result (its `frontmatter` and `diagnostics`, for example).
+
+What the reader sees, until the differences are marked as read:
+
+| Change | What the diagram shows |
+| --- | --- |
+| None | The node, the line or the group frame is blurred and faded, and so is the unchanged text of a changed node |
+| A node was added | A green outline, a green background that pulses, and flowing green dashes on the line into it |
+| A node was removed | The earlier node stays where it was, struck through, with a red dotted outline. The layout makes room for it |
+| A node was moved | `↪` and its name at its earlier place, with a purple dotted outline, and a dashed purple line to the place it has now, with a copy of the node traveling along it |
+| Text, in the name, the details or a code block | The added text on green, and before it the removed text in red, struck through. Code is shown by line. Math and images that were added have a green outline. When only the paragraph breaks differ, the outline is around the whole text |
+| Only the decoration of the text, or the target of a link | The text is not blurred. It has no mark |
+| Task state | A green outline around the new mark, which swells. When the node is no longer a task, the earlier mark is put back, struck through |
+| Milestone, tag, logo | A new `◆` swells, a new value of a tag is on green, a new logo is not blurred. The earlier one is put back, struck through |
+| Group | A green outline around the color band of a group the node joined, and a dotted band for a group it left. The frame of a new group is not blurred |
+| A relation line | An added line has flowing green dashes, a removed one is a red dotted line. A line whose kind changed is not blurred |
+| `$id`, the fold mark, or a heading that became a list item | A short label at the end of the node: `$id a → b`, `折りたたみ なし → あり`, `見出し → 項目` |
+| Only in details or tags that are not shown in the node | A dashed label at the end of the node, `詳細` or `タグ`. The popover shows the text with the same marks. When all the details or all the tags of the node are gone, the popover still opens until the differences are marked as read, with the earlier ones struck through. With `details.display: click` the node has the round mark to press for that long. A popover that would show nothing else closes when the differences are gone |
+| Inside a folded branch | The counts at the end of the folded node: `▸ +1 ~2 ↪1 −1` (added, changed, moved, removed) |
+
+The colors, the blur and the fade are [CSS variables](#css-variables). The motion repeats until the differences are marked as read. It follows the reader's `prefers-reduced-motion`, not the `animate` option: with reduced motion nothing moves, added text is underlined, and there is no traveling copy. A blur that would be less than half a pixel on the screen is not drawn on lines and frames. In Safari the lines, the frames and the fold circles lose their blur when the fade starts, and the rest fades as elsewhere.
+
+#### Differences and the other features
+
+- **Folding, `details`, tags**: the labels and counts follow what is shown now. Opening a folded branch shows the marks inside it.
+- **Highlighting a line or a group, and searching**: while a line or a group is highlighted, or the search has text, nothing is blurred for the differences and the diagram shows the highlight as usual. The marks stay. Removed text and the nodes that are gone are not searched, cannot be selected as text and are not copied.
+- **`fit()` and `contentBounds()`** include the nodes that are gone. `onLayout`, `nodeRects` and the other callbacks and methods report only the nodes of the later document.
+- **`decorateNode`** is called as often as without differences, and never for a node that is gone. `beforeDetailsShow`, `onDetailsShow` and `onDetailsHide` are also called for a popover that shows only the earlier details or tags.
+- **`markdag/editor`**: editing works as usual. Selected nodes are not blurred. The nodes that are gone cannot be selected, dropped on or connected.
+- **Math and code**: a node that is gone is drawn like the others, with the KaTeX and highlight.js of the page (in a standalone page, as they were when the page was built). A formula removed from the text of a node is shown as TeX source. The removed lines of a changed code block have colors only when the page has highlight.js, also in a standalone page. The KaTeX and highlight.js stylesheets, and with `render` from `markdag` the scripts, are loaded for the earlier version too, also when the later one has no math or code.
+- **Raw HTML** of a node that is gone, and of the traveling copy, is reduced to text, lists, tables, images and SVG, so that a script, a video or a form of the earlier version does not come back to life.
+- **Logos** of the earlier version: a `set:name` is asked of `resolveIcon`. A relative path is drawn from `diffFrom.logos` only, since `resolveIcon` would return the file as it is now; without it, the logo is the text as written.
+
+#### Differences without `render`
+
+An application that connects the steps itself passes a `ViewDiff` as the fourth argument of `bridge.setDocument`, or of `view.setDocument` without a bridge:
+
+```ts
+import { buildModel, parseDocument, prepareViewDiff, type DiffInput } from 'markdag/core';
+
+let paths: string[] = [];
+
+function drawChanges(base: DiffInput, next: DiffInput) {
+    const parsed = parseDocument(next.source);
+    const model = buildModel(parsed.nodes, parsed.frontmatter, next.source, { types: next.types, icons: next.icons });
+    // The logos of the later version. Those of the earlier one are in the ViewDiff
+    const logos = next.logos ?? {};
+    // The view keeps an SVG until it gets another one: take back those of the files that are gone
+    for (const path of paths) if (!Object.hasOwn(logos, path)) view.setIconSvg(path, null);
+    for (const [path, svg] of Object.entries(logos)) view.setIconSvg(path, svg);
+    paths = Object.keys(logos);
+    view.setDocument(parsed, model, false, prepareViewDiff(base, next));
+}
+```
+
+- `prepareViewDiff(base, next)` compares the two versions and returns `{ diff, base }`: the `DocumentDiff`, and the earlier document as `{ parsed, model, logos }`, from which the nodes that are gone are drawn. It does not touch the DOM. An input of the wrong shape throws as in `diffDocuments`.
+- `next.logos` is only compared: the view draws the logos of the later version from `view.setIconSvg`, as without differences. Pass them before `setDocument`, so that they are in the first draw. The view keeps the SVG of a path until it gets another one; pass `null` for a file that is gone.
+- Both texts have to be the ones that are drawn. When `transformSource` hooks are in use, pass what `bridge.transform(model, source)` returned for the later version and what `bridge.transformBase(model, source)` returns for the earlier one. The `model` of `transformBase` is the one built from the earlier source, with the same `hookRefs`. In `transform`, `ctx.api.update` of a hook reaches the `update` you passed to `createHookBridge`. In `transformBase` it never does, so that a text made from the earlier version cannot replace yours: it throws `MarkdagError` (`code` `update-in-transform`), and a hook that lets the error through is skipped (without an `update` option it does nothing). To treat both versions alike, throw in your `update` while you prepare a comparison, as `render` does.
+- `setDocument` without a fourth argument, or with `null`, draws the plain diagram. Nothing is carried over to the next call: to keep the differences on a redraw, compare again and pass the result, as long as `view.getDiff()` is not `null`.
+- `view.clearDiff()`, `view.getDiff()` and `view.getVisibleDiff()` are the methods described above.
+
+#### Markup of the differences
+
+All of it is removed when the differences are gone.
+
+| Element or attribute | Meaning |
+| --- | --- |
+| `.markdag[data-diff]` | On the container while differences are drawn, also while they fade out. Not set when nothing the diagram draws has changed |
+| `.markdag[data-diff-fading]` | Added while they fade out |
+| `.markdag[data-diff-yield]` | Added while the blur is off for a highlight or the search |
+| `[data-diff-only]` | On every element that is there only for the differences: the nodes that are gone, removed text, lines, copies. Skip these when you read the text of the diagram. The attribute only counts inside `.markdag[data-diff]`, since the HTML of a document can contain it too |
+| `.mdag-node[data-diff="added"\|"moved"\|"changed"]` | The `status` of a node of the later document. Not set when nothing drawn of the node has changed: only a group it inherits anyway was written or removed on it, or only a logo that is shown as text in both versions. It is added or removed, in the next frame, when `setIconSvg` changes that. `data-diff-plain` is added on a new container without a name, which gets no outline |
+| `.mdag-diff-ghost[data-diff="removed"\|"moved"]` | A node that is gone, or the earlier place of a moved one, in the layer `.mdag-diff-ghosts`. The layer is `inert`, and the element is an `.mdag-node` without `data-id`: select the nodes of the document with `.mdag-node[data-id]` |
+| `.mdag-diff-ins`, `.mdag-diff-del` | Added and removed text, with the roles `insertion` and `deletion` |
+| `.mdag-diff-new`, `.mdag-diff-gone` | An added part that is outlined (a task mark, a color band, math, an image), and a removed part put back as a whole (a color band, a list item, a table row, the details) |
+| `.mdag-diff-whole` | A name or details outlined as a whole |
+| `.mdag-diff-kept` | A part that is left as it is and not blurred: text whose formatting or link target changed, and the content of `.mdag-diff-whole` |
+| `.mdag-diff-chip[data-diff-chip]` | The labels at the end of a node, with the kind `details`, `tags`, `node-kind`, `ref-id`, `fold` or `closed` (the counts of a folded branch) |
+| `.mdag-diff-line[data-diff][data-line]` | The lines drawn for the differences. `data-line` is `flow` (into an added or moved node, and an added relation line), `relation` (a removed relation line), `ghost` (into a node that is gone) or `move` |
+| `.mdag-edge[data-diff="added"\|"changed"]` | A line of the diagram that is new, or that stands for a relation that changed. The other lines have no `data-diff` |
+| `.mdag-diff-copy`, `.mdag-diff-glow` | The copy that travels from the earlier place, and the light around the node when it arrives |
+
+The types `UpdateOptions` and `ViewDiff` are exported from both entries. The same differences can be written to a page that opens on its own, with [`diffFrom` of `buildStandaloneHtml`](#standalone-html) or [`markdag diff --html`](validation.md#comparing-two-documents).
+
 ## Driving the view
 
 Methods of `MarkdagView` (also reachable as `diagram.view`):
 
 | Method | Meaning |
 | --- | --- |
-| `setDocument(parsed, model, fit?)` | Draw a document, given the results of `parseDocument` and `buildModel`. `fit` is `true` by default; what it does to zoom, pan and the fold state is described in [Parse, model and view separately](#parse-model-and-view-separately). It is for a view you create yourself: a diagram drawn by `render` takes a new document with `diagram.update(markdown)`, and an application that uses `createHookBridge` calls `bridge.setDocument` |
+| `setDocument(parsed, model, fit?, diff?)` | Draw a document, given the results of `parseDocument` and `buildModel`. `diff` (from `prepareViewDiff`) shows the differences from an earlier version, see [Differences without `render`](#differences-without-render). `fit` is `true` by default; what it does to zoom, pan and the fold state is described in [Parse, model and view separately](#parse-model-and-view-separately). It is for a view you create yourself: a diagram drawn by `render` takes a new document with `diagram.update(markdown)`, and an application that uses `createHookBridge` calls `bridge.setDocument` |
+| `clearDiff(fadeMs?)`, `getDiff()`, `getVisibleDiff()` | Mark the differences as read, and read those that are shown. See [Drawing the differences](#drawing-the-differences) |
 | `getTransform()` | The current `{ x, y, k }`. A diagram point `(px, py)` is drawn at `(x + px * k, y + py * k)` from the top-left of the container |
 | `setTransform({ x, y, k })` | Replace the transform. Not clamped to the zoom limits. Non-finite values are ignored |
 | `panBy(dx, dy)` | Move the diagram by CSS pixels of the container. Under an ancestor scaled with `transform` or `zoom`, these are the pixels before that scaling |
@@ -1057,7 +1201,7 @@ type IconResolver = (ref: string) => string | null | Promise<string | null>;
 - `null` (returned or resolved), anything that is not a string, or a string that cannot be read as an SVG means the logo is not available: it stays as the text written. Return `null` for a known miss such as a 404: it is still reported as `icon-unresolved` like the other failures below, but the message does not show it as an error.
 - A resolver that throws or rejects leaves the logo as text too. The other logos carry on, also when the thrown value cannot be turned into text (the message then says so instead of quoting it).
 - Each of these failures is reported once per `ref` as `icon-unresolved` (severity `warning`, no position) through `onDiagnostic`. The message says which kind of failure it was (`null`, not an SVG, or the error). It is not added to `diagnostics` or the return value of `update`. Without `resolveIcon`, no logo is resolved and `icon-unresolved` is never reported.
-- Each `ref` is asked once per diagram: several places that use it, `update`, and a redraw after a task click do not ask again, including for a `ref` that failed. Only refs that a new version of the document adds are asked.
+- Each `ref` is asked once per diagram: several places that use it, `update`, and a redraw after a task click do not ask again, including for a `ref` that failed. Only refs that a new version of the document adds are asked. To show an SVG file that changed, pass its text as `logos` to `update` (see [Drawing the differences](#drawing-the-differences)).
 
 A resolver that takes `set:name` from the Iconify API and reads a relative path from where the document lives:
 
@@ -1199,7 +1343,7 @@ Every hook takes one object, so new fields can be added without breaking existin
 
 A node is a copy, not the internal one: `id`, `refId`, `text` (the reference text, empty for a node without a name), `depth`, `parent`, `children`, `groups` (inherited ones included), `tags`, `task` (`{ checked, state, line }` or `null`), `milestone`, `lines`, and `folded` / `visible`, which are read at the moment you look at them. The node HTML is not exposed.
 
-`ctx.api` has `focusNode(id, scale?)`, `revealNode(id)`, `setFolded(ids)`, `getFolded()`, `fit()`, `getTransform()`, `setTransform(transform)` and `update(markdown)`. `setFolded` and the rest do not go through `beforeFold`, so a hook that blocks folding can still fold the diagram itself. A change started this way does not run the `before*` hooks again, and the `on*` hooks it triggers get `byHook: true`. Nesting deeper than four levels is dropped with a `hook-failed` diagnostic.
+`ctx.api` has `focusNode(id, scale?)`, `revealNode(id)`, `setFolded(ids)`, `getFolded()`, `fit()`, `getTransform()`, `setTransform(transform)` and `update(markdown)`. `setFolded` and the rest do not go through `beforeFold`, so a hook that blocks folding can still fold the diagram itself. A change started this way does not run the `before*` hooks again, and the `on*` hooks it triggers get `byHook: true`. Nesting deeper than four levels is dropped with a `hook-failed` diagnostic. Inside `transformSource`, `update` throws when differences are involved (see [Drawing the differences](#drawing-the-differences)).
 
 Modules run in the order they are declared, the application's own hooks last. A `before*` hook that returns `false` ends the round: the hooks after it are not called. A hook that throws is skipped, with a `hook-failed` diagnostic and a call to `onHookError`; the other hooks and the diagram carry on. These diagnostics arrive through `onDiagnostic` because they happen while the reader works, not when the document is rendered; the ones about the declaration itself (`hooks-unresolved`, `hook-unknown-export`, `hook-invalid-export`) are part of `diagnostics`.
 
@@ -1226,7 +1370,8 @@ const html = buildStandaloneHtml({
 | Option | Meaning |
 | --- | --- |
 | `parsed` | A `ParsedDocument`. Rewrite the image URLs in `nodes[].html` (and `details`) before passing it: the page cannot reach relative paths |
-| `source` | The Markdown text. With `parsed`, it only positions diagnostics. Without `parsed`, the page parses it when opened |
+| `source` | The Markdown text. With `parsed`, it only positions diagnostics. Without `parsed`, the page parses it when opened. Required with `diffFrom` |
+| `diffFrom` | An earlier version (`string` or `DiffInput`): the page shows what changed since. See [Differences in standalone HTML](#differences-in-standalone-html) |
 | `types` | The resolved `markdag.types.$ref` files, keyed by the path as written. Plain objects, embedded as JSON |
 | `hookScripts` | The source text of the modules named by `markdag.hooks.$ref`, keyed by the path as written. They are loaded as modules when the page opens (through a blob URL), so each has to be self-contained JavaScript. Omit it and no hooks are loaded (`markdag.rules` still work). Hooks run unsandboxed in the reader's browser: include them only for trusted documents |
 | `iconAliases` | The resolved `markdag.icons.$ref` files, keyed by the path as written. The same object you pass as `icons` to `buildModel` or `render` |
@@ -1248,9 +1393,9 @@ What the page does:
 - `styleUrls` of the parsed document are ignored: the page links no external stylesheet. Put what the document needs (KaTeX, Prism) into `css`.
 - When the page opens, it awaits `markdag.init()` (the embedded module) and then draws. If that fails, the reason is shown in the container and logged with `console.error`.
 - Diagnostics go to the developer console (`console.warn`), and the diagram handle is `window.markdagStandalone`.
-- Size: the core runtime is about 6.2 MB (2.2 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 49 KB, plus the embedded data. `docs/examples/notation.md` exports to 6.3 MB (2.2 MB gzipped).
+- Size: the core runtime is about 6.3 MB (2.2 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 63 KB, plus the embedded data. `docs/examples/notation.md` exports to 6.4 MB (2.3 MB gzipped).
 
-The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type). It resolves to `{ view, diagnostics, destroy }`; `destroy()` works as for [`render`](#one-diagram-per-container). It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
+The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type), with the compared result `diff` instead of `diffFrom`. It resolves to `{ view, diagnostics, destroy }`; `destroy()` works as for [`render`](#one-diagram-per-container). It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
 
 The types are exported: `StandaloneOptions`, `StandaloneData`, `StandaloneState`, `StandaloneViewOptions`, `StandaloneRuntime` from `markdag/standalone`, and `StandaloneData`, `StandaloneDiagram` from the two entries.
 
@@ -1275,6 +1420,21 @@ const html = buildStandaloneHtml({ parsed, iconAliases, icons });
 - When the page opens, `icons` becomes a synchronous resolver, so the logos are there from the first draw. A `ref` that is not in the table stays as text and is reported as `icon-unresolved` (warning, no position) in the page's diagnostics, which are logged with `console.warn` and are in `window.markdagStandalone.diagnostics`. `mountStandalone` does the same with `data.icons` and `data.iconAliases`, and adds these diagnostics to the `diagnostics` it returns. Without `icons`, the page resolves nothing and reports nothing.
 - Without `icons` and `iconAliases`, the embedded data has no extra fields: the page is the same as one exported without logos.
 - The CLI's `markdag html` reads `markdag.icons.$ref` itself and embeds only the logos given as relative `.svg` paths that the document uses, read relative to the document. `set:name` logos stay as text in its output (reported as `icon-unresolved` when the page opens, if at least one SVG file was embedded). A file it cannot read is reported on stderr, and the exit code stays 0. It embeds the file as read; the page sanitizes it when it opens.
+
+### Differences in standalone HTML
+
+With `diffFrom`, the two versions are compared when the page is built, and the page opens with the differences drawn as in [Drawing the differences](#drawing-the-differences):
+
+```ts
+const html = buildStandaloneHtml({ source, types, iconAliases, icons, diffFrom: { source: earlierSource, types, icons: iconAliases, logos: icons } });
+```
+
+- `source` is required, because the text is what is compared. When you pass `parsed` too, only the image URLs may differ from what `parseDocument(source)` returns; any other change (an attribute added to the links, for example) throws `MarkdagError` (`code` `invalid-input`) that names the node. Outside a browser, where the HTML is compared as text, an `html` or `details` that contains `<![CDATA[` has to keep its image URLs as well. Without `parsed`, the document is parsed when the page is built.
+- In `diffFrom`, `icons` are the `markdag.icons.$ref` files and `logos` the SVG text by relative path, as in [The input](#the-input). The `set:name` logos of nodes that are gone are looked up in the `icons` option, so resolve those of the earlier document too. The images of the earlier version keep the URLs written in it.
+- Both versions are compared as written: `transformSource` hooks are not applied to them, nor to the later version when the page opens.
+- The page has no button that marks the differences as read. After the page has drawn, a script of yours in `head` can call `window.markdagStandalone.view.clearDiff()`. With `tasks: 'scratch'`, a click on a task keeps the differences as they were when the page was built.
+- `mountStandalone` takes the result as `data.diff`: `{ result, base }`, with the `DocumentDiff` and the earlier `{ parsed, types, iconAliases, icons }`. It needs `data.parsed`.
+- From the command line, `markdag diff <base> <next> --html <file>` writes the same page (see [validation.md](validation.md#comparing-two-documents)).
 
 ## Diagnostics without rendering
 

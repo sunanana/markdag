@@ -6,6 +6,7 @@
 // まとまりにできない枠だけ、メンバーでないノードが枠の矩形に入り込まないよう、間隔を空けて配置をやり直す (枠の分割は行わない)。
 import { select } from 'd3-selection';
 import { zoom, zoomIdentity, zoomTransform, type D3ZoomEvent, type ZoomBehavior } from 'd3-zoom';
+import { visibleDiff, type DocumentDiff, type VisibleDiff } from '../diff/diff';
 import type { LayoutInput } from '../layout/input-types';
 import { boundsOf, layoutDocument, LAYOUT_DEFAULTS, type DocumentLayout, type EdgeUnderSiblings, type FrameRoom, type PlacedAggregate, type PlacedEdge, type Rect, type UnderHeading } from '../layout/layout';
 import { project, type VisibleGraph } from '../layout/project';
@@ -16,10 +17,26 @@ import { Host, setHost } from './host';
 import { frameOutline, framePadding, LABEL_HEIGHT, projectAndFrames, type Frame } from './frames';
 import type { HookDecoration } from '../model/hooks';
 import { runAll } from '../run-all';
-import { groupTextOf, type Direction, type DisplayMode, type GraphModel, type TagDisplayMode } from '../model/model';
+import { type Direction, type DisplayMode, type GraphModel, type TagDisplayMode } from '../model/model';
 import { clientSpaceOf, isSameScale, parentScaleOf, spaceFrom, type ClientSpace, type ParentScale } from './client-space';
+import { hasDrawnContent } from './diff/content';
+import { GhostLayer } from './diff/ghost-layer';
+import { layoutWithGhosts, planGhosts, shownGhosts } from './diff/ghosts';
+import { LineBlur } from './diff/line-blur';
+import { DiffLines, movePath, type EdgeMark } from './diff/lines';
+import { NodeMarks } from './diff/marks';
+import { MoveCopies } from './diff/motion';
+import { setDiffPort, type DiffPort } from './diff/port';
+import { differingNodes, drawnPartOf, hasDrawnChange, type ViewDiff } from './diff/prepare';
+import { PulseLayer } from './diff/pulses';
+import { RASTER, RasterScale } from './diff/raster';
+import { finishFades, isDiffMotion, RepeatingMotion } from './diff/repeating';
+import { DiffState } from './diff/state';
 import { wrapEmoji } from './emoji';
-import { frameLabelParts, groupIconRefs, groupLogoHtml, IconSvgStore, iconMarkHtml, legendLogoHtml, nodeIconRefs, tagLineContent, tagParts, withIconMarks, type IconRenderContext } from './icons';
+import { groupBands, groupLabels } from './group-parts';
+import { redrawIconMark } from './icon-mark';
+import { frameLabelParts, groupIconRefs, groupLogoHtml, IconSvgStore, legendLogoHtml, nodeIconRefs, tagLineContent, tagParts, withIconMarks, type IconRenderContext } from './icons';
+import { arrowMarker, placeAfter, svgElement } from './svg';
 import { setSearchPort, type GroupMark, type SearchListener, type SearchMarks, type SearchPort, type ShownPlaces, type Travel } from './search-port';
 
 // 標準の配置 (レイアウト木 + flextree) の代わりに使う配置。別の方式と見比べるための差し込み口で、
@@ -29,6 +46,7 @@ export type LayoutOverride = (graph: VisibleGraph) => { rects: Map<number, Rect>
 
 // ノードごとの実効の詳細の見せ方。文書の指定に、薄く表示するノードで「出さない」(never) が加わる
 type NodeDetailsMode = DisplayMode | 'never';
+type PopoverPart = 'details' | 'tags';
 
 // 見る人の操作の解釈。view は閲覧 (今までどおり)。edit は操作の解釈を外 (GUI 編集の層) に任せる形で、
 // 文書の強調の指定によらず線と枠を押せるようにし、クリックと Esc では線とグループの強調を変えず (変えるのはメソッドだけ)、
@@ -225,6 +243,29 @@ interface DroppedChoice {
     edge: EdgeChoice | null;
     group: GroupChoice | null;
 }
+
+// 1 回の差し替えの進み具合。描く途中でアプリのコードが同じドキュメントを渡し直したら、そちらが続きを引き継ぐ
+interface Replacement {
+    // closing は前の吹き出しを閉じている、emptied は前のノードを外している、received は新しいドキュメントを受け取った
+    stage: 'closing' | 'emptied' | 'received';
+    // 差し替えの前に開いていた吹き出し。木の形が同じなら、描いたあとに出し直す
+    popover: { id: number; pinned: boolean } | null;
+    isSameShape: boolean;
+    keepsFold: boolean;
+}
+
+// 図に出る変化がある差分を出している間だけの層と動き。どれも一緒に入れて、一緒に外す
+interface DrawnDiff {
+    lines: DiffLines;
+    // 移動のコピーの層。動いたノードがなければ null
+    copies: MoveCopies | null;
+    pulses: PulseLayer;
+    lineBlur: LineBlur;
+    raster: RasterScale;
+    motion: RepeatingMotion;
+    // 前のドキュメントでノードの入っていたグループ。ここにないグループの枠は、新しくできたもの
+    baseGroups: ReadonlySet<string>;
+}
 type Listener = (...args: unknown[]) => unknown;
 // 片付いた図の受け口 (何も呼ばない)
 const NO_HOOKS: ViewHooks = {};
@@ -238,7 +279,6 @@ export function callAddedToggleTask(view: MarkdagView, node: OutlineNode, cycle:
     for (const listeners of addedListeners.get(view)?.() ?? []) if (!view.destroyed) listeners.onToggleTask?.(node, cycle);
 }
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
 const { paddingX } = LAYOUT_DEFAULTS;
 
 // 最初に開いておく深さ (frontmatter の markdag.initialExpandLevel)。整数でなければ -1 (すべて開く)。
@@ -256,6 +296,11 @@ const NO_BRANCH_COLOR = 'var(--markdag-edge-tree)';
 // 強調した線の太さ。線と、その両端のノードの下線と開閉の円をこの太さでそろえて、1 本につながって見えるようにする
 const HIGHLIGHT_WIDTH = 3;
 const DURATION = 350;
+// 差分の印が薄れる長さを CSS に渡す変数
+const FADE_TIME = '--mdag-diff-time';
+// 呼ぶ側が時間を決めないときに、差分が薄れる時間 (ミリ秒) と、薄れさせるノードの数の上限 (超えると、薄れる途中で画面が秒の単位で止まる)
+const FADE_MS = 1500;
+const MOST_FADING = 500;
 // 検索の一致へ、枝の開閉なしで移るときの動き
 const SLIDE_DURATION = 250;
 // 画像が続けて届く間、配置のやり直しを待つ時間。最後に届いてから IMAGE_QUIET たつか、待ち始めから IMAGE_LIMIT たったら配置する
@@ -296,11 +341,6 @@ const AGGREGATE_KEY_PREFIX = 'aggregate:';
 // focusNode で指定したノードを置く、図の領域の上の位置。左と上にはみ出して描かれる内容も見えるよう、隅から離している
 const FOCUS_POINT = { x: 160, y: 120 };
 
-const svgElement = <K extends keyof SVGElementTagNameMap>(tag: K, className?: string): SVGElementTagNameMap[K] => {
-    const element = document.createElementNS(SVG_NS, tag);
-    if (className) element.setAttribute('class', className);
-    return element;
-};
 const stop = (event: Event): void => event.stopPropagation();
 // 押してから離すまでにこれより動いたら、クリックとして扱わない (図のドラッグの終わりで選んでしまわないため)
 const CLICK_SLOP = 4;
@@ -396,11 +436,11 @@ const pixelRatioOf = (ratio: number): number => (Number.isFinite(ratio) && ratio
 // Safari は translate の px を 32 ビットの浮動小数で持つので、1 段の transform では移動を Math.fround した位置に描いていた。
 // 2 段を合わせた移動はその値にそろえ、1 段のときと同じ位置に描く (そろえないと、文字の一部の画素が変わる)。倍率はそのまま。
 // DOM を使わない計算にして、単体テストから直接呼ぶ (入口からは出さない)
-export function layerTransforms({ x, y, k }: ViewTransform, ratio: number): { pan: string; canvas: string } {
+export function layerTransforms({ x, y, k }: ViewTransform, ratio: number, share = 1): { pan: string; canvas: string } {
     const dpr = pixelRatioOf(ratio);
     const [panX, restX] = splitMove(x, dpr);
     const [panY, restY] = splitMove(y, dpr);
-    return { pan: `translate(${panX}px, ${panY}px)`, canvas: `translate(${restX}px, ${restY}px) scale(${k})` };
+    return { pan: `translate(${panX}px, ${panY}px)`, canvas: `translate(${restX}px, ${restY}px) scale(${k / share})` };
 }
 
 // 1 つの軸の移動を、外の層の移動と図の層の端数に分ける。ブラウザは 2 段の値をそれぞれ 32 ビットで持ってから合わせるので、
@@ -466,6 +506,19 @@ function findLoneCheckbox(content: Element, target: Element): HTMLInputElement |
         if (inputs.length > 1) return null;
     }
     return null;
+}
+
+// layer の中身を外す。フォーカスのある要素と iframe は、外れる前に blur や pagehide が動くブラウザがある。まとめて外すと、
+// その中でアプリのコードが図を替えたあとの要素まで外れるので、始めにあったものを 1 つずつ外す
+function removeChildren(layer: Element): void {
+    for (const child of [...layer.childNodes]) {
+        try {
+            child.remove();
+        } catch (error) {
+            // 動いたコードが先に外していれば、外すものがないという例外になる
+            if (child.parentNode === layer) throw error;
+        }
+    }
 }
 
 // タスクのノードの内容のうち、詳細のブロック以外 (状態の絵と文字) を包む span のクラス。
@@ -541,6 +594,8 @@ const entryPoint = (rect: Rect, direction: Direction, gap = 0): Point => (direct
 // 上から下の範囲のノードの開閉の丸の中心の y と、線が出る丸の下の端の y
 const foldCenterY = (rect: Rect): number => rectBottom(rect) + FOLD_RADIUS * FOLD_HANG;
 const foldBottomY = (rect: Rect): number => foldCenterY(rect) + FOLD_RADIUS;
+// 配置の矩形の中の、ノードの箱 (横に paddingX ずつ空ける)
+const boxWithin = ({ x, y, width, height }: Rect): Rect => ({ x: x + paddingX, y, width: width - paddingX * 2, height });
 const middleOf = (values: number[]): number => (values.length === 0 ? 0 : (Math.min(...values) + Math.max(...values)) / 2);
 // 深さの方向の間隔: 左から右は spacingHorizontal、上から下はその半分
 const spacingDepth = (direction: Direction): number => (direction === 'TB' ? LAYOUT_DEFAULTS.spacingHorizontal / 2 : LAYOUT_DEFAULTS.spacingHorizontal);
@@ -1132,15 +1187,14 @@ function siblingEntryDirection({ points, direction, aggregate }: PlacedEdge): Di
     if (points?.length !== 4 || !corner || !end || direction === undefined || aggregate !== undefined) return null;
     return Math.abs(corner[0] - end[0]) < Math.abs(corner[1] - end[1]) ? 'TB' : 'LR';
 }
+const isTreeLine = ({ edge }: PlacedEdge): boolean => edge.kind === 'tree';
+const setDiffMark = (element: SVGElement, mark: EdgeMark | undefined): void => {
+    // 変わらないときは触らない。dataset を通すと、WebKit は style の属性をその場で書き出し、差分のない図でも属性の並びが変わる
+    if (element.getAttribute('data-diff') === (mark ?? null)) return;
+    if (mark === undefined) delete element.dataset.diff;
+    else element.dataset.diff = mark;
+};
 const arrowGapOf = (placed: PlacedEdge): number => (placed.edge.kind === 'tree' ? 0 : ARROW_GAP);
-
-// 層の中の並びをそろえるのに、前から順に 1 つずつ呼ぶ。element を previous のすぐあと (null なら層の先頭) に置き、もうそこにあれば
-// 動かさない (動かすと、動画と埋め込みのページは読み直しになり、押している途中のクリックはなくなる)。
-// 後ろから入れてはいけない。同じ name のラジオボタンと details、autofocus は、ページに入った順で結果が変わる
-function placeAfter(layer: Element, previous: Element | null, element: Element): void {
-    const next = previous === null ? layer.firstElementChild : previous.nextElementSibling;
-    if (next !== element) layer.insertBefore(element, next);
-}
 
 // ×N の数の文字を、今の箱 (from) から to へ動かす
 function moveBadge(badge: SVGTextElement, from: Rect, to: Rect): void {
@@ -1290,6 +1344,8 @@ export class MarkdagView {
     // 見る人の操作で開いた吹き出しか (検索が開いたものと、描き直しで出し直したものは false)
     private popoverByUser = false;
     private popoverTimer = 0;
+    // 吹き出しを開くか閉じるたびに増える番号。開く途中で、アプリのコードがもう 1 度開閉したかを見分ける
+    private popoverTurn = 0;
     // 最後に分かっているポインタの位置。描き直しのあとで、ポインタがまだ同じノードの上にあるかを調べるのに使う
     private pointer: { x: number; y: number } | null = null;
     // ページの上で最後にポインタが動いた (押された) 位置が、図の要素の上だったか。キーを受けるかの判定に使う
@@ -1332,6 +1388,30 @@ export class MarkdagView {
     private searchMarks: SearchMarks | null = null;
     // 文書を差し替えている途中か。検索の持つ番号が前の文書のものなので、終わるまで付け直しを知らせない
     private replacing = false;
+    // 前のドキュメントとの差分を出しているか。描くための値もここが持つ
+    private readonly diff = new DiffState({ fadeTime: (asked) => this.fadeTime(asked), fade: (fadeMs) => this.startFade(fadeMs), end: (faded, later) => this.endDiff(faded, later) });
+    // 終わっていない差し替え。途中で別のドキュメントを渡されたら、そちらのものに替わる
+    private unfinished: Replacement | null = null;
+    // 強調を付けるたびに増やす番号。目印を書いた所でアプリのコードが付け直したかを見分ける
+    private highlights = 0;
+    // 差分のためにノードに付けた印。差分を出していない図では null (薄れている間は残る)
+    private marks: NodeMarks | null = null;
+    // 開いている吹き出しの中の、差分の印を戻す処理
+    private popoverUndo: (() => void) | null = null;
+    // 差分を出している間の、消えたノードと動いたノードの元の場所 (残像)。残像のない図では null
+    private ghosts: GhostLayer | null = null;
+    // 図に出る変化がある差分を出している間だけの層と動き。null なら、差分のない図と同じに描く
+    private drawnDiff: DrawnDiff | null = null;
+    // 倍率の分け方だけを書き直している間
+    private resharing = false;
+    // 残像へ入る線。線の層 (edges) とは別に持ち、外へ渡さない
+    private ghostEdges: PlacedEdge[] = [];
+    // 配置上の親。残像があるときは、残像も入る (graph のものは、ドキュメントのノードだけ)
+    private layoutParents: ReadonlyMap<number, number> = new Map();
+    // 受け取ったドキュメントの数
+    private documents = 0;
+    // 更新する側が渡した相対パスのロゴ (ref → SVG)。iconSvgs より先に見る。遅れて届いた resolveIcon の返事で替わらないよう、別に持つ
+    private logos = new IconSvgStore();
 
     constructor(
         private readonly root: HTMLElement,
@@ -1339,6 +1419,7 @@ export class MarkdagView {
     ) {
         addedListeners.set(this, () => this.added.map((entry) => entry.listeners));
         setSearchPort(this, this.createSearchPort());
+        setDiffPort(this, this.createDiffPort());
         // 図の要素と、作るときに例外を投げうるもの (監視、パンとズーム) を先に用意する。ここで例外が出ても、図を置く要素と
         // document には何も付いておらず、前の図もそのまま生きている
         this.viewport = document.createElement('div');
@@ -1435,9 +1516,13 @@ export class MarkdagView {
                 // メソッドの呼び出しによる変更には、もとになった操作のイベントが付かない。操作の終わりを待つ間 (ホイールのあとなど) に
                 // 図が自分で動くと、前の操作のイベントが付いたまま届くので、それは除く
                 const byUser = event.sourceEvent != null && !sliding && !this.measuring;
+                if (k !== this.zoomScale) this.drawnDiff?.raster.follow(k);
                 this.drawTransform({ x, y, k });
+                if (this.resharing) return;
                 if (k !== this.zoomScale) {
                     this.applyLod(k, byUser);
+                    // 倍率 0 の間は、増えたものに重ねる色の場所を読めないので、見えるようになったところで置く
+                    if (this.zoomScale === 0) this.showMotion(this.displayed, this.animation === 0);
                     this.zoomScale = k;
                     this.searchListener?.rescaled();
                 }
@@ -1587,18 +1672,41 @@ export class MarkdagView {
     }
 
     // fit が false のとき (編集による再描画) は、今のズームとパンを保つ。
-    // 木の形と、文書が指定する初期の開閉の両方が前と同じなら、利用者が変えた開閉の状態も保つ
-    setDocument(parsed: ParsedDocument, model: GraphModel, fit = true): void {
+    // 木の形と、文書が指定する初期の開閉の両方が前と同じなら、利用者が変えた開閉の状態も保つ。
+    // diff (prepareViewDiff で作る) を渡すと、前のドキュメントとの差分を出す。省くと差分のない図になる
+    setDocument(parsed: ParsedDocument, model: GraphModel, fit = true, diff: ViewDiff | null = null): void {
         if (this.destroyed) return;
+        this.diff.dropRequest();
         // 検索の印は前の文書の番号と範囲なので、新しい要素には付けない (付け直すのは、終わりの知らせを受けた検索)
         this.searchMarks = null;
         this.replacing = true;
-        const shown = this.popoverNode ? { id: this.popoverNode.id, pinned: this.popoverPinned } : null;
-        const before = this.parsed;
+        const { documents, unfinished } = this;
+        const earlier = this.parsed === parsed ? unfinished : null;
+        const current: Replacement = {
+            stage: 'closing',
+            popover: this.popoverNode ? { id: this.popoverNode.id, pinned: this.popoverPinned } : (earlier?.popover ?? null),
+            isSameShape: earlier?.isSameShape ?? true,
+            keepsFold: earlier?.keepsFold ?? true,
+        };
+        this.unfinished = current;
+        try {
+            this.replaceDocument(parsed, model, fit, diff, current);
+        } finally {
+            // 受け取ったあとなら、外側の差し替えはもう続かない
+            this.unfinished = this.documents === documents ? unfinished : null;
+        }
+    }
+
+    // 差し替えの手順。アプリのコードは、受け口のほか、ノードの中のカスタム要素と、図を置いた要素の属性の変化からも動く。
+    // 動いたあとは、図が別の setDocument に替わっていないかを必ず見て、替わっていたら続けない (描くのは替えた側が済ませている)。
+    // 新しいドキュメントの控えは、アプリのコードの動かない所で全部まとめて替える
+    private replaceDocument(parsed: ParsedDocument, model: GraphModel, fit: boolean, diff: ViewDiff | null, current: Replacement): void {
+        const isStale = this.watchDocument();
         this.hidePopover();
         // 閉じた知らせの受け口が、図を片付けたか、もっと新しい文書に替えた
-        if (this.destroyed || this.parsed !== before) return;
+        if (isStale()) return;
         this.hoveredEdge = null;
+        // 前の図から引き継ぐ値は、前のノードを外す前に読む。外す途中のアプリのコードは、図を替えずに値だけを変えることがある
         const sameShape =
             parsed.nodes.length === this.nodes.length && parsed.nodes.every((node, index) => node.parent === this.nodes[index]?.parent);
         // 強調は、木の形が同じなら保つ。強調したまま中のタスクを切り替えても消えないようにするため
@@ -1610,19 +1718,33 @@ export class MarkdagView {
         }
         const previousInitial = this.initialFolded;
         const previousFolded = this.folded;
-        this.carriedChecks = sameShape ? this.collectChecks(parsed.nodes) : new Map();
+        const checks: Map<number, boolean[]> = sameShape ? this.collectChecks(parsed.nodes) : new Map();
         // 選択と付け替え先の印は文書ごとのもの。差し替えたら外す (選び直すのは呼び出し側)
         this.selection = new Set();
         this.dropTarget = null;
+        // 全体表示は、描く途中のコードが別の文書に替えていても行う (替えた側の描き直しは、まだ合わせていない表示位置を保つことがある)
+        const leave = (): void => {
+            if (fit && !this.destroyed) this.fit();
+        };
+        const giveUp = (): void => {
+            this.announceDropped(dropped);
+            leave();
+        };
         this.observer.disconnect();
         cancelAnimationFrame(this.animation);
+        current.stage = 'emptied';
+        removeChildren(this.nodeLayer);
+        if (isStale()) return giveUp();
+        this.dropDiffLayers();
+        if (isStale()) return giveUp();
+
+        this.carriedChecks = checks;
         for (const layer of [this.frameLayer, this.controlLayer]) layer.innerHTML = '';
         this.drawnFrames = [];
         for (const element of [...this.edgeLayer.children]) if (!element.matches('marker')) element.remove();
         // 線と集約の要素は控えにあれば作り直さないので、DOM から外したら控えも空にする
         this.edgeElements.clear();
         this.aggregateElements.clear();
-        this.nodeLayer.innerHTML = '';
         this.elements.clear();
         this.boxes.clear();
         this.decorations.clear();
@@ -1636,9 +1758,13 @@ export class MarkdagView {
         this.nodes = parsed.nodes;
         this.parsed = parsed;
         this.model = model;
+        this.documents += 1;
+        this.diff.replace(diff);
+        this.marks = diff === null ? null : this.createMarks(diff, model);
+        this.diff.limitTo(this.drawnPart());
+        this.ghosts = diff === null || this.marks === null ? null : this.createGhosts(diff, this.marks);
         this.childrenOf = new Map(parsed.nodes.map((node) => [node.id, []]));
         for (const node of parsed.nodes) if (node.parent !== null) this.childrenOf.get(node.parent)?.push(node.id);
-
         this.assignColors();
         this.initialFolded = this.computeInitialFold(initialExpandLevelOf(parsed.frontmatter));
         const sameInitial =
@@ -1646,26 +1772,307 @@ export class MarkdagView {
         const keepsFold = sameShape && sameInitial && !fit;
         // 保つときは同じ Set のままにする。差し替えの前に始まった開閉の操作が、自分の開閉が残っていると分かるように
         this.folded = keepsFold ? previousFolded : new Set(this.initialFolded);
-        this.applyDetailsMode();
+        current.stage = 'received';
+        current.isSameShape &&= sameShape;
+        current.keepsFold &&= keepsFold;
+
+        const isOver = this.watchDocument();
+        for (const step of [() => this.syncDrawnLayers(), () => this.applyDetailsMode()]) {
+            step();
+            if (isOver()) return giveUp();
+        }
         this.syncLegend();
         this.update(false, dropped);
-        if (this.destroyed) return;
-        // 全体表示は、描く途中の受け口が別の文書に替えていても行う (替えた側の描き直しは、まだ合わせていない表示位置を保つことがある)
-        if (fit) this.fit();
-        // 残りは、替えた側の setDocument が自分の文書で済ませている
-        if (this.destroyed || this.parsed !== parsed) return;
+        leave();
+        if (isOver()) return;
 
         // 開いていた吹き出しは、同じノードが描き直しのあとにも見えていれば、出したままにする。タスクの項目をクリックすると
         // 原文の書き換えで描き直しになり、そのたびに消えて出直すと、ちらついて見える。隠すのも出し直すのも同じ処理の中なので、
         // 画面には消えた状態が出ない。重ねて開いた吹き出しは、ポインタがまだそのノードの上にあるときだけ残す
-        const kept = shown && sameShape ? this.nodes[shown.id - 1] : undefined;
+        const { popover: shown } = current;
+        const kept = shown && current.isSameShape ? this.nodes[shown.id - 1] : undefined;
         if (kept && this.hasPopoverBody(kept) && this.boxes.has(kept.id) && (shown?.pinned || this.isPointerOver(kept.id))) {
-            this.showPopover(kept, shown?.pinned ?? false, false);
+            this.showPopover(kept, shown?.pinned ?? false, false, isOver);
         }
+        if (isOver()) return;
         // 描くノードのない文書では描画を通らないので、重ねた要素の相手がなくなったことをここで反映する
         this.placeOverlays();
+        if (isOver()) return;
         this.replacing = false;
-        this.searchListener?.redrawn({ kept: keepsFold, popover: shown?.id ?? null });
+        this.searchListener?.redrawn({ kept: current.keepsFold, popover: shown?.id ?? null });
+    }
+
+    // 差分を既読にする。fadeMs をかけて印を薄れさせ、差分のない図に戻す (表示位置と開閉は保ち、ノードは作り直さない)。
+    // 渡さなければ 1500 で、大きな図ではすぐ消す。0 以下か有限の数でなければ、薄れさせない。どちらも、始めるのは呼んだ側のコードが終わってから (呼んだ直後は、まだ前の図のまま)。
+    // 返す Promise は、戻ったとき、途中で文書が替わったとき、図が片付いたときに解決する。
+    // 始まるのを待っている間か、薄れている間にもう 1 度呼ぶと同じ Promise を返し、長さは変えない (0 なら、そこで戻す)。
+    // 文書を差し替える途中に呼ばれたら、これから出す差分を既読にする
+    clearDiff(fadeMs?: number): Promise<void> {
+        return this.diff.clear(fadeMs);
+    }
+
+    // 図に出した変化がないか、動きを減らす設定なら、薄れさせずに戻す。ロゴが文字に戻って、出した変化がこれからなくなるときも同じ。
+    // 呼ぶ側が長さを決めていなければ、描いているノードと残像の数で決める
+    private fadeTime(asked: number | null): number {
+        const part = this.drawnPart();
+        if (this.drawnDiff?.motion.isReduced !== false || part === null || !hasDrawnChange(part)) return 0;
+        return asked ?? (this.measuredIds().size > MOST_FADING ? 0 : FADE_MS);
+    }
+
+    // 印を薄れさせ始める。見た目は CSS が時間をかけて動かし、足した線の下の図の線は、ここで元の色に戻す
+    private startFade(fadeMs: number): void {
+        for (const area of [this.viewport, this.popover]) area.style.setProperty(FADE_TIME, `${fadeMs}ms`);
+        this.drawnDiff?.lineBlur.fade(fadeMs);
+        this.marks?.fade();
+        this.ghosts?.fade();
+        this.syncEdgeElements();
+        // 図を置いた要素の属性の変化でもアプリのコードが動くので、最後に付ける
+        this.host.setAttribute('data-diff-fading', '');
+    }
+
+    // 出している差分。出していない間と、既読にしたあと (薄れている間を含む) は null
+    getDiff(): DocumentDiff | null {
+        return this.diff.unread?.diff ?? null;
+    }
+
+    // 出している差分のうち、今の開閉と、詳細とタグの見せ方で、図に見えているものと隠れているもの。null は getDiff と同じ
+    getVisibleDiff(): VisibleDiff | null {
+        const { unread } = this.diff;
+        return unread === null ? null : this.seenOf(unread.diff);
+    }
+
+    private seenOf(diff: DocumentDiff): VisibleDiff {
+        const hiddenIn = (hides: (node: OutlineNode) => boolean): number[] => this.nodes.filter(hides).map((node) => node.id);
+        return visibleDiff(diff, {
+            nodes: this.nodes,
+            // folded は、ドキュメントに子のあるノードだけ。残像しか子のないノードは閉じられない (配置にも同じものを渡す)
+            folded: [...this.folded],
+            detailsHidden: hiddenIn((node) => this.detailsModeOf(node) !== 'always'),
+            tagsHidden: hiddenIn((node) => {
+                const mode = this.tagModeOf(node);
+                return mode === 'never' || (mode !== 'always' && this.detailsModeOf(node) !== 'always');
+            }),
+        });
+    }
+
+    // 差分が消えたあとの図に戻す。差分だけで開いていた吹き出しは閉じ、そのことは片付けを全部済ませたあとに知らせる (later)。
+    // 途中の受け口が別の文書に替えたら、番号は別のノードを指すので知らせない。
+    // 時間をかけて薄れさせたとき (faded) は、残像と消えた文字の分を詰める配置も動かす
+    private endDiff(faded: boolean, later: (announce: () => void) => void): void {
+        const isOver = this.watchDocument();
+        const { marks, popoverNode } = this;
+        const animate = faded && this.options.animate && this.drawnDiff?.motion.isReduced === false;
+        this.marks = null;
+        let isDrawn = false;
+        const steps = [
+            () => {
+                const closed = popoverNode !== null && !this.hasPopoverBody(popoverNode) ? this.closePopover() : null;
+                if (closed === null) return;
+                later(() => {
+                    if (!isOver() && this.popoverNode === null) this.hooks.onDetailsHide?.(closed.node, closed.pinned);
+                });
+            },
+            () => this.clearPopoverMarks(),
+            () => marks?.end(),
+            () => this.dropDiffLayers(),
+            () => finishFades(this.nodeLayer),
+            () => {
+                this.update(animate);
+                isDrawn = true;
+            },
+            // 配置を知らせる受け口が例外を投げると、描く手前で止まる。残像の分が空いたままにならないよう、決まった配置を描く
+            () => {
+                if (isDrawn) return;
+                this.animateToTargets(false);
+                this.askRepaint();
+            },
+        ];
+        // 途中のアプリのコードが文書を替えたか、図を片付けたら、残りはどれも前の文書のもの
+        runAll(
+            steps.map((step) => () => {
+                if (!isOver()) step();
+            }),
+        );
+    }
+
+    // ノードの要素に付けた変化の種類。下線と開閉の丸を、ノードと同じ見た目にするのに使う
+    private diffStatusOf(id: number): string | undefined {
+        return this.drawnDiff === null ? undefined : this.elements.get(id)?.dataset.diff;
+    }
+
+    private createMarks(diff: ViewDiff, model: GraphModel): NodeMarks {
+        return new NodeMarks(diff, model, {
+            changeOf: (id) => this.diff.nodeOf(id),
+            isShown: () => this.diff.shown !== null,
+            icons: () => this.iconContext(),
+            svgOf: (ref) => this.iconSvgs.get(ref),
+        });
+    }
+
+    // 配置を外の関数が決める図 (layoutOverride) では、残像の置き場所が決まらないので出さない (update が隠す)
+    private createGhosts(diff: ViewDiff, { baseIcons }: NodeMarks): GhostLayer | null {
+        const plan = this.model ? planGhosts(diff, this.nodes, this.model) : null;
+        if (plan === null) return null;
+        const layer = new GhostLayer(plan, {
+            model: diff.base.model,
+            icons: baseIcons,
+            applyModes: ({ node }, element) => this.applyNodeModes(node, element),
+            observe: (box) => this.observer.observe(box),
+            unobserve: (box) => this.observer.unobserve(box),
+            onImage: () => this.scheduleUpdate(),
+        });
+        this.nodeLayer.before(layer.element);
+        return layer;
+    }
+
+    private createLines(diff: ViewDiff): DiffLines {
+        const lines = new DiffLines(diff, `${this.markerPrefix}diff-`, {
+            changeOf: (id) => this.diff.nodeOf(id),
+            isShown: () => this.diff.shown !== null,
+        });
+        this.edgeLayer.after(lines.element);
+        return lines;
+    }
+
+    private createDrawnDiff(diff: ViewDiff): DrawnDiff {
+        const copies = diff.diff.nodes.some(({ move }) => move) ? new MoveCopies() : null;
+        const pulses = new PulseLayer();
+        this.nodeLayer.after(pulses.element, ...(copies === null ? [] : [copies.element]));
+        const lineBlur = new LineBlur(`${this.markerPrefix}diff-blur`, this.viewport);
+        this.ground.before(lineBlur.element);
+        return {
+            lines: this.createLines(diff),
+            copies,
+            pulses,
+            lineBlur,
+            raster: new RasterScale(() => this.reshareScale()),
+            motion: new RepeatingMotion([this.viewport, this.popover], () => this.showMotion(this.displayed, this.animation === 0)),
+            baseGroups: new Set([...diff.base.model.groupsOf.values()].flat()),
+        };
+    }
+
+    // 出している差分のうち、今のロゴの絵で図に出る変化。出していない間と、薄れている間は null
+    private drawnPart(): DocumentDiff | null {
+        const { shown } = this.diff;
+        return shown === null || this.marks === null ? null : drawnPartOf(shown.diff, this.marks.canDraw);
+    }
+
+    // 図の要素の目印と、差分の線、動きを、図に出る変化があれば始め、なければ外す
+    private syncDrawnLayers(): void {
+        const { shown: diff, part } = this.diff;
+        if (diff === null || part === null || !hasDrawnChange(part)) return this.dropDrawnLayers();
+        if (this.drawnDiff !== null) return;
+        this.drawnDiff = this.createDrawnDiff(diff);
+        this.drawnDiff.raster.follow(this.getTransform().k);
+        this.reshareScale();
+        // 図を置いた要素の属性の変化でもアプリのコードが動くので、層をそろえたあとに付ける
+        this.host.setAttribute('data-diff', '');
+    }
+
+    // ロゴの絵が届くか文字に戻ると、図に出る変化が増えたり減ったりする。替わっていれば、その分の印と層をそろえて true を返す
+    // (大きさと件数が替わるので、続けて配置する)。続けて届くロゴを 1 回にまとめるよう、届いたときではなく配置の前に呼ぶ
+    private syncDrawnDiff(): boolean {
+        const { marks } = this;
+        if (marks === null) return false;
+        const [before, after] = [this.diff.part, this.drawnPart()];
+        if (before === null || after === null) return false;
+        const changed = differingNodes(before, after);
+        if (changed.size === 0) return false;
+        this.diff.limitTo(after);
+        for (const id of changed) {
+            const element = this.elements.get(id);
+            const content = this.boxes.get(id)?.querySelector<HTMLElement>(':scope > .mdag-content');
+            if (element && content) marks.node(id, element, content);
+        }
+        for (const { line, id } of this.tagLines()) if (changed.has(id)) this.fillTags(line, id);
+        const shown = this.popoverNode;
+        const details = this.popover.querySelector<HTMLElement>('.mdag-details');
+        if (shown && details && changed.has(shown.id) && this.detailsInPopover(shown)) marks.popoverLogos(shown.id, details);
+        this.syncDrawnLayers();
+        return true;
+    }
+
+    // 差分のための層を全部外す。図を片付けるときも、ここを通る
+    private dropDiffLayers(): void {
+        const { ghosts } = this;
+        this.ghosts = null;
+        this.ghostEdges = [];
+        runAll([() => ghosts?.remove(), () => this.dropDrawnLayers()]);
+    }
+
+    // 図に出る変化があるときだけの、図の要素の目印と、差分の線、動きの層を外す
+    private dropDrawnLayers(): void {
+        const { drawnDiff } = this;
+        this.drawnDiff = null;
+        const parts = drawnDiff === null ? [] : [drawnDiff.lines, drawnDiff.copies, drawnDiff.pulses, drawnDiff.lineBlur, drawnDiff.raster, drawnDiff.motion];
+        runAll([
+            ...parts.map((part) => () => part?.remove()),
+            () => {
+                if (drawnDiff === null) return;
+                this.reshareScale();
+                this.ground.style.removeProperty('transform-origin');
+            },
+            () => {
+                for (const area of [this.viewport, this.popover]) area.style.removeProperty(FADE_TIME);
+                // 図を置いた要素の属性の変化でもアプリのコードが動く。そこで文書が替わったら、残りは新しい差分の目印
+                const isOver = this.watchDocument();
+                for (const name of ['data-diff', 'data-diff-yield', 'data-diff-fading']) {
+                    if (isOver()) return;
+                    this.host.setAttribute(name, null);
+                }
+            },
+        ]);
+    }
+
+    // 移動のコピーと、増えたものに重ねる色を、今描いてある場所と見た目に合わせる。配置が動いている間は隠す。
+    // 動きを減らす設定では、どちらも作らない
+    private showMotion(rects: Map<number, Rect>, settled: boolean): void {
+        if (this.drawnDiff === null) return;
+        const { lines, copies, pulses, motion } = this.drawnDiff;
+        if (!settled) {
+            pulses.hide();
+            return copies?.hide();
+        }
+        const { isReduced } = motion;
+        const { k } = zoomTransform(this.viewport);
+        const { scale } = this.clientSpace();
+        pulses.show(isReduced ? [] : [...rects.keys()].flatMap((id) => this.elements.get(id) ?? []), this.frameLayer.getBoundingClientRect(), { x: k * scale.x, y: k * scale.y });
+        copies?.show(
+            isReduced ? [] : lines.moves.flatMap(({ ghost, node }) => {
+                const [from, to] = [rects.get(ghost), rects.get(node)].map((rect) => (rect ? boxWithin(rect) : undefined));
+                const body = this.elements.get(node);
+                return from && to && body ? [{ node, body, box: to, path: movePath(from, this.directionOf(ghost), to, this.directionOf(node)) }] : [];
+            }),
+        );
+    }
+
+    private createDiffPort(): DiffPort {
+        const documents = (): number => this.documents;
+        const isFading = (): boolean => this.diff.isFading;
+        const isRead = (): boolean => this.diff.isRead;
+        return {
+            get documents() {
+                return documents();
+            },
+            get isFading() {
+                return isFading();
+            },
+            get isRead() {
+                return isRead();
+            },
+            afterClear: (run) => this.diff.afterClear(run),
+            setLogos: (logos) => {
+                this.logos = new IconSvgStore();
+                for (const [ref, svg] of Object.entries(logos)) this.logos.set(ref, svg);
+            },
+        };
+    }
+
+    // 描いている途中の受け口が、図を片付けたか、文書を替えたかを見る関数。要素は渡されるたびに作り直すので、
+    // 同じ parsed と model を渡し直したときも、替わったとみなす
+    private watchDocument(): () => boolean {
+        const { documents } = this;
+        return () => this.destroyed || this.documents !== documents;
     }
 
     // 最後に setDocument で渡された解析の結果とモデル (渡されたものそのもの)。まだ渡されていなければ null
@@ -1887,6 +2294,9 @@ export class MarkdagView {
         cancelAnimationFrame(this.groundFrame);
         window.clearTimeout(this.popoverTimer);
         window.clearTimeout(this.lodTimer);
+        this.diff.dispose();
+        this.marks = null;
+        this.dropDiffLayers();
     }
 
     expandAll(): void {
@@ -1964,10 +2374,27 @@ export class MarkdagView {
 
     // 表示位置を外の層と図の層に書く。表示位置を変える道筋 (見る人の操作、setTransform、panBy、zoomBy、fit、focusNode など) は、
     // どれも d3-zoom の zoom の受け口からここを通る。画面の画素の大きさは書くたびに読む (ウィンドウを別の画面へ動かしても次に書くときに合う)
+    // 差分を出している間は、倍率の一部を図の層の中身に持たせる (中身は CSS がこの変数の値だけ縮める)
     private drawTransform(transform: ViewTransform): void {
-        const { pan, canvas } = layerTransforms(transform, window.devicePixelRatio);
+        const share = this.drawnDiff?.raster.scale;
+        const { pan, canvas } = layerTransforms(transform, window.devicePixelRatio, share);
         this.panLayer.style.transform = pan;
         this.canvas.style.transform = canvas;
+        // 動かすだけのときは、図の層に何も書かない (付いていない変数を外しても、書いたことにならない)
+        if (share === undefined) this.canvas.style.removeProperty(RASTER);
+        else if (this.canvas.style.getPropertyValue(RASTER) !== String(share)) this.canvas.style.setProperty(RASTER, String(share));
+        this.drawnDiff?.lineBlur.follow((share ?? 1) * window.devicePixelRatio);
+    }
+
+    // 表示位置は変えずに、倍率の分け方だけを 2 つの層に書き直す。書く道筋を 1 つに保つため、これも d3-zoom の受け口を通し、
+    // 表示位置が変わったときの続き (吹き出し、重ねた要素、外への知らせ) は受け口の側で省く
+    private reshareScale(): void {
+        this.resharing = true;
+        try {
+            select(this.viewport).call(this.behavior.transform, zoomTransform(this.viewport));
+        } finally {
+            this.resharing = false;
+        }
     }
 
     // 表示位置を、指定のとおりに置き換える (倍率の上限と下限には丸めない)。数値として使えない指定は無視する
@@ -2121,7 +2548,7 @@ export class MarkdagView {
             },
             () => {
                 const node = popover === 'keep' || popover === null ? undefined : this.nodes[popover - 1];
-                if (!node || !this.isShown(node.id) || !this.hasPopoverBody(node)) return;
+                if (!node || !this.isShown(node.id) || !this.opensPopover(node)) return;
                 if (this.popoverNode !== node || !this.popoverPinned) this.showPopover(node, true, false);
             },
             () => this.moveTo(enlarge?.() ?? null),
@@ -2305,7 +2732,7 @@ export class MarkdagView {
         // 文書が替わったら、番号は別のノードを指すかもしれない
         if (!this.settle() || this.parsed !== parsed) return;
         // 表示位置をすぐに切り替えるので、開くときの動きは付けない
-        if (!this.openAncestors(id, false)) return;
+        if (!this.hasNode(id) || !this.openAncestors(id, false)) return;
         const rect = this.targets.get(id);
         if (!rect) return;
         const transform = zoomIdentity.translate(FOCUS_POINT.x - (rect.x + paddingX) * k, FOCUS_POINT.y - rect.y * k).scale(k);
@@ -2317,8 +2744,8 @@ export class MarkdagView {
     setSelection(ids: Iterable<number>): void {
         this.selection = new Set([...ids].filter((id) => this.hasNode(id)));
         for (const [id, element] of this.elements) element.toggleAttribute('data-selected', this.selection.has(id));
-        // 検索の間、選んだノードは薄くしない
-        if (this.searchDims) this.applyNodeHighlight();
+        // 検索の間、選んだノードは薄くしない。差分を出している間は、下線と丸もぼかさない
+        if (this.searchDims || this.drawnDiff !== null) this.applyNodeHighlight();
     }
 
     // 付け替え先のノードに data-drop-target を付ける (付くのは 1 つだけ。null で外す)。
@@ -2390,6 +2817,11 @@ export class MarkdagView {
     // ノードのいる範囲の向き (直近の配置の結果)。向きつきの経路に入らない図と、配置にないノード (閉じた枝の中、文書にない id) は 'LR'
     /** @internal */
     nodeDirection(id: number): Direction {
+        return this.hasNode(id) ? this.directionOf(id) : 'LR';
+    }
+
+    // 残像の番号でも引く
+    private directionOf(id: number): Direction {
         return this.nodeDirections.get(id) ?? 'LR';
     }
 
@@ -2399,7 +2831,8 @@ export class MarkdagView {
     /** @internal */
     siblingFrames(): Array<{ roots: number[]; direction: Direction }> {
         const lines = new Map<string, Array<{ target: number; along: number; direction: Direction }>>();
-        for (const placed of this.edges) {
+        // 間に残像がいても同じ枠とみなせるように、残像への入口も並びに入れて数え、根には入れない
+        for (const placed of [...this.edges, ...this.ghostEdges]) {
             const gate = placed.points?.[1];
             const inner = siblingEntryDirection(placed);
             if (!gate || inner === null) continue;
@@ -2420,7 +2853,8 @@ export class MarkdagView {
                 last = line.along;
             }
             for (const cluster of clusters) {
-                frames.push({ roots: group.filter((line) => cluster.has(line.target)).map((line) => line.target), direction: group[0]?.direction ?? 'LR' });
+                const roots = group.filter((line) => line.target > 0 && cluster.has(line.target)).map((line) => line.target);
+                if (roots.length > 0) frames.push({ roots, direction: group[0]?.direction ?? 'LR' });
             }
         }
         return frames;
@@ -2503,10 +2937,13 @@ export class MarkdagView {
     // 重ねた要素を今の相手の位置へ置く。相手の矩形は描いてある要素から読むので、描画とパンとズームのあとに呼ぶ
     private placeOverlays(entries: readonly OverlayEntry[] = this.overlays): void {
         if (entries.length === 0) return;
+        const isOver = this.watchDocument();
         this.whilePlacing(() => {
             const context: OverlayContext = { space: this.clientSpace(), visible: this.visibleIds(), k: zoomTransform(this.viewport).k };
-            for (const entry of entries) this.placeOverlay(entry, context);
+            for (const entry of entries) if (!isOver()) this.placeOverlay(entry, context);
         });
+        // 重ねた要素か、置き場の範囲を答える関数が文書を替えたら、途中まで前の文書で決めた位置なので、替わった図に合わせて置き直す
+        if (isOver() && !this.destroyed) this.placeOverlays();
     }
 
     private placeOverlay(entry: OverlayEntry, context: OverlayContext): void {
@@ -2914,7 +3351,13 @@ export class MarkdagView {
 
     // 箱の大きさが前の配置のときから変わっていれば、配置をやり直す。画像が届いただけで、まだ届く画像があるなら、静かになるまで待つ
     private checkSizes(): void {
-        if (this.nodeLayer.querySelector('img') === null) {
+        const isOver = this.watchDocument();
+        if (this.syncDrawnDiff()) {
+            // 印を付けた所でアプリのコードが別の文書に替えていれば、配置は替えた側が済ませている
+            if (!isOver()) this.update(this.options.animate);
+            return;
+        }
+        if (this.measuredLayers().every((layer) => layer.querySelector('img') === null)) {
             this.applySizes();
             return;
         }
@@ -2944,7 +3387,7 @@ export class MarkdagView {
         // 今の大きさは前の配置のときと同じ。待っている間に見た大きさを忘れ、届いた画像を覚えて、次の変化を今の状態と比べる
         if (this.imageHold !== null) {
             this.seenSizes.clear();
-            this.lookAtImages(this.visibleIds());
+            this.lookAtImages(this.measuredIds());
         }
         this.endImageHold();
     }
@@ -2971,10 +3414,25 @@ export class MarkdagView {
         return visible;
     }
 
+    // 配置に大きさを使う要素の番号 (見えているノードと、図に出している残像)、その箱、箱を持つ層
+    private measuredIds(): Set<number> {
+        const ids = this.visibleIds();
+        for (const id of this.ghosts?.shown ?? []) ids.add(id);
+        return ids;
+    }
+
+    private boxOf(id: number): HTMLElement | undefined {
+        return this.boxes.get(id) ?? this.ghosts?.boxOf(id);
+    }
+
+    private measuredLayers(): HTMLElement[] {
+        return this.ghosts === null ? [this.nodeLayer] : [this.nodeLayer, this.ghosts.element];
+    }
+
     private sizesChanged(): boolean {
         const animated = this.animatedBoxes();
-        return [...this.visibleIds()].some((id) => {
-            const box = this.boxes.get(id);
+        return [...this.measuredIds()].some((id) => {
+            const box = this.boxOf(id);
             return box !== undefined && this.lastSizes.get(id) !== this.sizeOf(box, animated).join('x');
         });
     }
@@ -2982,12 +3440,12 @@ export class MarkdagView {
     // 箱の大きさを、前の配置のとき (changed) と、前に確かめたとき (grown) と比べ、今の大きさを覚える。
     // byImages は、前に確かめたときから変わった箱の全部に、その間に届いた画像があるか。remaining は、まだ届く画像があるか
     private compareSizes(): { changed: boolean; grown: boolean; byImages: boolean; remaining: boolean } {
-        const visible = this.visibleIds();
-        const { arrived, remaining } = this.lookAtImages(visible);
+        const measured = this.measuredIds();
+        const { arrived, remaining } = this.lookAtImages(measured);
         const animated = this.animatedBoxes();
         const result = { changed: false, grown: false, byImages: true, remaining };
-        for (const id of visible) {
-            const box = this.boxes.get(id);
+        for (const id of measured) {
+            const box = this.boxOf(id);
             if (!box) continue;
             const size = this.sizeOf(box, animated).join('x');
             const last = this.lastSizes.get(id);
@@ -3006,8 +3464,9 @@ export class MarkdagView {
     private lookAtImages(visible: ReadonlySet<number>): { arrived: Set<number>; remaining: boolean } {
         const arrived = new Set<number>();
         let remaining = false;
-        for (const image of this.nodeLayer.querySelectorAll('img')) {
-            const id = Number(image.closest<HTMLElement>('.mdag-node')?.dataset.id);
+        for (const image of this.measuredLayers().flatMap((layer) => [...layer.querySelectorAll('img')])) {
+            const element = image.closest<HTMLElement>('.mdag-node');
+            const id = (element && this.ghosts?.idOf(element)) ?? Number(element?.dataset.id);
             if (!visible.has(id)) continue;
             const known = image.complete || image.naturalWidth > 0;
             const size = `${image.offsetWidth}x${image.offsetHeight}`;
@@ -3022,9 +3481,9 @@ export class MarkdagView {
     // CSS の animation か transition が動いている要素を含むノードの箱
     private animatedBoxes(): Set<Element> {
         const boxes = new Set<Element>();
-        for (const animation of this.nodeLayer.getAnimations({ subtree: true })) {
+        for (const animation of this.measuredLayers().flatMap((layer) => layer.getAnimations({ subtree: true }))) {
             const box = animation.effect instanceof KeyframeEffect ? animation.effect.target?.closest('.mdag-box') : null;
-            if (box) boxes.add(box);
+            if (box && !(this.drawnDiff !== null && isDiffMotion(animation))) boxes.add(box);
         }
         return boxes;
     }
@@ -3064,25 +3523,23 @@ export class MarkdagView {
         box.className = 'mdag-box';
         box.addEventListener('pointerdown', (event) => this.hooks.onNodePointerDown?.(node, event), { capture: true });
 
-        const groupIds = model?.groupsOf.get(node.id) ?? [];
-        const defs = groupIds.flatMap((id) => model?.groups.find((group) => group.id === id) ?? []);
-        const colored = defs.filter((group) => group.color !== null);
-        if (colored.length > 0) {
-            const bands = document.createElement('span');
-            bands.className = 'mdag-bands';
-            for (const group of colored) {
-                const band = document.createElement('i');
-                band.style.background = group.color ?? '';
-                band.title = group.label;
-                bands.append(band);
-            }
-            box.append(bands);
-        }
+        // ノードの中のカスタム要素は、中身を入れた所と、差分の印を付けた所で動く。そこで文書が替わったら、この要素は前の文書のもの。
+        // 印は、替わった文書のものを付けないよう、中身を入れたあとに見てから控える
+        const isOver = this.watchDocument();
         const content = document.createElement('div');
         content.className = 'mdag-content';
         content.innerHTML = withIconMarks(node.html, this.iconContext());
+        if (isOver()) return element;
+        // 薄れている間に初めて描くノードには、差分の印を付けない
+        const marks = this.diff.shown === null ? null : this.marks;
+        const bands = model && groupBands(model, node.id);
+        if (bands) box.append(bands);
+        marks?.bands(node.id, box);
+        const held = marks?.content(node, content) ?? [];
+        marks?.node(node.id, element, content);
         if (node.task) wrapTaskLabel(content);
-        wrapEmoji(content);
+        marks?.milestone(node.id, content);
+        for (const part of [content, ...held]) wrapEmoji(part);
         // ノードの中の操作が、パンやダブルクリックでのズームにならないようにする
         for (const type of ['pointerdown', 'mousedown', 'touchstart', 'dblclick']) content.addEventListener(type, this.shieldContent);
         // チェックボックスは、箱だけでなく文字をクリックしても切り替わるようにする
@@ -3095,17 +3552,13 @@ export class MarkdagView {
         // 配置もそのぶん広がる。タスクのノードでは、詳細の文のクリックも内容のクリックとして、タスクの切り替えになる
         box.append(content);
         // 色のないグループは、文字のラベルで常に見せる
-        const groupText = model ? groupTextOf(model, node.id) : '';
-        if (groupText !== '') {
-            const groupLabels = document.createElement('span');
-            groupLabels.className = 'mdag-labels';
-            groupLabels.textContent = groupText;
-            wrapEmoji(groupLabels);
-            box.append(groupLabels);
-        }
+        const labels = model && groupLabels(model, node.id);
+        if (labels) box.append(labels);
+        marks?.labels(node.id, box);
+        for (const line of box.querySelectorAll<HTMLElement>(':scope > .mdag-labels')) wrapEmoji(line);
         // タグは本文に書いたとおりに見せる。always ならノードの中、hover と click なら詳細と同じ吹き出しの中 (どちらに出すかは CSS が決める)
-        const tags = model?.tagsOf.get(node.id) ?? [];
-        if (tags.length > 0) {
+        const hasTags = (model?.tagsOf.get(node.id)?.length ?? 0) > 0;
+        if (hasTags) {
             element.dataset.hasTags = '';
             const tagLabels = document.createElement('span');
             tagLabels.className = 'mdag-tags';
@@ -3113,46 +3566,84 @@ export class MarkdagView {
             this.listenTagClicks(tagLabels, () => node, 'node');
             box.append(tagLabels);
         }
+        if (marks) this.addGoneParts(node, element, box, marks);
         if (node.details !== null) element.dataset.hasDetails = '';
-        if (node.details !== null || tags.length > 0) {
-            // 詳細とタグはノードには表示せず、印だけを出す。ノードに重ねると吹き出しを出し、印のクリックで出したままにする。
-            // 印を出すかどうかは、見せ方に合わせて CSS が決める
-            const mark = document.createElement('button');
-            mark.type = 'button';
-            mark.className = 'mdag-note-mark';
-            mark.setAttribute('aria-label', '詳細を表示');
-            for (const type of ['pointerdown', 'mousedown', 'touchstart', 'dblclick']) mark.addEventListener(type, stop);
-            mark.addEventListener('click', () => {
-                if (this.popoverPinned && this.popoverNode === node) this.hidePopover();
-                else if (this.hasPopoverBody(node)) this.showPopover(node, true);
-            });
-            box.append(mark);
-            box.addEventListener('pointerenter', (event) => {
-                if (this.popoverPinned || this.popoverTriggerOf(node) !== 'hover' || !this.hasPopoverBody(node)) return;
-                // 検索で図が動き、止まっているポインタの下へ来ただけのノードは、見る人が指したものとしない
-                if (this.searchListener?.isOpen && this.isPointerStill(event)) return;
-                window.clearTimeout(this.popoverTimer);
-                this.popoverTimer = window.setTimeout(() => this.showPopover(node, false), 250);
-            });
-            box.addEventListener('pointerleave', () => this.scheduleHidePopover());
-        }
+        if (node.details !== null || hasTags) this.addPopoverTrigger(node, box);
         const badge = document.createElement('span');
         badge.className = 'mdag-id';
         badge.textContent = `#${node.id}`;
         element.append(badge);
+        if (isOver()) return element;
 
         // 飾りの受け口が図を片付けることがあるので、監視はその前に始める (片付けが監視を止めたあとに始めると、残り続ける)
         this.observer.observe(box);
-        const { parsed } = this;
         this.applyDecoration(node, element, box);
         // 飾りの受け口が文書を替えたら、この要素は前の文書のもの。新しい文書の同じ番号のノードとして控えない
-        if (this.parsed !== parsed) return element;
+        if (isOver()) return element;
         this.restoreChecks(node.id, box);
         outer.append(box);
         element.append(outer);
         this.elements.set(node.id, element);
         this.boxes.set(node.id, box);
         return element;
+    }
+
+    // 詳細が丸ごと消えたか、付いていたタグが全部消えたノードを、差分を出している間だけ、それらのあるノードとして扱う。
+    // 消えたタグだけの行を足し、今の詳細もタグもないノードなら、吹き出しも開けるようにする
+    private addGoneParts(node: OutlineNode, element: HTMLElement, box: HTMLElement, marks: NodeMarks): void {
+        const gone = this.goneParts(node);
+        if (gone.length === 0) return;
+        if (gone.includes('details')) {
+            element.dataset.hasDetails = 'gone';
+            marks.onEnd(() => delete element.dataset.hasDetails);
+        }
+        if (gone.includes('tags')) {
+            element.dataset.hasTags = 'gone';
+            const line = document.createElement('span');
+            line.className = 'mdag-tags';
+            line.dataset.diffOnly = '';
+            this.fillTags(line, node.id);
+            box.append(line);
+            marks.onEnd(() => {
+                delete element.dataset.hasTags;
+                line.remove();
+            });
+        }
+        if (node.details === null && this.tagCount(node) === 0) marks.onEnd(this.addPopoverTrigger(node, box));
+    }
+
+    // 詳細とタグはノードには表示せず、印だけを出す。ノードに重ねると吹き出しを出し、印のクリックで出したままにする。
+    // 印を出すかどうかは、見せ方に合わせて CSS が決める。返す関数は、足したものを外す
+    private addPopoverTrigger(node: OutlineNode, box: HTMLElement): () => void {
+        const mark = document.createElement('button');
+        mark.type = 'button';
+        mark.className = 'mdag-note-mark';
+        mark.setAttribute('aria-label', '詳細を表示');
+        for (const type of ['pointerdown', 'mousedown', 'touchstart', 'dblclick']) mark.addEventListener(type, stop);
+        mark.addEventListener('click', () => {
+            if (this.popoverPinned && this.popoverNode === node) this.hidePopover();
+            else if (this.opensPopover(node)) this.showPopover(node, true);
+        });
+        box.append(mark);
+        const enter = (event: PointerEvent): void => {
+            if (this.popoverPinned || this.popoverTriggerOf(node) !== 'hover' || !this.opensPopover(node)) return;
+            // 検索で図が動き、止まっているポインタの下へ来ただけのノードは、見る人が指したものとしない
+            if (this.searchListener?.isOpen && this.isPointerStill(event)) return;
+            window.clearTimeout(this.popoverTimer);
+            this.popoverTimer = window.setTimeout(() => {
+                // 待っている間に既読か見せ方の切り替えで出すものがなくなったら、前のノードの吹き出しだけを閉じる (重ねたときに、閉じる待ちを取り消している)
+                if (this.opensPopover(node)) this.showPopover(node, false);
+                else this.hidePopover();
+            }, 250);
+        };
+        const leave = (): void => this.scheduleHidePopover();
+        box.addEventListener('pointerenter', enter);
+        box.addEventListener('pointerleave', leave);
+        return () => {
+            mark.remove();
+            box.removeEventListener('pointerenter', enter);
+            box.removeEventListener('pointerleave', leave);
+        };
     }
 
     // ノードの文字の上の押下とダブルクリックを、図の領域 (パンとズーム) へ伝えない。
@@ -3166,7 +3657,7 @@ export class MarkdagView {
     // 文書を差し替えても置き場は残る (同じ ref をもう一度解決しなくてよい)
     setIconSvg(ref: string, svg: string | null): void {
         if (this.destroyed) return;
-        if (!this.iconSvgs.set(ref, svg)) return;
+        if (!this.iconSvgs.set(ref, svg) || this.logos.get(ref) !== undefined) return;
         this.redrawLogos(ref);
         // 図の外でロゴを出す側 (凡例のパネルなど) が、描き直したあとの置き場から引き直せるように知らせる
         this.hooks.onIconSvg?.(ref);
@@ -3188,11 +3679,14 @@ export class MarkdagView {
 
     // その ref のロゴを使う所 (ノード、開いている吹き出し、枠、凡例) を、今の置き場の中身で描き直す
     private redrawLogos(ref: string): void {
+        const { model, marks } = this;
         const context = this.iconContext();
-        if (!context || !this.model) return;
+        if (!model || (!context && !marks)) return;
+        const uses = (node: OutlineNode): boolean =>
+            (context !== null && nodeIconRefs(node, model.tagsOf.get(node.id) ?? [], model).has(ref)) || (marks?.usesLogo(node.id, ref) ?? false);
         for (const [id, element] of this.elements) {
             const node = this.nodes[id - 1];
-            if (!node || !nodeIconRefs(node, this.model.tagsOf.get(id) ?? [], this.model).has(ref)) continue;
+            if (!node || !uses(node)) continue;
             this.redrawIconMarks(element.querySelectorAll<HTMLElement>('.mdag-content .mdag-icon[data-icon]'), context);
             const tagLabels = element.querySelector<HTMLElement>('.mdag-tags');
             if (tagLabels) this.fillTags(tagLabels, id);
@@ -3200,7 +3694,7 @@ export class MarkdagView {
         // 開いている吹き出しも、同じくその場で差し替える (作り直すと beforeDetailsShow / onDetailsShow がもう一度呼ばれるため)。
         // node.html は詳細の引用ブロックも含むので、nodeIconRefs で詳細の ref も拾える
         const shown = this.popoverNode;
-        if (shown && !this.popover.hidden && nodeIconRefs(shown, this.model.tagsOf.get(shown.id) ?? [], this.model).has(ref)) {
+        if (shown && !this.popover.hidden && uses(shown)) {
             const marks = [...this.popover.querySelectorAll<HTMLElement>('.mdag-details .mdag-icon[data-icon]')].filter((mark) => !mark.closest('.mdag-popover-tags'));
             this.redrawIconMarks(marks, context);
             const line = this.popover.querySelector<HTMLElement>('.mdag-popover-tags');
@@ -3208,8 +3702,10 @@ export class MarkdagView {
             // ロゴが入ると吹き出しの大きさが変わるので置き直す。下に入りきらなくなると開いたまま上へ跳ぶが、それでよいとしている
             this.positionPopover();
         }
+        this.ghosts?.redrawLogo(ref);
+        this.showMotion(this.displayed, this.animation === 0);
         // 枠と凡例は、そのロゴを使うグループがあるときだけ作り直す。枠は今表示している位置で描き直す
-        if (groupIconRefs(this.model).has(ref)) {
+        if (groupIconRefs(model).has(ref)) {
             this.syncLegend();
             this.drawFrames(this.displayed);
             this.drawGround(this.displayed);
@@ -3220,9 +3716,12 @@ export class MarkdagView {
         this.askRepaint();
     }
 
-    // 本文の印 (と、前に描いたロゴ) を、今の置き場の中身で描き直す
-    private redrawIconMarks(marks: Iterable<HTMLElement>, context: IconRenderContext): void {
-        for (const mark of marks) mark.outerHTML = iconMarkHtml(mark.dataset.icon ?? '', context);
+    // 本文の印 (と、前に描いたロゴ) を、今の置き場の中身で描き直す。差分で消えた中身のロゴは、前のドキュメントの絵にする
+    private redrawIconMarks(marks: Iterable<HTMLElement>, context: IconRenderContext | null): void {
+        for (const mark of marks) {
+            const used = this.marks === null || mark.closest('[data-diff-only]') === null ? context : this.marks.baseIcons;
+            if (used) redrawIconMark(mark, used);
+        }
     }
 
     // ロゴを引く文脈。markdag.icons も、ロゴの対応のあるタグのキーも、icon を書いたグループもない文書では null (今までどおり文字だけで描く)
@@ -3231,7 +3730,13 @@ export class MarkdagView {
         if (!model) return null;
         const used = model.icons.aliases.size > 0 || model.tagKeys.some((def) => def.icon !== undefined || def.icons !== undefined) || model.groups.some((group) => group.icon !== undefined);
         if (!used) return null;
-        return { icons: model.icons, svgOf: (ref) => this.iconSvgs.get(ref) };
+        return {
+            icons: model.icons,
+            svgOf: (ref) => {
+                const given = this.logos.get(ref);
+                return given === undefined ? this.iconSvgs.get(ref) : given;
+            },
+        };
     }
 
     // タグは書いたとおりの文字で見せ、引けたロゴがあればその前に置く。ロゴがなければ文字だけ (textContent)。
@@ -3254,18 +3759,25 @@ export class MarkdagView {
             if ('html' in content) tagLabels.innerHTML = content.html;
             else tagLabels.textContent = content.text;
         }
+        this.marks?.tags(tagLabels, id);
         wrapEmoji(tagLabels);
     }
 
     // 描いてあるタグ (ノードの中と、開いている吹き出しの中) を、今の interaction の分け方で作り直す
     private refillTags(): void {
+        for (const { line, id } of this.tagLines()) this.fillTags(line, id);
+    }
+
+    private tagLines(): Array<{ line: HTMLElement; id: number }> {
+        const lines: Array<{ line: HTMLElement; id: number }> = [];
         for (const [id, box] of this.boxes) {
             const line = box.querySelector<HTMLElement>(':scope > .mdag-tags');
-            if (line) this.fillTags(line, id);
+            if (line) lines.push({ line, id });
         }
         const shown = this.popoverNode;
         const line = shown && !this.popover.hidden ? this.popover.querySelector<HTMLElement>('.mdag-popover-tags') : null;
-        if (shown && line) this.fillTags(line, shown.id);
+        if (shown && line) lines.push({ line, id: shown.id });
+        return lines;
     }
 
     // タグの要素のクリックを onTagClick で知らせる (タグが要素に分かれるのは GUI 編集のときだけ)。
@@ -3286,11 +3798,15 @@ export class MarkdagView {
 
     // 飾りを付け直す。フックの外の状態が変わって、返す飾りが変わったときに呼ぶ
     refreshDecorations(): void {
+        const isOver = this.watchDocument();
         for (const [id, element] of this.elements) {
             const node = this.nodes[id - 1];
             const box = this.boxes.get(id);
             if (node && box) this.applyDecoration(node, element, box);
+            // 飾りの受け口が文書を替えたら、新しい要素の飾りは、作ったときに聞き終えている
+            if (isOver()) return;
         }
+        this.showMotion(this.displayed, this.animation === 0);
         this.scheduleUpdate();
     }
 
@@ -3299,10 +3815,10 @@ export class MarkdagView {
         const previous = this.decorations.get(node.id);
         if (previous?.className) element.classList.remove(...previous.className.split(/\s+/).filter(Boolean));
         box.querySelector(':scope > .mdag-badge')?.remove();
-        const { parsed } = this;
+        const isOver = this.watchDocument();
         const decoration = this.hooks.decorateNode?.(node) ?? null;
         // 受け口が文書を替えたら、控えはもう新しい文書のもの。前の文書のノードの飾りを入れない
-        if (this.parsed !== parsed) return;
+        if (isOver()) return;
         this.decorations.delete(node.id);
         if (decoration === null) {
             box.removeAttribute('title');
@@ -3372,20 +3888,52 @@ export class MarkdagView {
         return this.detailsModeOf(node) === 'hover' || this.tagModeOf(node) === 'hover' ? 'hover' : 'click';
     }
 
-    // 吹き出しに入れる詳細があるか (ノードの中に開くのでも、出さないのでもないとき)
+    // 詳細かタグを吹き出しに入れる見せ方か (ノードの中に出すのでも、出さないのでもないとき)。タグは、詳細を中に開くノードではいつも中に出す
+    private usesPopover(node: OutlineNode, part: PopoverPart): boolean {
+        const [details, tags] = [this.detailsModeOf(node), this.tagModeOf(node)];
+        return part === 'details' ? details === 'hover' || details === 'click' : (tags === 'hover' || tags === 'click') && details !== 'always';
+    }
+
+    private tagCount(node: OutlineNode): number {
+        return this.model?.tagsOf.get(node.id)?.length ?? 0;
+    }
+
     private detailsInPopover(node: OutlineNode): boolean {
-        const mode = this.detailsModeOf(node);
-        return node.details !== null && (mode === 'hover' || mode === 'click');
+        return node.details !== null && this.usesPopover(node, 'details');
     }
 
-    // ノードの中に出すのではなく吹き出しに入れるタグがあるか (印を出すかの判断にも使う)
+    // 吹き出しに入れるタグがあるか (印を出すかの判断にも使う)
     private tagsInPopover(node: OutlineNode): boolean {
-        const mode = this.tagModeOf(node);
-        return (mode === 'hover' || mode === 'click') && this.detailsModeOf(node) !== 'always' && (this.model?.tagsOf.get(node.id)?.length ?? 0) > 0;
+        return this.usesPopover(node, 'tags') && this.tagCount(node) > 0;
     }
 
+    // 開いている吹き出しを、開いたままにできるか
     private hasPopoverBody(node: OutlineNode): boolean {
-        return this.detailsInPopover(node) || this.tagsInPopover(node);
+        return this.detailsInPopover(node) || this.tagsInPopover(node) || this.goneInPopover(node).length > 0;
+    }
+
+    // 吹き出しを新しく開けるか
+    private opensPopover(node: OutlineNode): boolean {
+        return this.detailsInPopover(node) || this.tagsInPopover(node) || this.goneToOpen(node).length > 0;
+    }
+
+    // 差分で、前にはあって、今のノードにはもう 1 つもないもの: 丸ごと消えた詳細と、全部消えたタグ
+    private goneParts(node: OutlineNode): PopoverPart[] {
+        const { details, tags } = this.diff.nodeOf(node.id) ?? {};
+        return [
+            ...(node.details === null && details && hasDrawnContent(details.content) ? (['details'] as const) : []),
+            ...(this.tagCount(node) === 0 && tags && tags.length > 0 ? (['tags'] as const) : []),
+        ];
+    }
+
+    // そのうち、吹き出しで見せるもの。薄れている間も、開いている吹き出しには残っている
+    private goneInPopover(node: OutlineNode): PopoverPart[] {
+        return this.goneParts(node).filter((part) => this.usesPopover(node, part));
+    }
+
+    // そのうち、これから開く吹き出しに入れるもの。薄れ始めたら、すぐ消えるので入れない
+    private goneToOpen(node: OutlineNode): PopoverPart[] {
+        return this.diff.shown === null ? [] : this.goneInPopover(node);
     }
 
     // 見せ方は CSS で切り替える。always ではノードの中の詳細を表示し、印と吹き出しは使わない。タグも同じ仕組みで出し分ける。
@@ -3397,6 +3945,7 @@ export class MarkdagView {
             const node = this.nodes[id - 1];
             if (node) this.applyNodeModes(node, element);
         }
+        this.ghosts?.refreshModes();
         if (this.popoverNode && !this.hasPopoverBody(this.popoverNode)) this.hidePopover();
     }
 
@@ -3405,8 +3954,12 @@ export class MarkdagView {
         element.dataset.tags = this.tagModeOf(node);
     }
 
-    private showPopover(node: OutlineNode, pinned: boolean, byUser = true): void {
+    // isDropped は、図の差し替えが出し直すときに、問い合わせの中で文書が替わったかを見る関数
+    private showPopover(node: OutlineNode, pinned: boolean, byUser = true, isDropped: () => boolean = () => false): void {
+        // 差し替えで前の図を片付けている間は、開かない (消える図のノードなので、開くと前の中身が新しい図に残る)
+        if (this.unfinished !== null && this.unfinished.stage !== 'received') return;
         if (this.hooks.beforeDetailsShow?.(node, pinned, byUser) === false) return;
+        if (isDropped()) return;
         window.clearTimeout(this.popoverTimer);
         this.releasePopoverHeight();
         if (this.popoverNode) this.elements.get(this.popoverNode.id)?.removeAttribute('data-pinned');
@@ -3414,18 +3967,45 @@ export class MarkdagView {
         this.popoverPinned = pinned;
         this.popoverByUser = byUser;
         this.elements.get(node.id)?.toggleAttribute('data-pinned', pinned);
+        const turn = (this.popoverTurn += 1);
+        // 前の中身か新しい中身のカスタム要素が、吹き出しを閉じたか、もう 1 度開いた (同じノードを開き直したときと、文書を替えて閉じたときを含む)。
+        // どれも、あとからのほうを残す
+        const isGone = (): boolean => this.popoverTurn !== turn;
+        this.clearPopoverMarks();
         // 開いて表示する場合の詳細と同じ要素を入れて、見た目をそろえる。タグも詳細の一部として、そのあとに並べる
         const body = document.createElement('div');
         body.className = 'mdag-details mdag-content';
         // 詳細の :alias: とタグの行のロゴは、ノードの中と同じ描き方で、ここで入れる (引けないものは文字のまま)
         body.innerHTML = this.detailsInPopover(node) ? withIconMarks(node.details ?? '', this.iconContext()) : '';
-        if (this.tagsInPopover(node)) {
+        if (isGone()) return;
+        const { marks } = this;
+        const gone = this.goneToOpen(node);
+        const undos: Array<() => void> = [];
+        this.popoverUndo = () => runAll(undos.splice(0));
+        if (marks !== null && (this.detailsInPopover(node) || gone.includes('details'))) {
+            const undoDetails = marks.popover(body, node);
+            if (undoDetails) undos.push(undoDetails);
+            marks.popoverLogos(node.id, body);
+            undos.push(() => marks.clear(body));
+        }
+        const isLost = gone.includes('tags');
+        if (isLost || this.tagsInPopover(node)) {
             const line = document.createElement('p');
             line.className = 'mdag-popover-tags';
             this.fillTags(line, node.id);
             body.append(line);
+            if (marks !== null) undos.push(() => marks.clear(line));
+            if (isLost) {
+                line.dataset.diffOnly = '';
+                undos.push(() => line.remove());
+            }
         }
-        this.popover.replaceChildren(body);
+        if (isGone()) return;
+        // 前の中身を外す所でもアプリのコードが動くので、入れる前にもう 1 度見る (替えたあとの吹き出しの中身と並べない)
+        removeChildren(this.popover);
+        if (isGone()) return;
+        this.popover.append(body);
+        if (isGone()) return;
         // どのノードの吹き出しかを要素にも示す (見た目と操作は変えない)
         this.popover.dataset.id = String(node.id);
         this.popover.hidden = false;
@@ -3441,16 +4021,34 @@ export class MarkdagView {
     }
 
     private hidePopover(): void {
+        const isOver = this.watchDocument();
         window.clearTimeout(this.popoverTimer);
+        const closed = this.closePopover();
+        // 閉じる途中で別の吹き出しが開いたら、開いたままの切り替えと同じで、閉じたことは知らせない
+        if (closed && !isOver() && this.popoverNode === null) this.hooks.onDetailsHide?.(closed.node, closed.pinned);
+    }
+
+    // 吹き出しを閉じて、閉じたものを返す (開いていなければ null)。外へは知らせない。
+    // 別のノードに重ねて開くのを待っている途中なら、その待ちは続ける (差分が消えて閉じるときに、移った先を開くため)
+    private closePopover(): { node: OutlineNode; pinned: boolean } | null {
         const shown = this.popoverNode;
         const pinned = this.popoverPinned;
         if (shown) this.elements.get(shown.id)?.removeAttribute('data-pinned');
         this.popoverNode = null;
         this.popoverPinned = false;
+        this.popoverTurn += 1;
         this.popover.hidden = true;
         this.popover.removeAttribute('data-id');
         this.releasePopoverHeight();
-        if (shown) this.hooks.onDetailsHide?.(shown, pinned);
+        // 中身は次に開くまで残るので、差分の印は閉じるときに外す (中のカスタム要素が動くので、閉じ終えてから外す)
+        this.clearPopoverMarks();
+        return shown && { node: shown, pinned };
+    }
+
+    private clearPopoverMarks(): void {
+        const undo = this.popoverUndo;
+        this.popoverUndo = null;
+        undo?.();
     }
 
     // 検索が長い吹き出しに付けた高さの上限を外す
@@ -3482,40 +4080,40 @@ export class MarkdagView {
 
     // dropped は、文書の差し替えが先に外した選択。配置でなくなった選択と一緒に、ここで外へ知らせる
     private update(animate: boolean, dropped: DroppedChoice = { edge: null, group: null }): void {
-        if (this.destroyed) return;
+        // 前のノードを外している途中は、描くものがない (描くと、外したノードが戻る)
+        if (this.destroyed || this.unfinished?.stage === 'emptied') return;
         // どの理由の配置も今の大きさを読むので、待ちはここで終わる。受け口を呼ぶ前に終えて、その中の操作がもう一度配置しないようにする
         this.endImageHold();
-        const { model, parsed } = this;
+        const { model } = this;
         if (!model || this.nodes.length === 0) return this.announceDropped(dropped);
+        const isOver = this.watchDocument();
         if (this.popoverNode && !this.visibleIds().has(this.popoverNode.id)) this.hidePopover();
-        const isOver = (): boolean => this.destroyed || this.parsed !== parsed;
         // 閉じた知らせの受け口が、図を片付けたか、文書を替えた。枝を開閉しただけなら、替わった開閉で続ける
         if (isOver()) return;
+        this.syncDrawnDiff();
+        if (isOver()) return this.announceDropped(dropped);
         const visible = this.visibleIds();
-        let previous: Element | null = null;
-        for (const node of this.nodes) {
-            const shown = visible.has(node.id);
-            const element: HTMLElement | undefined = shown ? this.ensureElement(node) : this.elements.get(node.id);
-            if (isOver()) break;
-            if (!element) continue;
-            element.style.display = shown ? '' : 'none';
-            if (!shown) for (const media of element.querySelectorAll<HTMLMediaElement>('video, audio')) media.pause();
-            // 次のノードの飾りの受け口が、ここまでのノードをページから探せるように、作るたびに入れる
-            placeAfter(this.nodeLayer, previous, element);
-            if (isOver()) break;
-            previous = element;
-        }
+        this.arrangeElements(visible, isOver);
         // 要素を作って入れる途中のアプリのコード (飾りの受け口、ノードの中のカスタム要素) が、図を片付けたか、文書を替えた。
         // 描くのは替えた側が済ませている
         if (isOver()) return this.announceDropped(dropped);
 
+        const override = this.options.layoutOverride;
+        const { part } = this.diff;
+        // 差分の短い文字は、箱の大きさに入るので、測る前に今の開閉に合わせる
+        const seen = part === null ? null : this.seenOf(part);
+        const countedParents = (seen && this.marks?.showChips(seen, this.boxes)) ?? new Set<number>();
+        const ghosts = seen && this.showGhosts(seen, override === null);
         const animated = this.animatedBoxes();
+        const measure = (id: number, box: HTMLElement | undefined): [number, number] => {
+            const [width, height] = box ? this.sizeOf(box, animated) : [0, 0];
+            if (box) this.lastSizes.set(id, `${width}x${height}`);
+            return [width, height];
+        };
         const input: LayoutInput = {
             name: 'view',
             nodes: this.nodes.map((node) => {
-                const box = visible.has(node.id) ? this.boxes.get(node.id) : undefined;
-                const [width, height] = box ? this.sizeOf(box, animated) : [0, 0];
-                if (box) this.lastSizes.set(node.id, `${width}x${height}`);
+                const [width, height] = measure(node.id, visible.has(node.id) ? this.boxes.get(node.id) : undefined);
                 return { id: node.id, label: node.refText, width, height, groups: node.groups };
             }),
             treeEdges: this.nodes.flatMap((node) => (node.parent === null ? [] : [{ source: node.parent, target: node.id }])),
@@ -3525,25 +4123,36 @@ export class MarkdagView {
         };
 
         this.seenSizes.clear();
-        this.lookAtImages(visible);
+        this.lookAtImages(this.measuredIds());
 
         const started = performance.now();
-        const override = this.options.layoutOverride;
         let graph: VisibleGraph;
+        this.ghostEdges = [];
         if (override === null) {
             // 射影、枠のまとまり、枠の配置は Rust が 1 回の呼び出しで行う。まとまりにできる枠は箱として 1 回で置く。
             // まとまりにできない枠があるときだけ、前回の張り出しのぶんだけ間隔を空けて上限の回数まで配置し直し、入り込みの一番少ない回を採る
-            const result = layoutDocument(input, model, model.direction === undefined ? {} : { direction: model.direction });
+            const options = model.direction === undefined ? {} : { direction: model.direction };
+            const withGhosts = ghosts && layoutWithGhosts(input, model, options, ghosts.placed, { shown: ghosts.shown, sizeOf: ({ id }) => measure(id, ghosts.boxOf(id)) });
+            const result = withGhosts?.layout ?? layoutDocument(input, model, options);
             graph = result.graph;
+            this.layoutParents = withGhosts?.layoutParent ?? graph.layoutParent;
+            this.ghostEdges = withGhosts?.ghostEdges ?? [];
             this.frames = result.frames;
             this.targets = result.rects;
             this.gaps = result.gaps;
             this.edges = result.edges;
             this.takeDirected(result);
+            for (const under of withGhosts?.ghostUnderSiblings ?? []) {
+                const placed = this.ghostEdges[under.edge];
+                if (placed) this.underSiblings.set(placed, under);
+            }
             this.frameShifts = this.nodeDirections.size === 0 ? MarkdagView.shiftsOf(result.frames, result.rects) : new Map();
         } else {
             graph = project(input);
+            this.layoutParents = graph.layoutParent;
             const result = override(graph);
+            // 配置の関数の中で、図が片付いたか、文書が替わった。描くのは替えた側が済ませている
+            if (isOver()) return this.announceDropped(dropped);
             this.targets = result.rects;
             this.gaps = new Map();
             this.edges = result.edges;
@@ -3559,30 +4168,70 @@ export class MarkdagView {
         const layoutMs = performance.now() - started;
         this.graph = graph;
         this.dropMissingChoice(dropped);
+        if (seen) this.syncDiffLines(seen);
         this.syncEdgeElements();
-        this.syncControls(graph);
+        // 線の強調の目印を図を置いた要素に書いた所で、アプリのコードが別の配置を済ませていれば、開閉の丸はその配置のもの
+        if (!isOver() && this.graph === graph) this.syncControls(graph, countedParents);
 
         this.announceDropped(dropped);
         // 受け口が図を片付けたか、文書を替えた
-        if (this.destroyed || this.model !== model || this.parsed !== parsed) return;
+        if (isOver()) return;
+        // 外へは、ドキュメントのノードの分だけを渡す
+        const ownOnly = <T>(values: Map<number, T>): Map<number, T> => (ghosts === null ? values : new Map([...values].filter(([id]) => id > 0)));
         // 受け口の中で別の配置が済んでいれば、その配置を知らせたあとなので、前の配置は知らせない
         if (this.graph === graph) this.hooks.onLayout?.({
             totalNodes: this.nodes.length,
             visibleNodes: graph.nodes.length,
             layoutMs,
             excludedEdges: graph.edges.filter((edge) => edge.excludedFromLayout).length,
-            rects: this.targets,
+            rects: ownOnly(this.targets),
             edges: this.edges,
-            gaps: this.gaps,
+            gaps: ownOnly(this.gaps),
             graph,
         });
         // 受け口が図を片付けたか、文書を替えた
-        if (this.destroyed || this.model !== model || this.parsed !== parsed) return;
+        if (isOver()) return;
         // 受け口の中で別の配置が済んでいれば、動きと描き直しはそちらが始めている。動かさずに描く配置は、続けて測る操作があるので、
         // そちらの動きの途中なら動き終えた形にする
         if (this.graph !== graph && (animate || this.animation === 0)) return;
         this.animateToTargets(animate && override === null && this.displayed.size > 0);
         this.askRepaint();
+    }
+
+    // 見えているノードの要素を作り、全部を文書の順に並べる。途中で図が片付くか文書が替わったら (isOver) やめる
+    private arrangeElements(visible: ReadonlySet<number>, isOver: () => boolean): void {
+        let previous: Element | null = null;
+        for (const node of this.nodes) {
+            const shown = visible.has(node.id);
+            const element: HTMLElement | undefined = shown ? this.ensureElement(node) : this.elements.get(node.id);
+            if (isOver()) return;
+            if (!element) continue;
+            element.style.display = shown ? '' : 'none';
+            if (!shown) for (const media of element.querySelectorAll<HTMLMediaElement>('video, audio')) media.pause();
+            // 次のノードの飾りの受け口が、ここまでのノードをページから探せるように、作るたびに入れる
+            placeAfter(this.nodeLayer, previous, element);
+            if (isOver()) return;
+            previous = element;
+        }
+    }
+
+    private syncDiffLines(seen: VisibleDiff): void {
+        const keyed = (placed: PlacedEdge): { key: string; placed: PlacedEdge } => ({ key: this.edgeKey(placed), placed });
+        this.drawnDiff?.lines.sync({
+            seen,
+            edges: this.edges.map(keyed),
+            aggregates: this.aggregates,
+            ghostEdges: this.ghostEdges.filter(isTreeLine).map(keyed),
+            isPlaced: (id) => this.targets.has(id),
+        });
+    }
+
+    // 今の開閉で図に出す残像の要素を用意する。出す残像がなければ null
+    private showGhosts(seen: VisibleDiff, isPlaceable: boolean): GhostLayer | null {
+        const { ghosts } = this;
+        if (ghosts === null) return null;
+        ghosts.show(isPlaceable ? shownGhosts(ghosts.plan, seen) : new Set());
+        return ghosts.shown.size > 0 ? ghosts : null;
     }
 
     // 選んでいた線やグループが、今の配置と文書にあるとは限らない。なければ選択を解き、外した入れ物を dropped に足す。
@@ -3623,24 +4272,17 @@ export class MarkdagView {
         if (id === undefined) {
             id = `${this.markerPrefix}${this.markers.size}`;
             this.markers.set(color, id);
-            const marker = svgElement('marker', 'mdag-arrow');
-            marker.id = id;
-            marker.setAttribute('viewBox', '0 0 8 8');
-            marker.setAttribute('refX', '7');
-            marker.setAttribute('refY', '4');
-            // 既定の markerUnits は線の太さに比例するので、強調やホバーで矢じりまで大きくなる。
-            // 図の座標で固定して、太さ 1.6 の線に付いていたときと同じ大きさのままにする
-            marker.setAttribute('markerUnits', 'userSpaceOnUse');
-            marker.setAttribute('markerWidth', String(7 * 1.6));
-            marker.setAttribute('markerHeight', String(7 * 1.6));
-            marker.setAttribute('orient', 'auto');
-            const head = svgElement('path');
-            head.setAttribute('d', 'M0,0L8,4L0,8z');
-            head.style.fill = color;
-            marker.append(head);
+            const marker = arrowMarker(id);
+            for (const head of marker.querySelectorAll('path')) head.style.fill = color;
             this.edgeLayer.prepend(marker);
         }
         return `url(#${id})`;
+    }
+
+    // 矢じりの参照。足した線では、差分の線の層にある矢じりを使う。色ごとの矢じりは、差分がなくなったあとと同じ番号になるように、使わなくても作る
+    private arrowFor(color: string, mark: EdgeMark | undefined): string {
+        const own = this.markerFor(color);
+        return mark === 'added' && this.drawnDiff && this.diff.shown !== null ? this.drawnDiff.lines.addedArrow : own;
     }
 
     // 線と集約の要素を、今の配置の線にそろえる。足りないものを作り、なくなったものを外してから、1 回で描いたときと同じ順に並べる
@@ -3684,7 +4326,9 @@ export class MarkdagView {
                 : (this.colorOf.get(aggregate ? aggregate.commonParent : isTree ? edge.target : edge.source) ?? NO_BRANCH_COLOR);
             path.style.stroke = color;
             path.style.strokeWidth = isTree ? String(LAYOUT_DEFAULTS.lineWidth(this.nodes[edge.target - 1]?.depth ?? 1)) : '';
-            if (!isTree && !aggregate) path.setAttribute('marker-end', this.markerFor(color));
+            const mark = this.drawnDiff?.lines.markOf(key);
+            setDiffMark(path, mark);
+            if (!isTree && !aggregate) path.setAttribute('marker-end', this.arrowFor(color, mark));
             else if (aggregate) path.removeAttribute('marker-end');
 
             const members = edge.memberRelationIndexes.length;
@@ -3695,6 +4339,7 @@ export class MarkdagView {
             if (elements.badge) {
                 elements.badge.style.fill = color;
                 elements.badge.textContent = members > 1 ? `×${members}` : '';
+                setDiffMark(elements.badge, mark);
             }
         }
         this.syncAggregateElements(pressable);
@@ -3765,7 +4410,9 @@ export class MarkdagView {
             elements.point.toggleAttribute('data-pressable', pressable);
             const color = this.colorOf.get(aggregate.commonParent) ?? NO_BRANCH_COLOR;
             elements.path.style.stroke = color;
-            elements.path.setAttribute('marker-end', this.markerFor(color));
+            const mark = this.drawnDiff?.lines.markOf(key);
+            for (const element of [elements.path, elements.point]) setDiffMark(element, mark);
+            elements.path.setAttribute('marker-end', this.arrowFor(color, mark));
             elements.point.style.fill = color;
         }
     }
@@ -3972,9 +4619,6 @@ export class MarkdagView {
         const dim = picked !== undefined || grouped;
         // 検索の間は、カーソルを重ねた線だけを濃くする
         const searchShade = (hovered: boolean): string => (hovered ? '1' : SEARCH_SHADE);
-        // 線を選んでいる間は図の要素にも示す。code の地をより透かして、強調した線を地の下でもたどれるようにするため (CSS が見る)。
-        // グループを選んだときは線を強調せず薄くするだけなので含めない
-        this.host.setAttribute('data-edge-selected', picked !== undefined ? '' : null);
         // 線を太くするのは、線を起点にしたときだけ。グループは範囲が広いので、薄くするだけにする
         this.thicken = anchor !== undefined;
         if (anchor) {
@@ -4018,6 +4662,7 @@ export class MarkdagView {
             const dimmed = hovered && this.thicken ? '0.45' : isTree ? '0.3' : '0.1';
             path.style.opacity = searching ? searchShade(hovered) : !dim ? '' : strong ? '1' : dimmed;
             path.style.strokeWidth = bold ? String(width) : isTree ? String(base) : '';
+            this.drawnDiff?.lines.widen(key, bold ? width : null);
             // 薄くした線の縁取りは、残した線を消してしまうので出さない
             if (casing) {
                 casing.style.opacity = (searching || (dim && !strong)) && !hovered ? '0' : '';
@@ -4033,6 +4678,7 @@ export class MarkdagView {
             const bold = this.thicken && (strong || hovered);
             path.style.opacity = searching ? searchShade(hovered) : !dim ? '' : strong ? '1' : hovered && this.thicken ? '0.45' : '0.1';
             path.style.strokeWidth = bold ? String(HIGHLIGHT_WIDTH) : '';
+            this.drawnDiff?.lines.widen(key, bold ? HIGHLIGHT_WIDTH : null);
             casing.style.opacity = (searching || (dim && !strong)) && !hovered ? '0' : '';
             casing.style.strokeWidth = bold ? String(HIGHLIGHT_WIDTH + 3.5) : '';
             point.style.opacity = path.style.opacity;
@@ -4040,6 +4686,14 @@ export class MarkdagView {
         }
         this.applyNodeHighlight();
         this.applyFrameHighlight();
+        // 線を選んでいる間は図の要素にも示す。code の地をより透かして、強調した線を地の下でもたどれるようにするため (CSS が見る)。
+        // グループを選んだときは線を強調せず薄くするだけなので含めない。
+        // 図を置いた要素の属性の変化でもアプリのコードが動くので最後に書き、そこで強調が付け直されていたら続けない
+        const turn = ++this.highlights;
+        this.host.setAttribute('data-edge-selected', picked !== undefined ? '' : null);
+        if (this.highlights !== turn) return;
+        // 差分の印は、選択と検索の強調に譲る。足した線は、強調の付く図の線のほうを見せる
+        this.host.setAttribute('data-diff-yield', this.drawnDiff !== null && (dim || searching) ? '' : null);
     }
 
     // 選んだグループ以外の枠を薄くする。枠は描き直しのたびに作り直すので、選択が変わったときにも付け直す。
@@ -4087,7 +4741,7 @@ export class MarkdagView {
         // 薄く表示するタスクの下線と円は、強調から外れたときと同じ濃さにする
         const shade = (id: number): string => {
             const node = this.nodes[id - 1];
-            if (!dim) return node && this.isDimmed(node) ? '0.3' : '';
+            if (!dim) return node && this.isDimmed(node) && !(this.diff.shown && this.diff.nodeOf(id)) ? '0.3' : '';
             return this.nodeLevels.has(id) ? '1' : touched.has(id) ? '0.45' : '0.3';
         };
         for (const underline of this.edgeLayer.querySelectorAll<SVGLineElement>('.mdag-underline')) {
@@ -4095,21 +4749,27 @@ export class MarkdagView {
             const base = LAYOUT_DEFAULTS.lineWidth(this.nodes[id - 1]?.depth ?? 1);
             underline.style.strokeWidth = String(bold(id) ? Math.max(HIGHLIGHT_WIDTH, base) : base);
             underline.style.opacity = matched ? SEARCH_SHADE : shade(id);
+            if (this.drawnDiff !== null) underline.toggleAttribute('data-selected', this.selection.has(id));
         }
         for (const circle of this.controlLayer.querySelectorAll<SVGCircleElement>('circle')) {
             const id = Number(circle.dataset.id);
             circle.style.strokeWidth = bold(id) ? String(HIGHLIGHT_WIDTH) : '';
             circle.style.opacity = shade(id);
+            if (this.drawnDiff !== null) circle.toggleAttribute('data-selected', this.selection.has(id));
         }
+        for (const layer of [this.drawnDiff?.pulses, this.drawnDiff?.copies]) layer?.followShade();
     }
 
-    private syncControls(graph: VisibleGraph): void {
+    // countedParents は、差分の件数を箱の終わりに出している、閉じた枝の親
+    private syncControls(graph: VisibleGraph, countedParents: ReadonlySet<number>): void {
         this.controlLayer.innerHTML = '';
         for (const node of graph.nodes) {
             const hidden = (this.childrenOf.get(node.id) ?? []).length;
             if (hidden === 0) continue;
             const circle = svgElement('circle', 'mdag-fold');
             circle.dataset.id = String(node.id);
+            const mark = countedParents.has(node.id) ? 'closed' : this.diffStatusOf(node.id);
+            if (mark !== undefined) circle.dataset.diff = mark;
             circle.setAttribute('r', String(FOLD_RADIUS));
             circle.style.stroke = this.colorOf.get(node.id) ?? '';
             if (this.folded.has(node.id)) circle.style.fill = this.colorOf.get(node.id) ?? '';
@@ -4139,7 +4799,7 @@ export class MarkdagView {
             }
             // 新しく現れるノードは、配置上の親の今の位置から出てくる。親の開閉の丸の所 (左から右の範囲は右下、
             // 上から下の範囲は下線の中央の下に下げた丸の下の端。丸のない親は下線の中央) で、上から下では起点の矩形の中心をそこに置く
-            const parent = this.graph?.layoutParent.get(id);
+            const parent = this.layoutParents.get(id);
             const origin = parent === undefined ? undefined : (this.displayed.get(parent) ?? this.targets.get(parent));
             if (origin && parent !== undefined && this.nodeDirections.get(parent) === 'TB') {
                 from.set(id, { ...target, x: centerX(origin) - target.width / 2, y: this.exitY(parent, origin) - target.height / 2 });
@@ -4148,6 +4808,7 @@ export class MarkdagView {
             from.set(id, origin ? { ...target, x: origin.x + origin.width, y: origin.y + origin.height - target.height } : target);
         }
         const started = performance.now();
+        const isOver = this.watchDocument();
         const step = (now: number): void => {
             const t = animate ? Math.min(1, (now - started) / DURATION) : 1;
             const eased = ease(t);
@@ -4163,6 +4824,8 @@ export class MarkdagView {
             }
             this.displayed = rects;
             this.draw(rects, t === 1);
+            // 重ねた要素を置き直した所で、アプリのコードが図を片付けたか、文書を替えた
+            if (isOver()) return;
             this.animation = t < 1 ? requestAnimationFrame(step) : 0;
         };
         step(started);
@@ -4177,7 +4840,10 @@ export class MarkdagView {
     // 集約点は毎こま、そのこまの枠の outline と元の項目の矩形から作り直す (動きの途中も線から離れない)。
     // 向きつきの経路の図では、上から下の線 (集約に入る線と 2 点の集約の 1 本を含む) がノードの文字を通るときだけ曲げを足す。
     // 全体が上から下の図の、集約点への左から右の線は、決めておいた通り道 (sourceLanes) を渡る
-    private lineShapes(rects: Map<number, Rect>, settled: boolean): { edges: Map<string, LineShape>; routes: Map<string, LineShape>; points: Map<string, Point> } {
+    private lineShapes(
+        rects: Map<number, Rect>,
+        settled: boolean,
+    ): { edges: Map<string, LineShape>; ghosts: Map<string, LineShape>; routes: Map<string, LineShape>; points: Map<string, Point> } {
         const texts = this.nodeDirections.size > 0 ? [...rects.values()].filter(hasArea) : [];
         const outlines: Rect[] = texts.length > 0 ? this.frames.flatMap((frame) => this.outlineOf(frame, rects) ?? []) : [];
         const points = new Map<string, Point>();
@@ -4185,9 +4851,11 @@ export class MarkdagView {
             const point = this.aggregatePointOf(aggregate, rects);
             if (point) points.set(aggregate.key, point);
         }
+        // 残像へ入る木の線も同じ作り方。文字を避ける線がその枠の入口を避けるのも、残像が本物のノードだったときと同じ
+        const drawn = [...this.edges, ...this.ghostEdges.filter(isTreeLine)];
         // 兄弟の親から親を含まない箱の根へ入る木の線は文字を避けないので、先に作って文字を避ける線の通る側に使う
         const entryShapes = new Map<PlacedEdge, LineShape>();
-        for (const placed of this.edges) {
+        for (const placed of drawn) {
             const source = rects.get(placed.edge.source);
             const target = rects.get(placed.edge.target);
             const aggregate = this.aggregateOfEdge(placed);
@@ -4209,12 +4877,13 @@ export class MarkdagView {
         });
         // 配置が返した中継点を結ぶ折れ線 (止まったあとだけ)
         const relayed = (route: Point[], ends: [Point, Point], tb: boolean): LineShape => ({ ...polyline(route, route.map(([x, y], index) => `${index === 0 ? 'M' : 'L'}${x},${y}`).join(''), tb), ends });
-        const edges = new Map<string, LineShape>();
-        for (const placed of this.edges) {
+        const [shapes, ghosts] = [new Map<string, LineShape>(), new Map<string, LineShape>()];
+        for (const placed of drawn) {
             const source = rects.get(placed.edge.source);
             const target = rects.get(placed.edge.target);
             if (!source || !target) continue;
             const key = this.edgeKey(placed);
+            const edges = placed.edge.target > 0 ? shapes : ghosts;
             const aggregate = this.aggregateOfEdge(placed);
             const point = aggregate ? points.get(aggregate.key) : undefined;
             if (aggregate && point) {
@@ -4260,7 +4929,7 @@ export class MarkdagView {
             if (route.length > 2) routes.set(aggregate.key, this.trunkAroundSiblings(aggregate, route, rects, texts, frames) ?? polyline(route, roundedPolyline(route), false));
             else routes.set(aggregate.key, this.straightTrunkAroundSiblings(aggregate, start, end, rects, texts, frames) ?? (aggregate.outer === 'TB' ? tbShape(start, end) : lrShape(start, end)));
         }
-        return { edges, routes, points };
+        return { edges: shapes, ghosts, routes, points };
     }
 
     // 文字を避けて通り道を渡る集約の線と、その通り道。当てるのは、全体が上から下の図の、左から右の範囲にいる集約だけ
@@ -4414,7 +5083,7 @@ export class MarkdagView {
         const trunk = linePiece(corner, end);
         const headings: number[] = [];
         const seen = new Set([aggregate.target]);
-        for (let id = this.graph.layoutParent.get(aggregate.target); id !== undefined && !seen.has(id); id = this.graph.layoutParent.get(id)) {
+        for (let id = this.layoutParents.get(aggregate.target); id !== undefined && !seen.has(id); id = this.layoutParents.get(id)) {
             seen.add(id);
             const rect = this.targets.get(id);
             if (rect && hasArea(rect) && firstTextOn(trunk, [{ ...rect, height: rect.height + FOLD_RADIUS }])) headings.push(id);
@@ -4450,7 +5119,7 @@ export class MarkdagView {
         const row = rectBottom(target);
         const seen = new Set([aggregate.target]);
         const reaches: Rect[] = [];
-        for (let id = this.graph.layoutParent.get(aggregate.target); id !== undefined && !seen.has(id); id = this.graph.layoutParent.get(id)) {
+        for (let id = this.layoutParents.get(aggregate.target); id !== undefined && !seen.has(id); id = this.layoutParents.get(id)) {
             seen.add(id);
             const [settled, rect] = [this.targets.get(id), rects.get(id)];
             if (!settled || !rect || settled.x <= from[0]) break;
@@ -4476,10 +5145,10 @@ export class MarkdagView {
 
     // 左から右の範囲にいるノードの、同じ配置上の親の兄弟のうち真上にいるもの (下の辺が上の辺より上で、横の範囲が重なる) の矩形
     private upperSiblings(id: number, rect: Rect, rects: Map<number, Rect>): Rect[] {
-        const parent = this.graph?.layoutParent.get(id);
-        if (this.nodeDirections.get(id) !== 'LR' || parent === undefined || !this.graph) return [];
+        const parent = this.layoutParents.get(id);
+        if (this.nodeDirections.get(id) !== 'LR' || parent === undefined) return [];
         const found: Rect[] = [];
-        for (const [other, otherParent] of this.graph.layoutParent) {
+        for (const [other, otherParent] of this.layoutParents) {
             const upper = other !== id && otherParent === parent ? rects.get(other) : undefined;
             if (!upper || !hasArea(upper)) continue;
             if (rectBottom(upper) <= rect.y + TEXT_INSET && Math.min(rectRight(upper), rectRight(rect)) - Math.max(upper.x, rect.x) > 0) found.push(upper);
@@ -4567,12 +5236,12 @@ export class MarkdagView {
         let aboveChildren = Infinity;
         for (const [other, rect] of rects) {
             if (row.has(other) || !hasArea(rect) || rect.x >= right || rectRight(rect) <= left) continue;
-            if (row.has(this.graph?.layoutParent.get(other) ?? 0)) aboveChildren = Math.min(aboveChildren, (rect.y - bottom) / 2);
+            if (row.has(this.layoutParents.get(other) ?? 0)) aboveChildren = Math.min(aboveChildren, (rect.y - bottom) / 2);
         }
         const base = aboveChildren === Infinity ? Math.max(...beside.map(({ id, rect }) => this.exitY(id, rect))) : bottom;
         let room = AVOID_MARGIN;
         for (const [other, rect] of rects) {
-            if (row.has(other) || !hasArea(rect) || rect.x >= right || rectRight(rect) <= left || row.has(this.graph?.layoutParent.get(other) ?? 0)) continue;
+            if (row.has(other) || !hasArea(rect) || rect.x >= right || rectRight(rect) <= left || row.has(this.layoutParents.get(other) ?? 0)) continue;
             const half = (rect.y - base) / 2;
             if (half > 0) room = Math.min(room, half);
         }
@@ -4845,7 +5514,7 @@ export class MarkdagView {
     private draw(rects: Map<number, Rect>, settled: boolean): void {
         this.badgeSizes.clear();
         for (const [id, rect] of rects) {
-            const element = this.elements.get(id);
+            const element = this.elements.get(id) ?? this.ghosts?.elementOf(id);
             if (element) element.style.transform = `translate(${rect.x + paddingX}px, ${rect.y}px)`;
         }
 
@@ -4859,12 +5528,14 @@ export class MarkdagView {
             underline.setAttribute('x2', String(rect.x + rect.width));
             underline.setAttribute('y1', String(rect.y + rect.height));
             underline.setAttribute('y2', String(rect.y + rect.height));
+            const mark = this.diffStatusOf(id);
+            if (mark !== undefined) underline.dataset.diff = mark;
             underline.style.stroke = this.colorOf.get(id) ?? '';
             underline.style.strokeWidth = String(LAYOUT_DEFAULTS.lineWidth(node.depth));
             this.edgeLayer.prepend(underline);
         }
 
-        const { edges: shapes, routes, points } = this.lineShapes(rects, settled);
+        const { edges: shapes, ghosts: ghostShapes, routes, points } = this.lineShapes(rects, settled);
         const directed = this.nodeDirections.size > 0;
         this.drawnLines = directed ? [...shapes.values(), ...routes.values()] : [];
         for (const placed of this.edges) {
@@ -4896,6 +5567,24 @@ export class MarkdagView {
             elements.point.setAttribute('cy', String(point[1]));
         }
 
+        const at = <T>(id: number, spot: (rect: Rect, direction: Direction) => T): T | null => {
+            const rect = rects.get(id);
+            return rect ? spot(rect, this.directionOf(id)) : null;
+        };
+        this.drawnDiff?.lines.draw({
+            shapeOf: (key) => {
+                const shape = shapes.get(key) ?? ghostShapes.get(key) ?? routes.get(key);
+                const [first, last] = [shape?.track.pieces[0], shape?.track.pieces.at(-1)];
+                return shape && first && last ? { d: shape.d, from: first.from, to: last.to } : undefined;
+            },
+            directionOf: (id) => this.directionOf(id),
+            exitOf: (id) => at(id, (rect, direction) => this.exitPoint(id, rect, direction)),
+            entryOf: (id) => at(id, (rect, direction) => entryPoint(rect, direction, ARROW_GAP)),
+            boxOf: (id) => at(id, boxWithin),
+        }, settled);
+        this.showMotion(rects, settled);
+        if (rects.size > 0) this.drawnDiff?.lineBlur.fit(boundsOf([...rects.values()]));
+
         // 開閉の丸は、ノードのいる範囲の向きで、左から右なら下線の右端、上から下なら下線の中央の下 (半径の FOLD_HANG 倍下げる)
         for (const circle of this.controlLayer.querySelectorAll<SVGCircleElement>('circle')) {
             const id = Number(circle.dataset.id);
@@ -4911,6 +5600,7 @@ export class MarkdagView {
         this.applyNodeHighlight();
         this.drawFrames(rects);
         if (directed) this.placeLrBadges(shapes, rects);
+        this.drawnDiff?.lines.showCounts((key) => this.edgeElements.get(key)?.badge);
         this.drawGround(rects);
         // 重ねた要素は、このコマで描いたノードと枠の位置に合わせる (1 コマ遅れない)
         this.placeOverlays();
@@ -4938,6 +5628,8 @@ export class MarkdagView {
         style.top = `${bounds.y}px`;
         style.width = `${bounds.width}px`;
         style.height = `${bounds.height}px`;
+        // 差分を出している間に掛かる縮小は、ほかの中身と同じく図の座標の原点から行う
+        if (this.drawnDiff !== null) style.transformOrigin = `${-bounds.x}px ${-bounds.y}px`;
         if (texts.length > 0 && !again) this.groundFrame = requestAnimationFrame(() => this.drawGround(this.displayed, true));
     }
 
@@ -5020,6 +5712,7 @@ export class MarkdagView {
                 elements.push(emoji);
             }
             if (clickable) for (const element of elements) element.dataset.group = frame.group.id;
+            if (this.drawnDiff !== null && !this.drawnDiff.baseGroups.has(frame.group.id)) for (const element of elements) element.dataset.diff = 'added';
             this.frameLayer.append(...elements);
             const mark = this.searchMarks?.groups.get(frame.group.id);
             if (mark) this.paintFrameLabel(label, mark, current);

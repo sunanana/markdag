@@ -55,6 +55,9 @@ enum Command {
         /// 差分のデータを JSON ({ "diff": ..., "visible": ... }) で出す
         #[arg(long)]
         json: bool,
+        /// 差分を描いた、単体で開ける HTML を書き出す先。stdout には何も出さない。書けなければ終了コード 2
+        #[arg(long, value_name = "FILE", conflicts_with = "json")]
+        html: Option<PathBuf>,
     },
 }
 
@@ -63,6 +66,11 @@ fn main() -> ExitCode {
         Command::Check { file } => check::run(&file),
         Command::Parse { file, json: _ } => parse::run(&file),
         Command::Html { file, output } => html::run(&file, output.as_deref()),
-        Command::Diff { base, next, json } => diff::run(&base, &next, json),
+        Command::Diff {
+            base,
+            next,
+            json,
+            html,
+        } => diff::run(&base, &next, json, html.as_deref()),
     }
 }

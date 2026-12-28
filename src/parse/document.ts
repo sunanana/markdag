@@ -136,6 +136,13 @@ function decorateHtml(html: string, katex: KatexLike | null, hljs: HljsLike | nu
     return result;
 }
 
+// コードの文字に、ノードのコードと同じ色付けをかけた HTML。ページに highlight.js がないか、知らない言語なら null。
+// 差分の印を付けるために組み立て直した文字を渡されるので、ノードの飾りの控えは読まず、残さない
+export function highlightCode(code: string, language: string): string | null {
+    const hljs = globalOf<HljsLike>('hljs', 'highlight');
+    return hljs?.getLanguage(language) ? hljs.highlight(code, { language, ignoreIllegals: true }).value : null;
+}
+
 // 境界の解析の結果を公開の ParsedDocument にする。parse_document と render_document の両方の結果にこれを当てる (設計文書 (c))
 export function decorateParsed(raw: RawParsedDocument): ParsedDocument {
     const { features, ...rest } = raw;

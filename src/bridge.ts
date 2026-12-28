@@ -9,9 +9,12 @@ import { emptyModel, type Diagnostic, type GraphModel } from './model/model';
 import type { OutlineNode, ParsedDocument } from './parse/document';
 import { nextTaskMark, taskMarkOf, taskStateOf, type TaskMark, type TaskState } from './parse/task';
 import { runAll } from './run-all';
+import { diffPortOf } from './view/diff/port';
+import { goneIconRefs, type ViewDiff } from './view/diff/prepare';
 import { IconResolution, type IconResolver } from './view/icon-resolver';
 import { documentIconRefs } from './view/icons';
 import { callAddedToggleTask, type MarkdagView, type ViewHooks } from './view/view';
+import { MarkdagError } from './wasm/boundary';
 
 export interface HookBridgeOptions {
     // 今の本文。アプリが持つ文字列を返す
@@ -42,10 +45,18 @@ export interface HookBridge {
     // 解析の前に呼ぶと、transformSource が差し替えた文を返す (フックがなければ source のまま)。
     // 使うフックは model (原文で組み立てたもの) から取る。返った文が違えば、それで解析と組み立てをやり直す
     transform(model: GraphModel, source: string): string;
+    // 差分を出すときに、前のドキュメントの原文を transformSource に通す。後の原文は transform を通したものを描くので、前の原文も
+    // 通してから比べないと、フックの書き換えが全部差分に見える。使うフックは model (前の原文で組み立てたもの) と、アプリ自身のもの。
+    // 今の図のフックと文書には触らない (フックに渡す api の、図を変える関数は何もせず、診断と例外は知らせない)。api.update は
+    // MarkdagError (update-in-transform) で断り、HookBridgeOptions の update は呼ばない (前の原文を元にした文で、今の本文を上書きさせない)。
+    // update を渡していなければ何もしない。例外を投げたフックは飛ばす。
+    // ctx.doc と、api の読むだけの関数は、transform と同じく最後に描いた図のもの (前と後で違うと、同じ原文でも変換の結果が変わりうる)
+    transformBase(model: GraphModel, source: string): string;
     // 本文の差し替えの前に呼ぶ。false なら beforeUpdate が取りやめた
     beforeUpdate(next: string): boolean;
-    // 文書を描くたびに、view.setDocument の代わりに呼ぶ。フックの入れ替え、文書の写しの作り直し、ロゴの問い合わせ、onDocument の通知を行う
-    setDocument(parsed: ParsedDocument, model: GraphModel, fit?: boolean): void;
+    // 文書を描くたびに、view.setDocument の代わりに呼ぶ。フックの入れ替え、文書の写しの作り直し、ロゴの問い合わせ、onDocument の通知を行う。
+    // diff (prepareViewDiff で作る) を渡すと、前のドキュメントとの差分を出す
+    setDocument(parsed: ParsedDocument, model: GraphModel, fit?: boolean, diff?: ViewDiff | null): void;
     // view を片付ける。途中で onDestroy を 1 回知らせる。view を直接片付けたときと、同じ要素に別の図を描いたときも、同じく終わる。
     // 橋渡しは図 1 つ分で、終わったあとの transform は渡された文を返し、beforeUpdate は false、setDocument は何もしない
     destroy(): void;
@@ -62,7 +73,22 @@ export interface RenderBridge extends HookBridge {
     // 最後に、印のクリックと同じく、アプリが view に足した onToggleTask をタスクごとに確かめの順で呼ぶ (進めたときは描き直したあと。
     // 取りやめたときも呼ぶ)
     toggleTasks(nodes: readonly OutlineNode[], cycle: readonly TaskMark[], rewrite: () => void): boolean;
+    // 次の setDocument から使う、相対パスのロゴの SVG。ここにあるパスは resolveIcon に聞かない (set:name のキーは使わない)
+    setLogos(logos: Readonly<Record<string, string>>): void;
 }
+
+// 前の原文を変換するフックに渡す api のうち、図を変える関数。何もしない
+const IDLE_OPERATIONS: Omit<HookApi, 'getFolded' | 'getTransform' | 'update'> = {
+    focusNode: () => undefined,
+    refreshDecorations: () => undefined,
+    revealNode: () => undefined,
+    setFolded: () => undefined,
+    fit: () => undefined,
+    setTransform: () => undefined,
+};
+
+// まだ何も描いていないときの、フックに渡す文書。空のモデルは wasm を呼ばずに作る (wasm の init の前でも橋渡しを作れるように)
+const emptyDocument = (source: () => string): HookDocumentInput => ({ nodes: [], model: emptyModel(), frontmatter: {}, source, folded: () => [], diagnostics: () => [] });
 
 // 印のクリックの確かめを通ったタスクの、onTaskToggle に渡す中身
 interface TaskToggle {
@@ -160,8 +186,8 @@ function nodeLabel(node: OutlineNode): string {
 }
 
 export function createHookBridge(options: HookBridgeOptions): HookBridge {
-    // まとめて進める口は render だけが使うので、公開の橋渡しからは外す
-    const { toggleTasks: _toggleTasks, ...bridge } = createRenderBridge(options);
+    // まとめて進める口とロゴの表は render だけが使うので、公開の橋渡しからは外す
+    const { toggleTasks: _toggleTasks, setLogos: _setLogos, ...bridge } = createRenderBridge(options);
     return bridge;
 }
 
@@ -176,9 +202,8 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
     // transformSource が差し替えたあとの、実際に解析して描いた文。フックがなければ原文と同じ
     let rendered = source();
     let transformed: string | null = null;
-    // 最後に描いた文書の窓口。最初の transformSource はまだ何も描いていない時点で呼ぶので、空の文書を入れておく。
-    // 空のモデルは wasm を呼ばずに作る (wasm の init の前でも橋渡しを作れるように)
-    let docInput: HookDocumentInput = { nodes: [], model: emptyModel(), frontmatter: {}, source, folded: () => [], diagnostics: () => [] };
+    // 最後に描いた文書の窓口。最初の transformSource はまだ何も描いていない時点で呼ぶので、空の文書を入れておく
+    let docInput: HookDocumentInput = emptyDocument(source);
     let doc: HookDocument = createHookDocument(docInput);
     // アプリが直接渡したフックは、文書が宣言したフックのあとに呼ぶ (アプリが最後に判断できるようにする)
     const ownHooks: ResolvedHook[] = (Array.isArray(options.hooks) ? options.hooks : options.hooks ? [options.hooks] : []).map((module, index) => ({ ref: `アプリの hooks[${index}]`, module }));
@@ -204,6 +229,7 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
     const icons = options.resolveIcon
         ? new IconResolution({ resolve: options.resolveIcon, deliver: (ref, svg) => view?.setIconSvg(ref, svg), onDiagnostic: options.onDiagnostic })
         : null;
+    let logos: Readonly<Record<string, string>> = {};
     // 図が片付くときの処理。フックが図を読めるよう、view はフックに知らせたあとに外す
     const finish = (): void => {
         if (finished) return;
@@ -392,8 +418,25 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
             transformed = runner.transform(text);
             return transformed;
         },
+        transformBase: (model, text) => {
+            if (isOver()) return text;
+            // 本文の差し替えは、黙って捨てずに断る。後の原文の変換でアプリが断ったときと、フックの飛び方がそろう (そろわないと、
+            // 同じ原文でも変換の結果が違い、ない差分が出る)。受け付けないアプリでは、後の原文の変換も続くので、何もしない
+            const update = (): void => {
+                if (isOver() || options.update === undefined) return;
+                throw new MarkdagError('update', 'update-in-transform', 'update: 差分のために前の原文を変換フック (transformSource) に通している間は、本文を差し替えられません。フックを出てから更新します');
+            };
+            const base = new HookRunner({ doc: () => doc, api: { ...api, ...IDLE_OPERATIONS, update }, isOver });
+            base.setHooks([...model.hooks.hooks, ...ownHooks], model.hooks.options);
+            return base.transform(text);
+        },
+        setLogos: (next) => {
+            // set:name は、比べる計算と同じく使わない (文書のパスに : は書けない)
+            logos = Object.fromEntries(Object.entries(next).filter(([ref]) => !ref.includes(':')));
+            if (view !== null) diffPortOf(view)?.setLogos(logos);
+        },
         beforeUpdate: (next) => runner.before('beforeUpdate', { next, previous: source() }),
-        setDocument: (parsed, model, fit = true) => {
+        setDocument: (parsed, model, fit = true, diff = null) => {
             if (isOver()) return;
             setHooks(model);
             // transform を通さずに描いたときは、原文をそのまま描いたことになる
@@ -411,13 +454,13 @@ export function createRenderBridge(options: HookBridgeOptions): RenderBridge {
             docInput = input;
             doc = createHookDocument(docInput);
             // 同期で返ったロゴは、ここで置き場に入るので最初の描画から入る
-            icons?.request(documentIconRefs(parsed.nodes, model));
+            icons?.request([...documentIconRefs(parsed.nodes, model), ...(diff === null ? [] : goneIconRefs(diff))].filter((ref) => !Object.hasOwn(logos, ref)));
             // 問い合わせの中で別の文書に替わった。描くのも知らせるのも替えた側が済ませているので、頼まれた全体表示だけを行う
             if (docInput !== input) {
                 if (fit) view?.fit();
                 return;
             }
-            view?.setDocument(parsed, model, fit);
+            view?.setDocument(parsed, model, fit, diff);
             // 描いている途中に別の文書に替わっていれば、替えた側の setDocument が知らせている
             if (docInput === input) runner.emit('onDocument', {});
         },

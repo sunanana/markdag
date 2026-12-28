@@ -6,7 +6,7 @@
 // (これも図の側の変更としてアプリに知らせる)。編集の層の操作と元に戻す / やり直すで描き直すときは、前とあとに持ち主の受け口を呼ぶ
 // (関係のない閉じた枝を閉じたままにするため。図は木の形が変わると開閉を初めの状態に戻す)。
 // 片付けたあとは最後の原文と診断を返すだけで、差し替えも知らせもしない
-import type { Diagnostic, EditOutcome, MarkdagDiagram } from '../core';
+import type { DiagramUpdater, Diagnostic, EditOutcome, MarkdagDiagram, UpdateOptions } from '../core';
 import { EditHistory } from './history';
 import type { EditorSelection } from './selection';
 import type { NoticeKind } from './ui/snackbar';
@@ -50,6 +50,7 @@ interface HistoryEntry {
 
 export class EditorSource {
     private diagram: MarkdagDiagram | null = null;
+    private updateDiagram: DiagramUpdater | null = null;
     private released = false;
     // 片付けたあとに返す、最後の原文と診断
     private kept: { source: string; diagnostics: Diagnostic[] };
@@ -79,8 +80,15 @@ export class EditorSource {
         this.listeners.onChange?.(markdown);
     };
 
-    attach(diagram: MarkdagDiagram): void {
+    // update は、差分の相手を引き継ぐかを選べる更新。省くと図の update を使い、取りやめたかを原文が前のままかで見分ける
+    attach(diagram: MarkdagDiagram, update: DiagramUpdater | null = null): void {
         this.diagram = diagram;
+        this.updateDiagram =
+            update ??
+            ((markdown, options) => {
+                const diagnostics = options === 'inherit' ? diagram.update(markdown) : diagram.update(markdown, options);
+                return { applied: diagram.source === markdown, diagnostics };
+            });
         this.drawn = diagram.source;
     }
 
@@ -100,15 +108,23 @@ export class EditorSource {
         return !this.released && this.history.canRedo;
     }
 
-    // アプリからの差し替え。今と同じ原文なら何もしない (描き直さず、履歴にも積まない)。
-    // beforeUpdate が取りやめたら原文も図も履歴も前のままで、編集の層には知らせない
-    replace(markdown: string): Diagnostic[] {
-        const diagram = this.diagram;
-        if (diagram === null || this.released) return this.kept.diagnostics;
+    // アプリからの差し替え。今と同じ原文なら、比べる相手か参照先を渡されたときだけ描き直し、履歴には積まない
+    // (何も渡されなければ何もしない)。beforeUpdate が取りやめたら原文も図も履歴も前のままで、編集の層には知らせない
+    replace(markdown: string, options: UpdateOptions = {}): Diagnostic[] {
+        const { diagram, updateDiagram } = this;
+        if (diagram === null || updateDiagram === null || this.released) return this.kept.diagnostics;
         const before = diagram.source;
-        if (markdown === before) return diagram.diagnostics;
-        const diagnostics = diagram.update(markdown);
-        if (diagram.source !== markdown) return diagnostics;
+        const isSame = markdown === before;
+        // 渡されたかの判定と更新がずれないよう、名前で 1 度だけ読んだものを両方に使う
+        const { diffFrom, types, icons, logos } = options;
+        const given: UpdateOptions = { diffFrom, types, icons, logos };
+        if (isSame && Object.values(given).every((value) => value === undefined)) return diagram.diagnostics;
+        const { applied, diagnostics } = updateDiagram(markdown, given);
+        if (!applied || diagram.source !== markdown) return diagnostics;
+        if (isSame) {
+            this.listeners.onRedrawn({ cause: 'replace' });
+            return diagnostics;
+        }
         this.drawn = markdown;
         this.history.push({ source: before, selection: this.listeners.selection() });
         this.listeners.onRedrawn({ cause: 'replace' });
@@ -158,12 +174,12 @@ export class EditorSource {
         return this.travel('redo');
     }
 
-    // 原文を next に差し替えて描き直し、前とあとに持ち主の受け口 (beforeRedraw) を呼ぶ
+    // 原文を next に差し替えて描き直し、前とあとに持ち主の受け口 (beforeRedraw) を呼ぶ。差分を出している間なら、同じ相手と比べ直す
     private redraw(diagram: MarkdagDiagram, next: string): void {
         const redrawn = this.listeners.beforeRedraw?.();
         let drawn = false;
         try {
-            diagram.update(next);
+            this.updateDiagram?.(next, 'inherit');
             drawn = diagram.source === next;
         } finally {
             redrawn?.(drawn);
@@ -183,13 +199,21 @@ export class EditorSource {
         const current: HistoryEntry = { source: diagram.source, selection: this.listeners.selection() };
         const target = direction === 'undo' ? this.history.undo(current) : this.history.redo(current);
         if (target === null) return false;
-        this.redraw(diagram, target.source);
-        if (diagram.source !== target.source) {
-            // 取りやめられたので、動かした履歴を逆向きに 1 つ動かして元に戻す
-            if (direction === 'undo') this.history.redo(target);
-            else this.history.undo(target);
-            return false;
+        let isRefused = false;
+        try {
+            this.redraw(diagram, target.source);
+        } catch (error) {
+            // 差分付きの更新の変換の途中では、原文はもうその更新先になっている。行き先と同じこともあるので、原文では見分けられない
+            isRefused = (error as { code?: unknown } | null)?.code === 'update-in-transform';
+            throw error;
+        } finally {
+            // 取りやめられたか、更新が断られて例外になったので、動かした履歴を逆向きに 1 つ動かして元に戻す
+            if (isRefused || diagram.source !== target.source) {
+                if (direction === 'undo') this.history.redo(target);
+                else this.history.undo(target);
+            }
         }
+        if (diagram.source !== target.source) return false;
         this.drawn = target.source;
         this.listeners.onRedrawn({ cause: 'history', restored: target.selection });
         this.listeners.onHistoryChange?.();

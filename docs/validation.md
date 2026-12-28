@@ -143,7 +143,15 @@ git show HEAD:docs/plan.md | target/release/markdag diff - docs/plan.md
 
 `--json` prints one line of JSON instead, `{ "diff": ..., "visible": ... }`: `diff` is what `diffDocuments` returns, and `visible` is what `visibleDiff` returns for the first view of the later document (see [usage.md](usage.md#comparing-two-documents)).
 
-`diff` is not a check. The exit code is 0 whether or not there are differences, also when a document has errors, and 2 when a document cannot be read or the arguments are wrong.
+`--html <file>` writes the diagram of the later document with the differences drawn on it, as one HTML file that opens on its own, and prints nothing on stdout:
+
+```sh
+target/release/markdag diff before.md after.md --html changes.html
+```
+
+What the page shows is described in [usage.md](usage.md#drawing-the-differences). It is the page of `markdag html` for the later document: hooks and logos are embedded in the same way, with the same notes on stderr, and the logos given as relative paths are embedded for both documents. The two documents are compared as written, before any `transformSource` hook. `--html` cannot be used together with `--json`.
+
+`diff` is not a check. The exit code is 0 whether or not there are differences, also when a document has errors, and 2 when a document cannot be read, the HTML file cannot be written or the arguments are wrong.
 
 ## Reading the output
 

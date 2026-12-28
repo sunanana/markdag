@@ -8,6 +8,9 @@
     --markdag-a-color: #0097e6; --markdag-a-hover-color: #00a8ff;
     --markdag-code-bg: #f0f0f0; --markdag-code-color: #555; --markdag-highlight-bg: #ffeaa7; --markdag-table-border: 1px solid currentColor;
     --markdag-search-bg: #ffd54a; --markdag-search-text: #1f2933; --markdag-search-current-bg: #ff9f1a; --markdag-search-current-text: #1f2933;
+    --markdag-diff-added: #2da44e; --markdag-diff-removed: #cf222e; --markdag-diff-changed: #9a6700; --markdag-diff-moved: #8250df;
+    --markdag-diff-ins-bg: #d2efd9; --markdag-diff-del-bg: #ffe9e8; --markdag-diff-veil: color-mix(in srgb, var(--markdag-text-color) 60%, transparent);
+    --markdag-diff-blur: 1px; --markdag-diff-fade: 0.55;
     font: var(--markdag-font); color: var(--markdag-text-color);
     position: relative; overflow: hidden; background: var(--markdag-bg);
 }
@@ -16,6 +19,8 @@
     --markdag-edge-excluded: #ff7b7b;
     --markdag-code-bg: #1a1b26; --markdag-code-color: #ddd; --markdag-text-color: #eee;
     --markdag-search-bg: #8a6700; --markdag-search-text: #ffffff;
+    --markdag-diff-added: #3fb950; --markdag-diff-removed: #ff7b72; --markdag-diff-changed: #d29922; --markdag-diff-moved: #a987f5;
+    --markdag-diff-ins-bg: #22452d; --markdag-diff-del-bg: #4a2a2d;
 }
 .markdag, .markdag *, .markdag *::before, .markdag *::after { box-sizing: border-box; }
 /* overflow: hidden の要素は、中の要素へのフォーカスの移動や scrollIntoView でブラウザにスクロールされ、ズームとパンの状態と表示がずれる。
@@ -32,8 +37,11 @@
    層を使わないときの描かれ方に近づける。色は図の地と同じなので見えない。押下は受けない */
 .mdag-ground { position: absolute; left: 0; top: 0; width: 0; height: 0; background: var(--markdag-bg); pointer-events: none; }
 /* svg の層は 1px 四方にして、はみ出した中身を描かせる (寸法を 0 にすると Chromium では描画されない)。層そのものはクリックを受けない */
-.mdag-frames, .mdag-edges, .mdag-controls { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
-.mdag-nodes { position: absolute; left: 0; top: 0; }
+.mdag-frames, .mdag-edges, .mdag-controls, .mdag-diff-blur { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.mdag-nodes, .mdag-diff-lines, .mdag-diff-lines div, .mdag-diff-ghosts, .mdag-diff-pulses, .mdag-diff-pulses div, .mdag-diff-copies { position: absolute; left: 0; top: 0; }
+/* 透け具合を動かす層。大きさが 0 だと、WebKit は中身を元の濃さのまま描く */
+.mdag-diff-lines, .mdag-diff-lines div, .mdag-diff-ghosts, .mdag-diff-pulses, .mdag-diff-pulses div, .mdag-diff-copies { width: 1px; height: 1px; }
+.mdag-diff-lines { pointer-events: none; }
 /* ノードの要素は .mdag-outer と同じ幅の透明な帯になる。クリックを受けると、relations の配置で同じ高さの右側に来たノードを覆うので、受けるのは箱だけにする */
 .mdag-node { position: absolute; left: 0; top: 0; cursor: auto; pointer-events: none; }
 .mdag-outer { pointer-events: none; }
@@ -57,7 +65,7 @@
 /* Chromium と WebKit は、要素が引く線 (下線、取り消し線) にもその要素の縁取りを重ねるので、線が図の背景の色に塗りつぶされて見えなくなる。
    線を引く要素では縁取りをやめ、代わりに背景の色の影を上下左右と斜めに重ねて (filter の drop-shadow。字と線の形をなぞる) 同じ太さの縁にする。
    影は字と線の下に描かれるので、線は文字の色のまま字の上に見える */
-.mdag-box :is(a, s, del, ins, u, abbr, strike), .mdag-node[data-task="canceled"] .mdag-task-label {
+.mdag-box :is(a, s, del, ins, u, abbr, strike), .mdag-node[data-task="canceled"] .mdag-task-label, .mdag-diff-ghost[data-diff="removed"] :is(.mdag-content, .mdag-labels, .mdag-tags) {
     --mdag-halo-a: calc(var(--mdag-halo-width, 4px) * 0.19); --mdag-halo-d: calc(var(--mdag-halo-width, 4px) * 0.135);
     -webkit-text-stroke-color: transparent;
     filter: drop-shadow(var(--mdag-halo-a) 0 0 var(--markdag-bg)) drop-shadow(calc(-1 * var(--mdag-halo-a)) 0 0 var(--markdag-bg))
@@ -119,6 +127,8 @@
 .markdag .mdag-note-mark { flex: none; width: 16px; height: 16px; padding: 0; border-width: 1px; font: bold 10px/14px serif; }
 .mdag-note-mark::before { content: 'i'; }
 .mdag-node[data-has-details]:not([data-details="always"]):not([data-details="never"]) .mdag-note-mark { display: block; }
+/* 丸ごと消えた詳細しかないノードは、差分を出している間だけのものなので、重ねて開く図では印を出さない (押して開く図では、押す所が要る) */
+.markdag .mdag-node[data-has-details="gone"][data-details="hover"] .mdag-note-mark { display: none; }
 .mdag-node[data-has-tags]:not([data-details="always"])[data-tags="hover"] .mdag-note-mark,
 .mdag-node[data-has-tags]:not([data-details="always"])[data-tags="click"] .mdag-note-mark { display: block; }
 .mdag-node[data-pinned] .mdag-note-mark { background: var(--markdag-accent); color: var(--markdag-bg); }
@@ -200,7 +210,7 @@
 .mdag-aggregate-point { stroke: none; }
 .mdag-aggregate-point[data-pressable] { pointer-events: auto; cursor: pointer; }
 /* 線の上でも読めるように、背景の色で縁取る */
-.mdag-edge-badge { font: bold 11px sans-serif; text-anchor: middle; stroke: var(--markdag-bg); stroke-width: 3; paint-order: stroke; }
+:is(.mdag-edge-badge, .mdag-diff-count) { font: bold 11px sans-serif; text-anchor: middle; stroke: var(--markdag-bg); stroke-width: 3; paint-order: stroke; }
 /* 線の束ねの数の大きさを測るための文字。描かない */
 .mdag-badge-ruler { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
 .mdag-fold { fill: var(--markdag-bg); stroke-width: 1.5; cursor: pointer; pointer-events: auto; }
@@ -246,6 +256,174 @@
 .mdag-node[data-drop-target] .mdag-box {
     outline: 2px dashed var(--markdag-accent); outline-offset: 4px; border-radius: 3px;
     box-shadow: 0 0 0 7px color-mix(in srgb, var(--markdag-accent) 18%, transparent);
+}
+/* ---- 差分 ---- */
+/* 変わったところだけを元のまま残し、ほかはぼかして薄くする。印の枠は outline で描き、字の大きさと余白も変えない (差分のあるなしと、
+   動きの途中のどの時刻でも、箱の大きさは同じ)。
+   図の要素の data-diff は差分を出している間、data-diff-fading は薄れている間、data-diff-yield は選択か検索の強調に譲っている間に付く。
+   ぼかしと薄さは次の 2 つの変数を通して読み、薄れるときはここだけを替える */
+.markdag { --mdag-diff-blur: var(--markdag-diff-blur); --mdag-diff-fade: var(--markdag-diff-fade); --mdag-diff-veil: var(--markdag-diff-veil); }
+.markdag[data-diff-fading] { --mdag-diff-blur: 0px; --mdag-diff-fade: 1; --mdag-diff-veil: transparent; }
+/* 変わっていないノード。箱にかける (ノードの要素は右へ長い透明な帯なので、かけると重い)。GUI 編集で選んだノード (書いている間のノードも
+   選んである) は、下線と丸も含めてぼかさない。薄く表示するタスクは、もう薄いのでぼかすだけ */
+.markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > .mdag-node:not([data-diff], [data-selected]) .mdag-box { filter: blur(var(--mdag-diff-blur)); opacity: var(--mdag-diff-fade); }
+.markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > .mdag-node[data-dimmed]:not([data-diff]) .mdag-box { opacity: 1; }
+/* 変わっていない線、下線、枠、開閉の丸。WebKit は SVG の中の要素の blur() を無視するので、描画の側が置いたフィルターを参照する */
+.markdag[data-diff]:not([data-diff-yield]) :is(.mdag-frame, .mdag-frame-label, .mdag-frame-icon, .mdag-edge, .mdag-edge-badge, .mdag-aggregate-point, .mdag-underline, .mdag-fold):not([data-diff], [data-selected]) {
+    filter: var(--mdag-diff-line-blur, none); opacity: var(--mdag-diff-fade);
+}
+.mdag-diff-blur feGaussianBlur { stroke-width: var(--markdag-diff-blur); }
+/* 変わったノードの、印のない部分。文字は塗りを消して、ぼかした影だけを見せる。印の中は塗りを戻す。
+   縁を先に塗る順 (paint-order) も戻す (残すと、WebKit は塗りの透明な文字の影を描かない)。字の色 (color) には触らないので、
+   印の中のリンクやコードは自分の色で出る。絵と入力欄は 1 つずつぼかす */
+.markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > [data-diff="changed"]:where(:not([data-selected])) .mdag-box { --mdag-part-filter: blur(var(--mdag-diff-blur)); --mdag-part-opacity: var(--mdag-diff-fade); }
+.markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > [data-diff="changed"]:where(:not([data-selected])) .mdag-box > :is(.mdag-content, .mdag-labels, .mdag-tags, .mdag-badge) {
+    -webkit-text-fill-color: transparent; text-shadow: 0 0 var(--mdag-diff-blur) var(--mdag-diff-veil); -webkit-text-stroke-width: 0; paint-order: normal;
+}
+.markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > [data-diff="changed"]:where(:not([data-selected])) .mdag-box :is(a, s, del, ins, u, abbr, strike, .mdag-task-label) { text-decoration-color: var(--mdag-diff-veil); }
+.mdag-nodes > [data-diff="changed"] .mdag-box :is(img, svg, input, select, button, textarea, iframe, video, audio, canvas, .mdag-emoji, .mdag-bands i) { filter: var(--mdag-part-filter, none); opacity: var(--mdag-part-opacity, 1); }
+.markdag[data-diff] .mdag-nodes .mdag-box :is(.mdag-diff-ins, .mdag-diff-del, .mdag-diff-new, .mdag-diff-gone, .mdag-diff-whole, .mdag-diff-kept, .mdag-diff-logo) {
+    --mdag-part-filter: none; --mdag-part-opacity: 1; -webkit-text-fill-color: currentcolor; text-shadow: none;
+}
+/* 印を付けずに残した中身は、文字の線 (下線、取り消し線) も元の色のまま */
+.mdag-diff-kept { --mdag-diff-veil: currentcolor; }
+/* 増えた文字。地の色で下の線を隠すので、文字の縁取り (地の色を隠す) は要らない */
+.mdag-diff-ins { background-color: var(--markdag-diff-ins-bg); border-radius: 2px; }
+/* 消えた文字。縁取りは取り消し線の上に重なるので、ここでもやめる */
+.mdag-diff-del { color: var(--markdag-diff-removed); background-color: var(--markdag-diff-del-bg); border-radius: 2px; text-decoration: line-through; }
+/* 縁取りのある箱の中だけ。吹き出しでも透明にすると、Safari 26 が検索の色を付けた文字を消す */
+.mdag-box :is(.mdag-diff-ins, .mdag-diff-del, .mdag-diff-gone) { -webkit-text-stroke-color: transparent; }
+.mdag-diff-del img { --mdag-part-opacity: 0.45; opacity: 0.45; outline: 1.5px dotted var(--markdag-diff-removed); outline-offset: 1px; }
+.mdag-diff-new, .mdag-diff-whole { outline: 1.5px solid var(--markdag-diff-added); outline-offset: 1px; border-radius: 2px; }
+.mdag-diff-note { display: block; font-size: 11px; line-height: 16px; color: var(--markdag-diff-added); }
+.mdag-nodes > [data-diff="added"]:not([data-diff-plain]) .mdag-box { outline: 1.5px solid var(--markdag-diff-added); outline-offset: 2px; border-radius: 3px; }
+/* 外れたグループの色帯。前の色の点線の枠で、幅は今の色帯と同じ */
+.mdag-bands .mdag-diff-gone { box-sizing: border-box; border: 1px dotted; }
+/* 付けたマイルストーンの ◆ (ふくらむ)。transform を効かせるために行の中の塊にするが、高さを 0 にして行の高さに足さない */
+.markdag[data-diff] .mdag-nodes > [data-diff-milestone="added"] .mdag-content::before { display: inline-block; white-space: pre; line-height: 0; transform-origin: 35% 50%; -webkit-text-fill-color: currentcolor; text-shadow: none; }
+/* Firefox は、ふくらんだ字の行の高さの分まで箱のはみ出しに数え、箱の高さと配置が動きの時刻で変わる。字の大きさまでで切り取り、行の中に収める */
+@supports (overflow-clip-margin: 0.5em) {
+    .markdag[data-diff] .mdag-nodes > [data-diff-milestone="added"] .mdag-content::before { overflow: clip; overflow-clip-margin: 0.5em; }
+}
+/* 残像 (消えたノードと、動いたノードの元の場所)。大きさはノードと同じ規則で決まる */
+.mdag-diff-ghost .mdag-box { outline: 1.5px dotted var(--markdag-diff-moved); outline-offset: 2px; border-radius: 3px; }
+.mdag-diff-ghost[data-diff="moved"] .mdag-box { color: var(--markdag-diff-moved); }
+.mdag-diff-ghost[data-diff="removed"] .mdag-box { outline-color: var(--markdag-diff-removed); }
+.mdag-diff-ghost[data-diff="removed"] :is(.mdag-content, .mdag-labels, .mdag-tags) { text-decoration: line-through var(--markdag-diff-removed); }
+/* 箱の終わりの短い文字。飾りのバッジは付け直すたびに箱の終わりへ入るので、並びは order で決める */
+.mdag-diff-chips { order: 1; display: inline-flex; align-self: center; gap: 4px; font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--markdag-diff-changed); }
+.mdag-diff-chip { border: 1px solid currentColor; border-radius: 8px; padding: 0 5px; }
+.mdag-diff-chip:is([data-diff-chip="details"], [data-diff-chip="tags"]) { border-style: dashed; }
+.markdag[data-diff] [data-diff-only] { user-select: none; -webkit-user-select: none; }
+/* 差分の線。足した線は図の線に重ねて描き、図の線は色だけを消す (押す帯は図の線のものが残る)。選択か検索の強調に譲っている間は、
+   強調の付く図の線を同じ色で見せて、重ねた線を隠す。色と太さは描画の側が要素に直接付けた値に勝つ必要がある。
+   流れる線は、破線をずらした絵 (.mdag-diff-frame) を順に見せる。2 枚目からは 1 枚目の線を参照するだけなので、線の規則は要素 1 つだけを見て書く */
+.mdag-diff-lines > svg, .mdag-diff-lines div > svg { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
+/* 図を縮めて見せている間、図の層の中身を先に縮めておく (残りの倍率は図の層が持つ。描く面積を画面の大きさで済ませるためで、見た目は変わらない)。
+   合成の層になる要素そのものを縮めても描く面積は減らないので、層の中の要素を縮める */
+.markdag[data-diff] .mdag-canvas > :is(.mdag-ground, .mdag-frames, .mdag-edges), .markdag[data-diff] :is(.mdag-nodes, .mdag-diff-ghosts, .mdag-controls) > *,
+.mdag-diff-lines svg, .mdag-diff-tint > div, .mdag-diff-pulses, .mdag-diff-copies { scale: var(--mdag-diff-raster, 1); transform-origin: 0 0; }
+.mdag-diff-tint { scale: calc(1 / var(--mdag-diff-raster, 1)); transform-origin: 0 0; }
+.mdag-diff-line { fill: none; stroke-width: 1.6; }
+.mdag-diff-line[data-diff="added"] { stroke: var(--markdag-diff-added); }
+.mdag-diff-line[data-diff="removed"] { stroke: var(--markdag-diff-removed); }
+.mdag-diff-line[data-diff="moved"] { stroke: var(--markdag-diff-moved); }
+.mdag-diff-lines .mdag-arrow[data-diff="added"] path { fill: var(--markdag-diff-added); }
+.mdag-diff-lines .mdag-arrow[data-diff="removed"] path { fill: var(--markdag-diff-removed); }
+.mdag-diff-line[data-line="flow"] { stroke-width: 2.4; stroke-dasharray: 8 6; }
+.mdag-diff-line[data-line="move"] { stroke-dasharray: 6 8; }
+.mdag-diff-line:is([data-line="ghost"], [data-line="relation"]) { stroke-linecap: round; stroke-dasharray: 0.1 5; }
+.mdag-diff-line[data-line="relation"] { stroke-width: 2; }
+.mdag-diff-frame:not(:first-child) { display: none; }
+.mdag-diff-count { fill: var(--markdag-diff-added); }
+.markdag:not([data-diff-fading]) .mdag-edge[data-diff="added"] { stroke: var(--markdag-diff-added) !important; }
+.markdag:not([data-diff-fading]) :is(.mdag-edge-badge, .mdag-aggregate-point)[data-diff="added"] { fill: var(--markdag-diff-added) !important; }
+.markdag[data-diff]:not([data-diff-yield], [data-diff-fading]) .mdag-edge[data-diff="added"] { stroke: transparent !important; marker-end: none; }
+.markdag[data-diff-yield] .mdag-diff-lines [data-line="flow"] { display: none; }
+/* 譲っている間、残像と差分の線は、強調から外れたノードと同じ薄さにする。重ねる色とコピーは、下のノードが強調から外れたときだけ
+   (コピーは opacity を動かしているので filter で薄くする) */
+.markdag[data-diff-yield] :is(.mdag-diff-ghost, .mdag-diff-lines), .mdag-diff-pulse[data-diff-faded] { opacity: 0.35; }
+.mdag-diff-copies > [data-diff-faded] { filter: opacity(0.35); }
+/* 移動のコピーと、着いたときの本体の光り。動きは描画の側が要素ごとに付ける (付くまでは見せない) */
+.mdag-diff-copies, .mdag-diff-pulses { pointer-events: none; }
+.mdag-diff-copy { opacity: 0; }
+.mdag-diff-copy .mdag-box { outline: 1.5px solid var(--markdag-diff-moved); outline-offset: 2px; border-radius: 3px; }
+.mdag-diff-glow {
+    position: absolute; left: 0; top: 0; opacity: 0; border-radius: 3px;
+    box-shadow: 0 0 0 2px var(--markdag-diff-moved), 0 0 12px 4px color-mix(in srgb, var(--markdag-diff-moved) 60%, transparent);
+}
+/* 増えたものに重ねる印。文字と箱には薄い色を、色帯には同じ色の帯を重ねる */
+.mdag-diff-pulse { position: absolute; border-radius: 2px; background: color-mix(in srgb, var(--markdag-diff-added) 30%, transparent); }
+.mdag-diff-pulse[data-pulse="node"] { border-radius: 3px; background: color-mix(in srgb, var(--markdag-diff-added) 18%, transparent); }
+.mdag-diff-pulse[data-pulse="band"] { outline: 1.5px solid var(--markdag-diff-added); outline-offset: 1px; }
+.markdag[data-lod] .mdag-diff-pulses { display: none; }
+
+/* 差分の動き。止めずに繰り返し、周期は 1.6 秒。増えたものが一番濃いときに、消えたものが一番薄くなる (半周期ずらす)。
+   始まりの時刻は描画の側がそろえる。動かすのは透け具合と transform だけで、SVG の中の要素は動かさない (どちらも、WebKit が図の層を
+   毎コマ描き直さないため)。吹き出しの中だけは、自分の小さな層なので、背景の色をそのまま動かす。
+   動きを減らす設定では、この中が全部効かない: 増えた文字は背景と下線、消えた文字は取り消し線、残像は点線の枠、移動は残像と止まった破線になる */
+@keyframes mdag-diff-tint { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+@keyframes mdag-diff-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+@keyframes mdag-diff-swell { 0%, 100% { transform: none; } 50% { transform: scale(1.28); } }
+@keyframes mdag-diff-stretch { 0%, 100% { transform: none; } 50% { transform: scaleY(1.25); } }
+@keyframes mdag-diff-wash { 0%, 100% { background-color: color-mix(in srgb, var(--markdag-diff-added) 30%, var(--markdag-diff-ins-bg)); } 50% { background-color: var(--markdag-diff-ins-bg); } }
+@keyframes mdag-diff-frame { 0% { opacity: 1; } 14.2858%, 100% { opacity: 0; } }
+/* 初めを書かないので、薄れ始めたときの値から続く */
+@keyframes mdag-fading-out { to { opacity: 0; } }
+@keyframes mdag-fading-rest { to { transform: none; } }
+@keyframes mdag-fading-wash { to { background-color: transparent; } }
+@keyframes mdag-fading-halo {
+    from, 75% { paint-order: normal; -webkit-text-stroke-width: 0; }
+    75.1% { paint-order: stroke fill; -webkit-text-stroke-width: 0; }
+    to { paint-order: stroke fill; -webkit-text-stroke-width: var(--mdag-halo-width, 4px); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .mdag-diff-ins { text-decoration: underline var(--markdag-diff-added); }
+    .mdag-diff-pulses { display: none; }
+}
+@media not (prefers-reduced-motion: reduce) {
+    /* 動く層に重なるものを、WebKit は 1 つずつ別の層にする。ノードと丸は、先に 1 枚ずつの層にまとめておく */
+    .markdag[data-diff] :is(.mdag-nodes, .mdag-controls) { will-change: opacity; }
+    /* 変わったノードを後に重ねる。中で動く字の後にぼかした箱が重なると、WebKit はパンのたびにノードの層を描き直す。
+       Chromium では層が増えて遅くなるので、WebKit だけにする */
+    @supports (font: -apple-system-body) {
+        .markdag[data-diff] .mdag-nodes > [data-diff] { z-index: 1; }
+    }
+    .mdag-diff-tint { animation: mdag-diff-tint 1.6s ease-in-out infinite; }
+    .mdag-diff-pulse[data-pulse="band"] { animation: mdag-diff-stretch 1.6s ease-in-out infinite; }
+    .mdag-popover .mdag-diff-ins { animation: mdag-diff-wash 1.6s ease-in-out infinite; }
+    .mdag-diff-blink, .mdag-diff-ghost[data-diff="removed"] .mdag-box,
+    .markdag:not([data-lod]) :is(.mdag-diff-del, .mdag-diff-gone):not(:is(.mdag-diff-del, .mdag-diff-gone) *) { animation: mdag-diff-blink 1.6s ease-in-out -0.8s infinite; }
+    .markdag:not([data-lod]) .mdag-nodes svg[data-diff-task], .markdag[data-diff]:not([data-lod]) .mdag-nodes > [data-diff-milestone="added"] .mdag-content::before { animation: mdag-diff-swell 1.6s ease-in-out infinite; }
+    .mdag-diff-flowing:not([data-still]) .mdag-diff-frame { display: block; animation: mdag-diff-frame 0.4s step-end calc((var(--mdag-frame) - 7) * 0.4s / 7) infinite; }
+
+    /* 薄れている間。明滅とふくらみは、続けたまま消していく (止めて薄れさせると、途中の値から飛ぶ) */
+    .markdag[data-diff-fading] :is(.mdag-diff-lines, .mdag-diff-ghosts, .mdag-diff-copies, .mdag-diff-pulses, .mdag-diff-chips) { opacity: 0; transition: opacity var(--mdag-diff-time) ease-in-out; }
+    .markdag[data-diff-fading]:not([data-lod]) :is(.mdag-diff-del, .mdag-diff-gone):not(:is(.mdag-diff-del, .mdag-diff-gone) *) {
+        animation: mdag-diff-blink 1.6s ease-in-out -0.8s infinite, mdag-fading-out var(--mdag-diff-time) ease-in-out forwards;
+    }
+    .markdag[data-diff-fading]:not([data-lod]) .mdag-nodes svg[data-diff-task], .markdag[data-diff-fading]:not([data-lod]) .mdag-nodes > [data-diff-milestone="added"] .mdag-content::before {
+        animation: mdag-diff-swell 1.6s ease-in-out infinite, mdag-fading-rest var(--mdag-diff-time) ease-in-out forwards;
+    }
+    /* 差分を出している間だけの丸い印。今の詳細か、吹き出しに入れる今のタグもあるノードの印は、このあとも残るので薄れさせない */
+    .markdag[data-diff-fading] .mdag-nodes .mdag-node:is([data-has-details="gone"], [data-has-tags="gone"]):not([data-has-details=""]:not([data-details="never"]), [data-has-tags=""]:is([data-tags="hover"], [data-tags="click"])) .mdag-note-mark { opacity: 0; }
+    .markdag[data-diff-fading] .mdag-popover .mdag-diff-ins { animation: mdag-diff-wash 1.6s ease-in-out infinite, mdag-fading-wash var(--mdag-diff-time) ease-in-out forwards; }
+    .markdag[data-diff-fading] .mdag-nodes .mdag-diff-ins { background-color: transparent; -webkit-text-stroke-color: var(--markdag-bg); }
+    .markdag[data-diff-fading] :is(.mdag-diff-new, .mdag-diff-whole, .mdag-nodes > [data-diff] .mdag-box) { outline-color: transparent; }
+    .markdag[data-diff-fading]:not([data-diff-yield]) .mdag-nodes > [data-diff="changed"]:where(:not([data-selected])) .mdag-box > :is(.mdag-content, .mdag-labels, .mdag-tags, .mdag-badge) { -webkit-text-fill-color: currentcolor; animation: mdag-fading-halo var(--mdag-diff-time) ease-in-out forwards; }
+    /* 子へ継がれる色と影は、その値を決めている要素だけで動かす。子でも動かすと、WebKit では入れ子の深さだけ遅れて終わる */
+    .markdag[data-diff-fading] .mdag-nodes :is(.mdag-box, .mdag-box *) {
+        transition: var(--mdag-diff-time) ease-in-out; transition-property: opacity, filter, background-color, outline-color, border-left-color, text-decoration-color;
+    }
+    .markdag[data-diff-fading] .mdag-nodes :is(.mdag-box, .mdag-box :is(a, code, mark)) { transition-property: opacity, filter, background-color, outline-color, text-decoration-color, color; }
+    .markdag[data-diff-fading] .mdag-nodes .mdag-box > :is(.mdag-content, .mdag-badge) { transition-property: opacity, filter, text-shadow, -webkit-text-fill-color; }
+    .markdag[data-diff-fading] .mdag-nodes .mdag-box > :is(.mdag-labels, .mdag-tags) { transition-property: opacity, filter, text-shadow, -webkit-text-fill-color, color; }
+    .markdag[data-diff-fading] .mdag-nodes .mdag-box .mdag-diff-ins { transition-property: background-color, -webkit-text-stroke-color; }
+    .markdag[data-diff-fading] :is(.mdag-frames, .mdag-edges, .mdag-controls) > * { transition: var(--mdag-diff-time) ease-in-out; transition-property: opacity, stroke, fill; }
+    /* WebKit は、薄さが変わるたびに線をぼかし直すので、線の多い図では画面が数回しか替わらない。線のぼかしだけ、薄れ始めに外す */
+    @supports (font: -apple-system-body) {
+        .markdag[data-diff-fading] :is(.mdag-frames, .mdag-edges, .mdag-controls) { --mdag-diff-line-blur: none; }
+    }
 }
 /* 重ね置きの層。図の領域と同じ大きさで、押下は中の要素だけが受ける (何もないところの押下は下の図の領域へ通す)。
    中の要素の位置と倍率は描画の側が transform で付ける。図の領域と同じく、中の入力欄へのフォーカスでスクロールされないよう clip にする */
@@ -355,13 +533,15 @@
         --markdag-a-color: LinkText !important; --markdag-a-hover-color: LinkText !important;
         --markdag-code-bg: Canvas !important; --markdag-code-color: CanvasText !important; --markdag-highlight-bg: Mark !important;
         --markdag-search-bg: Mark !important; --markdag-search-text: MarkText !important; --markdag-search-current-bg: Highlight !important; --markdag-search-current-text: HighlightText !important;
+        --markdag-diff-added: Highlight !important; --markdag-diff-removed: CanvasText !important; --markdag-diff-changed: CanvasText !important; --markdag-diff-moved: LinkText !important;
+        --markdag-diff-ins-bg: Canvas !important; --markdag-diff-del-bg: Canvas !important;
     }
     /* 文字の縁取りは文字と同じ色に置き換えられて字がつぶれるので、縁の代わりに、文字の下に敷いた地で下を通る線を隠す。
        ノードの下線は箱の下の辺を中心に引かれるので、地は辺の手前で止める (ズームの途中は、同じ疑似要素が代わりの絵になる) */
     .mdag-box { -webkit-text-stroke-width: 0; }
     .markdag:not([data-lod]) .mdag-box::before { content: ''; position: absolute; inset: 0 0 2px; z-index: -1; background: Canvas; pointer-events: none; }
     .mdag-node .mdag-content code { background: transparent; }
-    .mdag-box :is(a, s, del, ins, u, abbr, strike), .mdag-node[data-task="canceled"] .mdag-task-label { filter: none; }
+    .mdag-box :is(a, s, del, ins, u, abbr, strike), .mdag-node[data-task="canceled"] .mdag-task-label, .mdag-diff-ghost[data-diff="removed"] :is(.mdag-content, .mdag-labels, .mdag-tags) { filter: none; }
     /* 色そのものが意味を持つ所は、置き換えさせない */
     .mdag-bands i, .mdag-legend-chip { forced-color-adjust: none; }
     /* 薄く表示するタスク */
@@ -377,6 +557,17 @@
     .markdag:not([data-lod]) .mdag-node[data-faded] .mdag-content :is(code, mark) { background: transparent; }
     .markdag:not([data-lod]) .mdag-node[data-faded] .mdag-details { border-left-color: GrayText; }
     .markdag:not([data-lod]) .mdag-node[data-faded] :is(input, select, button, textarea, iframe, video, audio, canvas, img, .mdag-bands, .mdag-emoji, .mdag-icon[data-icon-color="original"], .mdag-icon[data-icon-kind="emoji"]) { opacity: 0.35; }
+    /* 差分。影だけで描く文字は消えてしまい、ぼかした字は読みにくいので、変わっていない文字は薄く表示するタスクと同じ色で示す。
+       重ねる色はどれも同じ地の色になって字を隠すので出さず、増えた文字は下線、消えた文字は取り消し線、ノードは枠で示す */
+    .markdag[data-diff]:not([data-diff-yield], [data-lod]) .mdag-nodes > .mdag-node:not([data-diff]) .mdag-box { filter: none; opacity: 1; }
+    .markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > .mdag-node:not([data-diff], [data-selected]) :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-content a, .mdag-content code, .mdag-content mark) { color: GrayText; }
+    .markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > [data-diff="changed"]:where(:not([data-selected])) .mdag-box > :is(.mdag-content, .mdag-labels, .mdag-tags, .mdag-badge) { -webkit-text-fill-color: GrayText; text-shadow: none; }
+    .markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > [data-diff="changed"]:where(:not([data-selected])) .mdag-box { --mdag-part-filter: none; }
+    .markdag[data-diff-yield]:not([data-lod]) .mdag-diff-ghost { opacity: 1; }
+    .markdag[data-diff-yield]:not([data-lod]) .mdag-diff-ghost :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-content a, .mdag-content code, .mdag-content mark) { color: GrayText; }
+    .mdag-canvas { --mdag-diff-line-blur: none !important; }
+    .mdag-diff-ins { text-decoration: underline; }
+    .markdag .mdag-diff-pulses { display: none; }
     /* 今の一致。選んだノードの outline と重ならないよう、箱の全体に重ねる疑似要素の outline で示す (はみ出す枠線にすると、箱の大きさに入って配置が変わる) */
     .mdag-node[data-search-current] .mdag-box::after { content: ''; position: absolute; inset: 0; outline: 2px solid Highlight; pointer-events: none; }
     /* 詳細の印。吹き出しを固定したら枠線を太くし、詳細に一致があれば外に outline を足す (フォーカスもあるときは二重線)。

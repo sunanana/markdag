@@ -1,6 +1,6 @@
 // HTML の木を、続けて読める文字のまとまりに切り分ける (DOM の型を使わず、読む木の最小の形を受ける)。
 // 太字やリンクで要素が分かれていても 1 つのまとまりにし、段落、項目、表のマスの境目で切る。数式とロゴの中と、属性で隠してある所は読まない
-// (スタイルで隠した文字は、頁につながない木からは見分けられないので読む)。ふりがなは、もとの文字のまとまりに入れず、別のまとまりにする。
+// (スタイルで隠した文字は、頁につながない木からは見分けられないので読む)。差分を出している図の要素では、差分のためだけに足した文字 (消えた文字など) を、ないものとして読む。ふりがなは、もとの文字のまとまりに入れず、別のまとまりにする。
 // まとまりは文字のノードごとの位置を持ち、まとまりの中の範囲を、画面で色を付けるときの文字のノードと位置に戻せる。
 import { isBlank, type TextRange } from './text';
 
@@ -28,6 +28,8 @@ export interface TextRun {
     text: string;
     pre: boolean;
     pieces: RunPiece[];
+    // 途中で差分の文字を読み飛ばした位置。なければ欄もない
+    diffCuts?: number[];
 }
 
 // name は .mdag-details を飛ばし、その前後を切る。all は全部を読む
@@ -45,13 +47,17 @@ const BOUNDARIES = new Set([
     ...['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DETAILS', 'SUMMARY', 'HR', 'FIGURE', 'FIGCAPTION', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'ADDRESS'],
 ]);
 
+// 差分のためだけにある要素か。その前後の文字は、続けて読む。同じ目印は原文の HTML にも書けるので、差分を出している図でだけ見る
+const isDiffOnly = (node: RunNode): boolean => node.hasAttribute?.('data-diff-only') ?? false;
+
 // 文書の順。ふりがなのまとまりは、もとの文字のまとまりのすぐあとに置く。空白だけのまとまりは返さない
-export function runsOf(root: RunNode, scope: RunScope): TextRun[] {
+export function runsOf(root: RunNode, scope: RunScope, hasDiff = false): TextRun[] {
     const runs: TextRun[] = [];
     let open: TextRun | null = null;
     // 読んでいる途中のふりがな (1 文字ごとに付いていても、1 つの ruby のものは続けて読む) と、読み終えたもの
     let reading: TextRun | null = null;
     let readings: TextRun[] = [];
+    let skippedDiff = false;
 
     const cut = (): void => {
         for (const run of [open, ...readings]) if (run !== null && !isBlank(run.text)) runs.push(run);
@@ -61,7 +67,11 @@ export function runsOf(root: RunNode, scope: RunScope): TextRun[] {
     const append = (text: string, pre: boolean, node: RunNode | null, start: number): void => {
         if (text === '') return;
         open ??= { text: '', pre, pieces: [] };
-        if (node !== null) open.pieces.push({ node, at: open.text.length, start, length: text.length });
+        if (node !== null) {
+            open.pieces.push({ node, at: open.text.length, start, length: text.length });
+            if (skippedDiff && open.text !== '') (open.diffCuts ??= []).push(open.text.length);
+            skippedDiff = false;
+        }
         open.text += text;
     };
     // コードは行をまたいで一致させない。改行の文字はどちらの行にも入れない
@@ -87,6 +97,10 @@ export function runsOf(root: RunNode, scope: RunScope): TextRun[] {
     const walkElement = (node: RunNode, pre: boolean): void => {
         const name = node.nodeName.toUpperCase();
         const has = (className: string): boolean => node.classList?.contains(className) ?? false;
+        if (hasDiff && isDiffOnly(node)) {
+            skippedDiff = true;
+            return;
+        }
         if (has('mdag-math-block') || (scope === 'name' && has('mdag-details'))) {
             cut();
         } else if (SKIPPED.has(name) || has('mdag-icon') || has('mdag-math') || node.hasAttribute?.('hidden')) {
@@ -137,4 +151,10 @@ export function spanOf(run: TextRun, range: TextRange): { from: RunNode; fromAt:
         to: last.node,
         toAt: last.start + Math.min(last.length, range.end - last.at),
     };
+}
+
+// 色を付ける範囲。読まなかった差分の文字をまたぐ所で分け、その文字には色を付けない
+export function spansOf(run: TextRun, range: TextRange): Array<NonNullable<ReturnType<typeof spanOf>>> {
+    const cuts = run.diffCuts?.filter((at) => at > range.start && at < range.end) ?? [];
+    return [range.start, ...cuts].flatMap((start, index) => spanOf(run, { start, end: cuts[index] ?? range.end }) ?? []);
 }

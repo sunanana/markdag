@@ -19,15 +19,15 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
+use markdag_core::diff::types::DiffInput;
 use markdag_core::model::util::JsValue;
 use markdag_core::native::public_parsed;
 use markdag_core::parse::parse_document;
 use markdag_core::standalone::{StandaloneOptions, StandaloneRuntime, render_standalone_page};
+use markdag_core::types::ParsedDocument;
 use regex::Regex;
 
-use crate::document::{
-    base_dir, load_icon_refs, load_icon_svgs, load_type_refs, read_document, refs_of,
-};
+use crate::document::{base_dir, read_document, refs_of, with_external_files};
 
 const CORE_RUNTIME: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -43,12 +43,16 @@ pub fn run(file: &Path, output: Option<&Path>) -> ExitCode {
     let Some(markdown) = read_document(file) else {
         return ExitCode::from(2);
     };
-    let data = standalone_data(file, &markdown);
+    write_page(&standalone_data(file, &markdown), output)
+}
+
+/// 素材からページを組み立てて書く。output がなければ stdout に出す
+pub fn write_page(data: &JsValue, output: Option<&Path>) -> ExitCode {
     let defaults = StandaloneRuntime {
         script: CORE_RUNTIME.to_string(),
         style: STYLE.to_string(),
     };
-    let html = match render_standalone_page(&StandaloneOptions::default(), &data, &defaults) {
+    let html = match render_standalone_page(&StandaloneOptions::default(), data, &defaults) {
         Ok(html) => html,
         Err(error) => {
             eprintln!("単体 HTML を組み立てられませんでした: {error}");
@@ -69,32 +73,46 @@ pub fn run(file: &Path, output: Option<&Path>) -> ExitCode {
 
 fn standalone_data(file: &Path, markdown: &str) -> JsValue {
     let parsed = parse_document(markdown);
-    let mut data = IndexMap::new();
-    data.insert("parsed".to_string(), public_parsed(&parsed));
-    data.insert("source".to_string(), JsValue::String(markdown.to_string()));
-    let types = load_type_refs(file, markdown);
-    if !types.is_empty() {
-        data.insert("types".to_string(), JsValue::Object(types.clone()));
-    }
-    let scripts = load_hook_scripts(file, markdown);
-    if !scripts.is_empty() {
-        data.insert("hookScripts".to_string(), JsValue::Object(scripts));
-    }
-    let icon_aliases = load_icon_refs(file, markdown);
-    let svgs = load_icon_svgs(file, &parsed, types, icon_aliases.clone());
-    if !icon_aliases.is_empty() {
-        data.insert("iconAliases".to_string(), JsValue::Object(icon_aliases));
-    }
-    if !svgs.is_empty() {
-        let svgs = svgs.into_iter();
-        let svgs = svgs.map(|(path, svg)| (path, JsValue::String(svg)));
-        data.insert("icons".to_string(), JsValue::Object(svgs.collect()));
-    }
-    JsValue::Object(data)
+    let hook_scripts = load_hook_scripts(file, markdown);
+    let document = with_external_files(file, markdown.to_string(), &parsed);
+    JsValue::Object(material(&parsed, &document, hook_scripts))
 }
 
-// markdag.hooks.$ref が指す JavaScript のソースを、書かれたパスをキーにして集める
-fn load_hook_scripts(file: &Path, markdown: &str) -> IndexMap<String, JsValue> {
+/// 描く文書の素材 (欄の順は、ページの組み立てがそろえる)
+pub fn material(
+    parsed: &ParsedDocument,
+    document: &DiffInput,
+    hook_scripts: IndexMap<String, JsValue>,
+) -> IndexMap<String, JsValue> {
+    let source = JsValue::String(document.source.clone());
+    let mut data = IndexMap::from([
+        ("parsed".to_string(), public_parsed(parsed)),
+        ("source".to_string(), source),
+    ]);
+    data.extend(references(document));
+    if !hook_scripts.is_empty() {
+        data.insert("hookScripts".to_string(), JsValue::Object(hook_scripts));
+    }
+    data
+}
+
+/// 文書が指す外のファイルの中身を、素材の欄にしたもの。中身のある欄だけを返す
+pub fn references(document: &DiffInput) -> Vec<(String, JsValue)> {
+    let logos = document.logos.clone().unwrap_or_default().into_iter();
+    let logos = logos.map(|(path, svg)| (path, JsValue::String(svg)));
+    [
+        ("types", document.types.clone().unwrap_or_default()),
+        ("iconAliases", document.icons.clone().unwrap_or_default()),
+        ("icons", logos.collect()),
+    ]
+    .into_iter()
+    .filter(|(_, files)| !files.is_empty())
+    .map(|(key, files)| (key.to_string(), JsValue::Object(files)))
+    .collect()
+}
+
+/// markdag.hooks.$ref が指す JavaScript のソースを、書かれたパスをキーにして集める
+pub fn load_hook_scripts(file: &Path, markdown: &str) -> IndexMap<String, JsValue> {
     let base = base_dir(file);
     let mut scripts = IndexMap::new();
     for reference in refs_of(markdown, "hooks") {

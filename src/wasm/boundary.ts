@@ -32,7 +32,8 @@ export class WasmTrapError extends Error {
 }
 
 // wasm の関数が `{ error: { code, message } }` を返した (入力の JSON が契約に合わない、配置の誤りなど)。
-// code は境界の誤りの種類: invalid-input (入力の JSON を読めない)、layout-error (配置の層の誤り)、standalone-error (単体 HTML を組み立てられない)、output (出力を JSON にできない)
+// code は境界の誤りの種類: invalid-input (入力の JSON を読めない)、layout-error (配置の層の誤り)、standalone-error (単体 HTML を組み立てられない)、output (出力を JSON にできない)。
+// wasm を通らない呼び出しも、入力の形の誤りには invalid-input を、変換フックの中の差分のかかわる更新には update-in-transform を使う
 export class MarkdagError extends Error {
     readonly code: string;
     readonly functionName: string;

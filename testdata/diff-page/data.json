@@ -1,0 +1,1172 @@
+{
+ "parsed": {
+  "nodes": [
+   {
+    "id": 1,
+    "parent": null,
+    "depth": 1,
+    "html": "計画",
+    "refText": "計画",
+    "refId": null,
+    "groups": [],
+    "tags": [],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 27,
+     "end": 28
+    },
+    "task": null,
+    "details": null
+   },
+   {
+    "id": 2,
+    "parent": 1,
+    "depth": 2,
+    "html": "設計",
+    "refText": "設計",
+    "refId": null,
+    "groups": [
+     "run"
+    ],
+    "tags": [],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 29,
+     "end": 30
+    },
+    "task": null,
+    "details": null
+   },
+   {
+    "id": 3,
+    "parent": 2,
+    "depth": 3,
+    "html": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z\"/><path d=\"M7 6h5v12H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z\"/></svg> 画面を &quot;5 枚&quot; 描く <span class=\"mdag-icon\" data-icon=\"gh\">:gh:</span>",
+    "refText": "画面を \"5 枚\" 描く",
+    "refId": null,
+    "groups": [],
+    "tags": [
+     {
+      "key": "priority",
+      "values": [
+       "high"
+      ],
+      "at": {
+       "line": 32,
+       "column": 25,
+       "length": 14
+      }
+     }
+    ],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 31,
+     "end": 32
+    },
+    "task": {
+     "line": 31,
+     "state": "doing",
+     "checked": false
+    },
+    "details": null
+   },
+   {
+    "id": 4,
+    "parent": 2,
+    "depth": 3,
+    "html": "<img src=\"./shots/new.png\" alt=\"図\">",
+    "refText": "",
+    "refId": null,
+    "groups": [],
+    "tags": [],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 32,
+     "end": 33
+    },
+    "task": null,
+    "details": null
+   },
+   {
+    "id": 5,
+    "parent": 2,
+    "depth": 3,
+    "html": "新しい案 <span class=\"mdag-icon\" data-icon=\"new\">:new:</span>",
+    "refText": "新しい案",
+    "refId": null,
+    "groups": [],
+    "tags": [],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 33,
+     "end": 35
+    },
+    "task": null,
+    "details": null
+   },
+   {
+    "id": 6,
+    "parent": 1,
+    "depth": 2,
+    "html": "公開",
+    "refText": "公開",
+    "refId": null,
+    "groups": [
+     "rest"
+    ],
+    "tags": [],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 35,
+     "end": 36
+    },
+    "task": null,
+    "details": null
+   },
+   {
+    "id": 7,
+    "parent": 6,
+    "depth": 3,
+    "html": "&lt;b&gt;太字&lt;/b&gt;の項目\n<blockquote data-lines=\"38,40\" class=\"mdag-details\">\n<p data-lines=\"38,40\">詳細は 1 行<br>\n続き </script> の文字</p>\n</blockquote>",
+    "refText": "<b>太字</b>の項目",
+    "refId": null,
+    "groups": [],
+    "tags": [],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 37,
+     "end": 41
+    },
+    "task": null,
+    "details": "<p data-lines=\"38,40\">詳細は 1 行<br>\n続き </script> の文字</p>"
+   },
+   {
+    "id": 8,
+    "parent": 1,
+    "depth": 2,
+    "html": "作る",
+    "refText": "作る",
+    "refId": null,
+    "groups": [
+     "rest"
+    ],
+    "tags": [],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 41,
+     "end": 42
+    },
+    "task": null,
+    "details": null
+   },
+   {
+    "id": 9,
+    "parent": 8,
+    "depth": 3,
+    "html": "\n<p data-lines=\"43,44\">数式は <span class=\"mdag-math\">a - b</span> のまま</p>",
+    "refText": "数式は a - b のまま",
+    "refId": null,
+    "groups": [],
+    "tags": [],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 43,
+     "end": 44
+    },
+    "task": null,
+    "details": null
+   },
+   {
+    "id": 10,
+    "parent": 8,
+    "depth": 3,
+    "html": "\n<p data-lines=\"44,45\">コード</p>\n<pre data-lines=\"46,49\"><code class=\"language-js\">const after = 1;\n</code></pre>",
+    "refText": "コード",
+    "refId": null,
+    "groups": [],
+    "tags": [],
+    "milestone": false,
+    "foldHint": 0,
+    "lines": {
+     "start": 44,
+     "end": 49
+    },
+    "task": null,
+    "details": null
+   }
+  ],
+  "frontmatter": {
+   "title": "計画 2",
+   "limit": null,
+   "ratio": 1.5,
+   "markdag": {
+    "types": {
+     "$ref": "./types.yaml"
+    },
+    "icons": {
+     "$ref": "./icons.yaml",
+     "new": "./logos/new.svg",
+     "k8s": "simple-icons:kubernetes"
+    },
+    "hooks": {
+     "$ref": "./badge.js"
+    },
+    "tags": {
+     "keys": {
+      "priority": {
+       "type": "priority"
+      }
+     }
+    },
+    "groups": {
+     "7": {
+      "label": "週"
+     },
+     "2024": {
+      "label": "去年"
+     },
+     "run": {
+      "label": "実行"
+     },
+     "rest": {
+      "label": "残り"
+     }
+    },
+    "relations": {
+     "depends": [
+      "設計 --> 作る",
+      "設計 --> 公開"
+     ]
+    }
+   }
+  },
+  "extracted": true,
+  "taskIcons": {
+   "todo": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z\"/></svg>",
+   "done": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.3 12.6 7.1-7.1-1.4-1.4-5.7 5.7-2.6-2.6-1.4 1.4z\"/></svg>",
+   "doing": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z\"/><path d=\"M7 6h5v12H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z\"/></svg>",
+   "canceled": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z\"/><path d=\"M8 11h8v2H8z\"/></svg>"
+  },
+  "styleUrls": [
+   "https://cdn.jsdelivr.net/npm/katex@0.16.18/dist/katex.min.css",
+   "https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.11.1/styles/default.min.css"
+  ]
+ },
+ "source": "---\ntitle: 計画 2\nlimit: .inf\nratio: 1.5\nmarkdag:\n    types:\n        $ref: ./types.yaml\n    icons:\n        $ref: ./icons.yaml\n        new: ./logos/new.svg\n        k8s: simple-icons:kubernetes\n    hooks:\n        $ref: ./badge.js\n    tags:\n        keys:\n            priority: { type: priority }\n    groups:\n        run: { label: 実行 }\n        \"2024\": { label: 去年 }\n        rest: { label: 残り }\n        \"7\": { label: 週 }\n    relations:\n        depends:\n            - 設計 --> 作る\n            - 設計 --> 公開\n---\n\n# 計画\n\n## 設計 %run\n\n- [/] 画面を \"5 枚\" 描く :gh: #priority:high\n- ![図](./shots/new.png)\n- 新しい案 :new:\n\n## 公開 %rest\n\n- <b>太字</b>の項目\n    > 詳細は 1 行\n    > 続き </script> の文字\n\n## 作る %rest\n\n- 数式は $a - b$ のまま\n- コード\n\n  ```js\n  const after = 1;\n  ```\n",
+ "types": {
+  "./types.yaml": {
+   "priority": {
+    "type": "enum",
+    "values": [
+     "low",
+     "middle",
+     "high"
+    ]
+   }
+  }
+ },
+ "hookScripts": {
+  "./badge.js": "export function decorateNode(context) {\n    return { badge: `n${context.node.id}` };\n}\n"
+ },
+ "iconAliases": {
+  "./icons.yaml": {
+   "gh": "./logos/gh.svg",
+   "person": "./logos/person.svg"
+  }
+ },
+ "icons": {
+  "./logos/gh.svg": "<svg viewBox=\"0 0 24 24\"><path d=\"M0 0h12v24H0z\"/></svg>",
+  "./logos/new.svg": "<svg viewBox=\"0 0 24 24\"><path d=\"M0 0h14v24H0z\"/></svg>"
+ },
+ "diff": {
+  "result": {
+   "nodes": [
+    {
+     "id": 3,
+     "baseId": 3,
+     "line": 32,
+     "label": "画面を \"5 枚\" 描く",
+     "kind": "item",
+     "counted": true,
+     "status": "changed",
+     "match": "similar",
+     "changes": [
+      {
+       "kind": "content",
+       "surface": "node"
+      },
+      {
+       "kind": "tag",
+       "surface": "tags"
+      },
+      {
+       "kind": "task",
+       "surface": "node"
+      },
+      {
+       "kind": "icon",
+       "surface": "node"
+      }
+     ],
+     "content": {
+      "parts": [
+       {
+        "kind": "text",
+        "op": "equal",
+        "text": "画面を \""
+       },
+       {
+        "kind": "text",
+        "op": "delete",
+        "text": "3"
+       },
+       {
+        "kind": "text",
+        "op": "insert",
+        "text": "5"
+       },
+       {
+        "kind": "text",
+        "op": "equal",
+        "text": " 枚\" 描く "
+       },
+       {
+        "kind": "icon",
+        "op": "equal",
+        "alias": "gh"
+       }
+      ]
+     },
+     "tags": [
+      {
+       "key": "priority",
+       "status": "changed",
+       "added": [
+        "high"
+       ],
+       "removed": [
+        "low"
+       ]
+      }
+     ],
+     "task": {
+      "from": "todo",
+      "to": "doing"
+     },
+     "icons": [
+      {
+       "surface": "node",
+       "added": [],
+       "removed": [],
+       "redefined": [
+        "gh"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "baseId": 5,
+     "line": 33,
+     "label": "",
+     "kind": "item",
+     "counted": true,
+     "status": "changed",
+     "match": "similar",
+     "changes": [
+      {
+       "kind": "content",
+       "surface": "node"
+      }
+     ],
+     "content": {
+      "parts": [
+       {
+        "kind": "image",
+        "op": "delete",
+        "src": "./shots/old.png",
+        "alt": "図"
+       },
+       {
+        "kind": "image",
+        "op": "insert",
+        "src": "./shots/new.png",
+        "alt": "図"
+       }
+      ]
+     }
+    },
+    {
+     "id": 5,
+     "baseId": null,
+     "line": 34,
+     "label": "新しい案",
+     "kind": "item",
+     "counted": true,
+     "status": "added",
+     "match": null,
+     "changes": []
+    },
+    {
+     "id": 6,
+     "baseId": null,
+     "line": 36,
+     "label": "公開",
+     "kind": "heading",
+     "counted": true,
+     "status": "added",
+     "match": null,
+     "changes": []
+    },
+    {
+     "id": 7,
+     "baseId": 9,
+     "line": 38,
+     "label": "<b>太字</b>の項目",
+     "kind": "item",
+     "counted": true,
+     "status": "moved",
+     "match": "exact",
+     "changes": [
+      {
+       "kind": "details",
+       "surface": "details"
+      }
+     ],
+     "details": {
+      "lines": [
+       {
+        "op": "equal",
+        "text": "詳細は 1 行"
+       },
+       {
+        "op": "insert",
+        "text": "続き </script> の文字"
+       }
+      ],
+      "content": {
+       "parts": [
+        {
+         "kind": "open",
+         "op": "equal",
+         "of": "block"
+        },
+        {
+         "kind": "text",
+         "op": "equal",
+         "text": "詳細は 1 行"
+        },
+        {
+         "kind": "break",
+         "op": "insert"
+        },
+        {
+         "kind": "text",
+         "op": "insert",
+         "text": "続き の文字"
+        },
+        {
+         "kind": "close",
+         "op": "equal",
+         "of": "block"
+        }
+       ]
+      }
+     },
+     "move": {
+      "kind": "reparent",
+      "from": {
+       "parent": {
+        "side": "next",
+        "id": 8,
+        "label": "作る"
+       },
+       "after": {
+        "side": "next",
+        "id": 10,
+        "label": "コード"
+       }
+      },
+      "to": {
+       "parent": {
+        "side": "next",
+        "id": 6,
+        "label": "公開"
+       },
+       "after": null
+      }
+     }
+    },
+    {
+     "id": 9,
+     "baseId": 7,
+     "line": 44,
+     "label": "数式は a - b のまま",
+     "kind": "item",
+     "counted": true,
+     "status": "changed",
+     "match": "similar",
+     "changes": [
+      {
+       "kind": "content",
+       "surface": "node"
+      }
+     ],
+     "content": {
+      "parts": [
+       {
+        "kind": "text",
+        "op": "equal",
+        "text": "数式は "
+       },
+       {
+        "kind": "math",
+        "op": "delete",
+        "tex": "a + b",
+        "block": false
+       },
+       {
+        "kind": "math",
+        "op": "insert",
+        "tex": "a - b",
+        "block": false
+       },
+       {
+        "kind": "text",
+        "op": "equal",
+        "text": " のまま"
+       }
+      ]
+     }
+    },
+    {
+     "id": 10,
+     "baseId": 8,
+     "line": 45,
+     "label": "コード",
+     "kind": "item",
+     "counted": true,
+     "status": "changed",
+     "match": "exact",
+     "changes": [
+      {
+       "kind": "content",
+       "surface": "node"
+      }
+     ],
+     "content": {
+      "parts": [
+       {
+        "kind": "text",
+        "op": "equal",
+        "text": "コード"
+       },
+       {
+        "kind": "code",
+        "op": "change",
+        "baseLanguage": "js",
+        "language": "js",
+        "lines": [
+         {
+          "op": "change",
+          "parts": [
+           {
+            "op": "equal",
+            "text": "const "
+           },
+           {
+            "op": "delete",
+            "text": "before"
+           },
+           {
+            "op": "insert",
+            "text": "after"
+           },
+           {
+            "op": "equal",
+            "text": " = 1;"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "removed": [
+    {
+     "baseId": 4,
+     "line": 31,
+     "label": "捨てたメモ",
+     "kind": "item",
+     "counted": true,
+     "at": {
+      "parent": {
+       "side": "next",
+       "id": 2,
+       "label": "設計"
+      },
+      "after": {
+       "side": "next",
+       "id": 3,
+       "label": "画面を \"5 枚\" 描く"
+      }
+     }
+    }
+   ],
+   "relations": {
+    "added": [
+     {
+      "index": 1,
+      "kind": "depends",
+      "source": {
+       "side": "next",
+       "id": 2,
+       "label": "設計"
+      },
+      "target": {
+       "side": "next",
+       "id": 6,
+       "label": "公開"
+      }
+     }
+    ],
+    "removed": [
+     {
+      "index": 1,
+      "kind": "depends",
+      "source": {
+       "side": "base",
+       "id": 4,
+       "label": "捨てたメモ"
+      },
+      "target": {
+       "side": "next",
+       "id": 8,
+       "label": "作る"
+      }
+     }
+    ],
+    "changed": [],
+    "unchanged": 1
+   },
+   "frontmatter": [
+    {
+     "path": [
+      "title"
+     ],
+     "from": "計画",
+     "to": "計画 2"
+    },
+    {
+     "path": [
+      "ratio"
+     ],
+     "from": null,
+     "to": 1.5
+    },
+    {
+     "path": [
+      "markdag",
+      "icons",
+      "new"
+     ],
+     "to": "./logos/new.svg"
+    },
+    {
+     "path": [
+      "markdag",
+      "icons",
+      "old"
+     ],
+     "from": "./logos/old.svg"
+    },
+    {
+     "path": [
+      "markdag",
+      "hooks"
+     ],
+     "to": {
+      "$ref": "./badge.js"
+     }
+    },
+    {
+     "path": [
+      "markdag",
+      "tags",
+      "keys",
+      "owner"
+     ],
+     "from": {
+      "type": "string",
+      "icon": "person"
+     }
+    },
+    {
+     "path": [
+      "markdag",
+      "groups",
+      "7"
+     ],
+     "to": {
+      "label": "週"
+     }
+    },
+    {
+     "path": [
+      "markdag",
+      "relations",
+      "depends",
+      1
+     ],
+     "from": "捨てたメモ --> 作る"
+    },
+    {
+     "path": [
+      "markdag",
+      "relations",
+      "depends",
+      1
+     ],
+     "to": "設計 --> 公開"
+    }
+   ],
+   "definitions": {
+    "groups": {
+     "added": [
+      "7"
+     ],
+     "removed": [],
+     "changed": []
+    },
+    "tagKeys": {
+     "added": [],
+     "removed": [
+      "owner"
+     ],
+     "changed": [
+      {
+       "key": "priority",
+       "from": {
+        "key": "priority",
+        "alternatives": [
+         {
+          "primitive": "enum",
+          "values": [
+           "low",
+           "high"
+          ]
+         }
+        ],
+        "multiple": false,
+        "unique": false,
+        "description": null
+       },
+       "to": {
+        "key": "priority",
+        "alternatives": [
+         {
+          "primitive": "enum",
+          "values": [
+           "low",
+           "middle",
+           "high"
+          ]
+         }
+        ],
+        "multiple": false,
+        "unique": false,
+        "description": null
+       }
+      }
+     ]
+    },
+    "iconAliases": {
+     "added": [
+      "new"
+     ],
+     "removed": [
+      "old"
+     ],
+     "changed": []
+    },
+    "groupOrder": null
+   },
+   "external": [
+    {
+     "kind": "types",
+     "ref": "./types.yaml",
+     "status": "changed"
+    },
+    {
+     "kind": "logo",
+     "ref": "./logos/gh.svg",
+     "status": "changed"
+    },
+    {
+     "kind": "logo",
+     "ref": "./logos/new.svg",
+     "status": "added"
+    },
+    {
+     "kind": "logo",
+     "ref": "./logos/old.svg",
+     "status": "removed"
+    },
+    {
+     "kind": "logo",
+     "ref": "./logos/person.svg",
+     "status": "removed"
+    }
+   ],
+   "diagnostics": {
+    "added": [
+     {
+      "severity": "info",
+      "code": "hooks-unresolved",
+      "message": "markdag.hooks.$ref「./badge.js」は読み込まれていないので、このフックは動きません",
+      "at": {
+       "line": 13,
+       "column": 15,
+       "length": 10
+      },
+      "hint": "このアプリはフックを読み込みません (markdag.rules ならコードなしで効きます)"
+     }
+    ],
+    "resolved": []
+   },
+   "matches": [
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     5,
+     4
+    ],
+    [
+     9,
+     7
+    ],
+    [
+     6,
+     8
+    ],
+    [
+     7,
+     9
+    ],
+    [
+     8,
+     10
+    ]
+   ],
+   "summary": {
+    "added": 2,
+    "removed": 1,
+    "changed": 4,
+    "moved": 1,
+    "relationsAdded": 1,
+    "relationsRemoved": 1,
+    "relationsChanged": 0,
+    "frontmatter": 9
+   },
+   "sourceChanged": true,
+   "limited": false
+  },
+  "base": {
+   "parsed": {
+    "nodes": [
+     {
+      "id": 1,
+      "parent": null,
+      "depth": 1,
+      "html": "計画",
+      "refText": "計画",
+      "refId": null,
+      "groups": [],
+      "tags": [],
+      "milestone": false,
+      "foldHint": 0,
+      "lines": {
+       "start": 25,
+       "end": 26
+      },
+      "task": null,
+      "details": null
+     },
+     {
+      "id": 2,
+      "parent": 1,
+      "depth": 2,
+      "html": "設計",
+      "refText": "設計",
+      "refId": null,
+      "groups": [
+       "run"
+      ],
+      "tags": [],
+      "milestone": false,
+      "foldHint": 0,
+      "lines": {
+       "start": 27,
+       "end": 28
+      },
+      "task": null,
+      "details": null
+     },
+     {
+      "id": 3,
+      "parent": 2,
+      "depth": 3,
+      "html": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z\"/></svg> 画面を &quot;3 枚&quot; 描く <span class=\"mdag-icon\" data-icon=\"gh\">:gh:</span>",
+      "refText": "画面を \"3 枚\" 描く",
+      "refId": null,
+      "groups": [],
+      "tags": [
+       {
+        "key": "priority",
+        "values": [
+         "low"
+        ],
+        "at": {
+         "line": 30,
+         "column": 25,
+         "length": 13
+        }
+       }
+      ],
+      "milestone": false,
+      "foldHint": 0,
+      "lines": {
+       "start": 29,
+       "end": 30
+      },
+      "task": {
+       "line": 29,
+       "state": "todo",
+       "checked": false
+      },
+      "details": null
+     },
+     {
+      "id": 4,
+      "parent": 2,
+      "depth": 3,
+      "html": "捨てたメモ <span class=\"mdag-icon\" data-icon=\"old\">:old:</span> <span class=\"mdag-icon\" data-icon=\"k8s\">:k8s:</span>",
+      "refText": "捨てたメモ",
+      "refId": null,
+      "groups": [],
+      "tags": [
+       {
+        "key": "owner",
+        "values": [
+         "sato"
+        ],
+        "at": {
+         "line": 31,
+         "column": 21,
+         "length": 11
+        }
+       }
+      ],
+      "milestone": false,
+      "foldHint": 0,
+      "lines": {
+       "start": 30,
+       "end": 31
+      },
+      "task": null,
+      "details": null
+     },
+     {
+      "id": 5,
+      "parent": 2,
+      "depth": 3,
+      "html": "<img src=\"./shots/old.png\" alt=\"図\">",
+      "refText": "",
+      "refId": null,
+      "groups": [],
+      "tags": [],
+      "milestone": false,
+      "foldHint": 0,
+      "lines": {
+       "start": 31,
+       "end": 33
+      },
+      "task": null,
+      "details": null
+     },
+     {
+      "id": 6,
+      "parent": 1,
+      "depth": 2,
+      "html": "作る",
+      "refText": "作る",
+      "refId": null,
+      "groups": [
+       "rest"
+      ],
+      "tags": [],
+      "milestone": false,
+      "foldHint": 0,
+      "lines": {
+       "start": 33,
+       "end": 34
+      },
+      "task": null,
+      "details": null
+     },
+     {
+      "id": 7,
+      "parent": 6,
+      "depth": 3,
+      "html": "\n<p data-lines=\"35,36\">数式は <span class=\"mdag-math\">a + b</span> のまま</p>",
+      "refText": "数式は a + b のまま",
+      "refId": null,
+      "groups": [],
+      "tags": [],
+      "milestone": false,
+      "foldHint": 0,
+      "lines": {
+       "start": 35,
+       "end": 36
+      },
+      "task": null,
+      "details": null
+     },
+     {
+      "id": 8,
+      "parent": 6,
+      "depth": 3,
+      "html": "\n<p data-lines=\"36,37\">コード</p>\n<pre data-lines=\"38,41\"><code class=\"language-js\">const before = 1;\n</code></pre>",
+      "refText": "コード",
+      "refId": null,
+      "groups": [],
+      "tags": [],
+      "milestone": false,
+      "foldHint": 0,
+      "lines": {
+       "start": 36,
+       "end": 42
+      },
+      "task": null,
+      "details": null
+     },
+     {
+      "id": 9,
+      "parent": 6,
+      "depth": 3,
+      "html": "<p data-lines=\"42,43\">&lt;b&gt;太字&lt;/b&gt;の項目</p>\n<blockquote data-lines=\"43,44\" class=\"mdag-details\">\n<p data-lines=\"43,44\">詳細は 1 行</p>\n</blockquote>",
+      "refText": "<b>太字</b>の項目",
+      "refId": null,
+      "groups": [],
+      "tags": [],
+      "milestone": false,
+      "foldHint": 0,
+      "lines": {
+       "start": 42,
+       "end": 44
+      },
+      "task": null,
+      "details": "<p data-lines=\"43,44\">詳細は 1 行</p>"
+     }
+    ],
+    "frontmatter": {
+     "title": "計画",
+     "limit": null,
+     "ratio": null,
+     "markdag": {
+      "types": {
+       "$ref": "./types.yaml"
+      },
+      "icons": {
+       "$ref": "./icons.yaml",
+       "old": "./logos/old.svg",
+       "k8s": "simple-icons:kubernetes"
+      },
+      "tags": {
+       "keys": {
+        "priority": {
+         "type": "priority"
+        },
+        "owner": {
+         "type": "string",
+         "icon": "person"
+        }
+       }
+      },
+      "groups": {
+       "2024": {
+        "label": "去年"
+       },
+       "run": {
+        "label": "実行"
+       },
+       "rest": {
+        "label": "残り"
+       }
+      },
+      "relations": {
+       "depends": [
+        "設計 --> 作る",
+        "捨てたメモ --> 作る"
+       ]
+      }
+     }
+    },
+    "extracted": true,
+    "taskIcons": {
+     "todo": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z\"/></svg>",
+     "done": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm3.3 12.6 7.1-7.1-1.4-1.4-5.7 5.7-2.6-2.6-1.4 1.4z\"/></svg>",
+     "doing": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z\"/><path d=\"M7 6h5v12H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z\"/></svg>",
+     "canceled": "<svg width=\"16\" height=\"16\" viewBox=\"0 -3 24 24\"><path fill-rule=\"evenodd\" d=\"M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z\"/><path d=\"M8 11h8v2H8z\"/></svg>"
+    },
+    "styleUrls": [
+     "https://cdn.jsdelivr.net/npm/katex@0.16.18/dist/katex.min.css",
+     "https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.11.1/styles/default.min.css"
+    ]
+   },
+   "types": {
+    "./types.yaml": {
+     "priority": {
+      "type": "enum",
+      "values": [
+       "low",
+       "high"
+      ]
+     }
+    }
+   },
+   "iconAliases": {
+    "./icons.yaml": {
+     "gh": "./logos/gh.svg",
+     "person": "./logos/person.svg"
+    }
+   },
+   "icons": {
+    "./logos/gh.svg": "<svg viewBox=\"0 0 24 24\"><path d=\"M0 0h11v24H0z\"/></svg>",
+    "./logos/old.svg": "<svg viewBox=\"0 0 24 24\"><path d=\"M0 0h13v24H0z\"/></svg>",
+    "./logos/person.svg": "<svg viewBox=\"0 0 24 24\"><path d=\"M0 0h15v24H0z\"/></svg>"
+   }
+  }
+ }
+}

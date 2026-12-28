@@ -22,6 +22,21 @@ export interface ExampleRun {
     notes: number;
 }
 
+// ブラウザの頁で描いて確かめるコード例に要るもの。頁には、図を置く空の要素 #container がある
+export interface ExampleDrawing {
+    // 例の前に置く JavaScript。前提の値を作る
+    before: string;
+    // 例のあとに、同じ頁で順に行うこと
+    steps: ExampleStep[];
+}
+
+export interface ExampleStep {
+    // 例の関数を呼んで描く JavaScript
+    run: string;
+    // そのときの図の CSS セレクタ → 当てはまる要素の数
+    shows: Record<string, number>;
+}
+
 export interface ExampleSpec<Name extends string = string> {
     doc: string;
     heading: string;
@@ -33,6 +48,7 @@ export interface ExampleSpec<Name extends string = string> {
     // フックのモジュールの例が export するはずのフックの名前
     hooks?: string[];
     run?: ExampleRun;
+    draw?: ExampleDrawing;
 }
 
 export interface ExampleTable {
@@ -49,7 +65,7 @@ export interface DocExamples {
 const nameOf = (target: { doc: string; heading: string; index?: number }): string => `${target.doc} の「${target.heading}」の ${target.index ?? 1} 番目`;
 
 // 対応表の項目をコード例に結び付ける。結び付かない項目は、対応表が古くなったということなのでずれにする
-function matchSpecs(docs: DocExamples[], specs: ExampleSpec[]): { matched: Map<CodeBlock, ExampleSpec>; problems: Problem[] } {
+export function matchSpecs(docs: DocExamples[], specs: ExampleSpec[]): { matched: Map<CodeBlock, ExampleSpec>; problems: Problem[] } {
     const matched = new Map<CodeBlock, ExampleSpec>();
     const problems: Problem[] = [];
     const repeated = new Set<string>();

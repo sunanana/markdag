@@ -4,6 +4,7 @@
 // タスクの切り替えは、書き換えた原文の保存先がないので既定では受け付けない。scratch を選ぶとページの中だけで切り替わる
 // (解析結果の上で状態と記号を差し替えて描き直す。開き直すと書き出したときの状態に戻る)。
 import { createHookBridge } from '../bridge';
+import type { DocumentDiff } from '../diff/diff';
 import type { HookModule } from '../model/hooks';
 import { hostOf } from '../view/host';
 import type { IconResolver } from '../view/icon-resolver';
@@ -12,6 +13,7 @@ import { replaceLeadingMark, toggleTask, type OutlineNode, type ParsedDocument, 
 import { nextTaskMark, taskMarkOf, taskStateOf } from '../parse/task';
 import { discard } from '../run-all';
 import { attachSearch } from '../search/attach';
+import { viewDiffOf, type ViewDiff } from '../view/diff/prepare';
 import { MarkdagView, type ViewHooks, type ViewOptions, type ViewTransform } from '../view/view';
 
 // 開いた先で効く表示の指定。見る人が変えられるものだけで、配置の差し替えのような関数は持てない
@@ -50,6 +52,12 @@ export interface StandaloneData {
     // 解決済みのロゴ。ref (set:name か相対パス) → SVG の文字列。開いたときに同期の resolver として使い、ネットワークには出ない。
     // ここにない ref は書いたとおりの文字のままで、icon-unresolved (warning) を diagnostics に足す。描画の側が入れるときに sanitizeSvg を通す
     icons?: Record<string, string>;
+    // 書き出すときに比べた、前のドキュメントとの差分 (buildStandaloneHtml の diffFrom から作る)。開いたページは比べ直さない。
+    // parsed と一緒に渡す。base は残像を描くための前のドキュメントで、欄の形は外側の同じ名前の欄と同じ
+    diff?: {
+        result: DocumentDiff;
+        base: Pick<StandaloneData, 'types' | 'iconAliases' | 'icons'> & { parsed: ParsedDocument };
+    };
 }
 
 export interface StandaloneDiagram {
@@ -109,9 +117,17 @@ export function bakedIconResolver(icons: Record<string, string> | undefined): Ic
     return (ref) => (Object.hasOwn(icons, ref) && typeof icons[ref] === 'string' ? icons[ref] : null);
 }
 
+// 埋めた差分から、図に渡す値を作る。前のドキュメントの診断は出さないので、原文なしで組み立てる
+function bakedDiff({ result, base }: NonNullable<StandaloneData['diff']>): ViewDiff {
+    const { parsed, types, iconAliases, icons } = base;
+    return viewDiffOf(result, { parsed, model: buildModel(parsed.nodes, parsed.frontmatter, undefined, { types, icons: iconAliases }) }, icons);
+}
+
 export async function mountStandalone(container: HTMLElement, data: StandaloneData): Promise<StandaloneDiagram> {
     const fromSource = data.parsed === undefined;
     if (fromSource && data.source === undefined) throw new Error('parsed か source のどちらかが要ります');
+    // 原文から描くと、フックの transformSource で、比べたときとノードの番号がずれることがある
+    if (fromSource && data.diff) throw new Error('diff を渡すときは parsed も要ります');
     const tasks: StandaloneTasks = data.tasks ?? 'readonly';
 
     const loaded = data.hookScripts ? await importHookScripts(data.hookScripts) : null;
@@ -161,6 +177,8 @@ export async function mountStandalone(container: HTMLElement, data: StandaloneDa
     });
 
     const extra = { types: data.types, hookRefs, icons: data.iconAliases };
+    const diff = data.diff ? bakedDiff(data.diff) : null;
+    let isDrawn = false;
     const draw = (fit: boolean): void => {
         let current: ParsedDocument;
         let model: GraphModel;
@@ -174,7 +192,10 @@ export async function mountStandalone(container: HTMLElement, data: StandaloneDa
             if (rendered !== source) ({ parsed: current, model } = renderDocument(rendered, extra));
         }
         diagnostics = [...model.diagnostics, ...(loaded?.diagnostics ?? [])];
-        bridge.setDocument(current, model, fit);
+        // 描き直しでは、まだ既読にしていない (薄れてもいない) ときだけ、同じ差分を渡す
+        const isDiffShown = !isDrawn || view.getDiff() !== null;
+        isDrawn = true;
+        bridge.setDocument(current, model, fit, isDiffShown ? diff : null);
     };
 
     const { search = true, ...viewOptions } = data.view ?? {};

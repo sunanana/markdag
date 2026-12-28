@@ -30,6 +30,12 @@ export const GIVENS = {
     showTransient: { value: "((diagnostic: import('markdag').Diagnostic) => void)" },
     resolveIcon: { value: "import('markdag').IconResolver" },
 
+    // 前と後のドキュメントと、変わったことを知るもの
+    readDocument: { value: "(() => Promise<import('markdag').DiffInput>)" },
+    watchDocument: { value: "((onChange: (next: import('markdag').DiffInput) => void) => void)" },
+    readButton: { value: 'HTMLButtonElement' },
+    earlierSource: { value: 'string' },
+
     // 文書が指すファイルを読む道具と、読んだもの
     documentDir: { value: 'string' },
     documentUrl: { value: 'string' },
@@ -38,12 +44,14 @@ export const GIVENS = {
     parseYaml: { value: "typeof import('yaml').parse" },
     types: { value: 'Record<string, unknown>' },
     iconAliases: { value: 'Record<string, unknown>' },
+    icons: { value: 'Record<string, string>' },
     hookRefs: { value: 'Record<string, unknown>' },
 
     // markdag が返したもの
     parsed: { value: "import('markdag').ParsedDocument" },
     model: { value: "import('markdag').GraphModel" },
     diagram: { value: "import('markdag').MarkdagDiagram" },
+    view: { value: "import('markdag').MarkdagView" },
 
     // script のタグで読む版は、既定の入口と同じものをこの名前で出す
     markdag: { value: "typeof import('markdag')" },
@@ -77,6 +85,41 @@ export const EXAMPLES: Array<ExampleSpec<keyof typeof GIVENS>> = [
     { doc: USAGE, heading: 'Tag types from other files', given: ['buildModel', 'parsed', 'source', 'parseYaml', 'readTextFile', 'resolve', 'documentDir'] },
     { doc: USAGE, heading: 'Logo aliases from other files', given: ['buildModel', 'parsed', 'source', 'parseYaml', 'readTextFile', 'resolve', 'documentDir'] },
     { doc: USAGE, heading: 'Comparing two documents', given: [], run: { notes: 0 } },
+    { doc: USAGE, heading: 'Drawing the differences', given: ['readDocument', 'watchDocument', 'readButton', 'container'] },
+    {
+        doc: USAGE,
+        heading: 'Differences without `render`',
+        given: ['view'],
+        // 相対パスのロゴを替えた 2 つ。前のロゴは消えたロゴとして、後のロゴは増えたロゴとして、どちらも絵で出る。
+        // 続けて、そのファイルのなくなった版を描く。図が前に受け取った絵は残らず、文字になる
+        draw: {
+            before: `
+                import { init, MarkdagView } from 'markdag/core';
+                await init();
+                const view = new MarkdagView(document.querySelector('#container'));
+                const logo = (path) => '<svg viewBox="0 0 9 9"><path d="' + path + '"/></svg>';
+                const plan = (name) => '---\\nmarkdag:\\n    icons: { old: ./old.svg, new: ./new.svg }\\n---\\n# Plan\\n## :' + name + ': App\\n';
+            `,
+            steps: [
+                {
+                    run: "const [old, next] = [{ source: plan('old'), logos: { './old.svg': logo('M0 0h1') } }, { source: plan('new'), logos: { './new.svg': logo('M0 0h2') } }]; drawChanges(old, next);",
+                    shows: {
+                        '#container .mdag-node[data-id="2"][data-diff="changed"]': 1,
+                        '#container .mdag-node[data-id="2"] .mdag-diff-del .mdag-icon path[d="M0 0h1"]': 1,
+                        '#container .mdag-node[data-id="2"] .mdag-diff-logo path[d="M0 0h2"]': 1,
+                    },
+                },
+                {
+                    run: 'drawChanges(next, { source: `${next.source}## More\\n` });',
+                    shows: {
+                        '#container .mdag-node[data-id="3"][data-diff="added"]': 1,
+                        '#container .mdag-node[data-id="2"] .mdag-icon': 1,
+                        '#container .mdag-node[data-id="2"] .mdag-icon svg': 0,
+                    },
+                },
+            ],
+        },
+    },
     { doc: USAGE, heading: REWRITING, given: [], run: { notes: 1 } },
     { doc: USAGE, heading: 'Building an editing layer on the view', given: ['container', 'markdownText'] },
     { doc: USAGE, heading: 'Logos', given: [], sameAs: { IconResolver: "import('markdag').IconResolver" } },
@@ -87,6 +130,7 @@ export const EXAMPLES: Array<ExampleSpec<keyof typeof GIVENS>> = [
     { doc: USAGE, heading: 'Hooks', index: 3, given: [], hooks: ['beforeTaskToggle'] },
     { doc: USAGE, heading: 'Standalone HTML', given: ['parsed', 'types', 'diagram'] },
     { doc: USAGE, heading: 'Logos in standalone HTML', given: ['buildStandaloneHtml', 'model', 'resolveIcon', 'parsed', 'iconAliases'] },
+    { doc: USAGE, heading: 'Differences in standalone HTML', given: ['buildStandaloneHtml', 'source', 'types', 'iconAliases', 'icons', 'earlierSource'] },
     {
         doc: USAGE,
         heading: 'Diagnostics without rendering',
@@ -138,6 +182,7 @@ export const TABLES: TableSpec[] = [
     },
     { heading: 'What is in sight', header: ['Field of `DiffVisibility`', 'Meaning'], label: 'DiffVisibility', names: "keyof import('markdag').DiffVisibility" },
     { heading: 'What is in sight', header: ['Field of `VisibleDiff`', 'Meaning'], label: 'VisibleDiff', names: "keyof import('markdag').VisibleDiff" },
+    { heading: 'Drawing the differences', header: ['Option', 'Type', 'Meaning'], label: 'UpdateOptions', names: "keyof import('markdag').UpdateOptions" },
     { heading: 'Driving the view', header: ['Method', 'Meaning'], label: 'MarkdagView', names: "keyof import('markdag').MarkdagView" },
     { heading: 'View callbacks', header: ['Hook', 'When'], label: 'ViewHooks', names: "keyof import('markdag').ViewHooks" },
     { heading: 'The layout snapshot', header: ['Field of `PlacedEdge`', 'Meaning'], label: 'PlacedEdge', names: "keyof import('markdag').PlacedEdge" },
@@ -163,6 +208,8 @@ export const SKIPPED_TABLES: SkippedTable[] = [
     { heading: 'Markup of the search', header: ['Element or attribute', 'Meaning'], why: '検索の部品のマークアップ。公開の型ではない' },
     { heading: 'Keys and focus', header: ['Enter with a modifier', 'macOS', 'Windows, Linux and the rest'], why: '修飾キーつきの Enter。公開の型ではない' },
     { heading: 'Markup of the editing layer', header: ['Element or attribute', 'Meaning'], why: '編集の部品のマークアップ。公開の型ではない' },
+    { heading: 'Drawing the differences', header: ['Change', 'What the diagram shows'], why: '差分の見え方。公開の型ではない' },
+    { heading: 'Markup of the differences', header: ['Element or attribute', 'Meaning'], why: '差分の部品のマークアップ。公開の型ではない' },
     { heading: 'Markers', header: ['Marker', 'When'], why: '図に付く印のセレクタ。公開の型ではない' },
 ];
 

@@ -36,7 +36,7 @@ describe('検索の公開の API', () => {
         expectTypeOf<EditorOptions['search']>().toEqualTypeOf<boolean | undefined>();
         expectTypeOf<StandaloneViewOptions['search']>().toEqualTypeOf<boolean | undefined>();
         expectTypeOf<Record<never, never>>().toExtend<StandaloneViewOptions>();
-        expectTypeOf<keyof MarkdagDiagram>().toEqualTypeOf<'view' | 'diagnostics' | 'source' | 'update' | 'toggleTasks' | 'fit' | 'expandAll' | 'resetFold' | 'destroy'>();
+        expectTypeOf<keyof MarkdagDiagram>().toEqualTypeOf<'view' | 'diagnostics' | 'source' | 'update' | 'clearDiff' | 'getDiff' | 'getVisibleDiff' | 'toggleTasks' | 'fit' | 'expandAll' | 'resetFold' | 'destroy'>();
     });
 
     // ビルドした型は古いことがあるので、今のソースから書き出して見る

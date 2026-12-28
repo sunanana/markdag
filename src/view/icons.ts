@@ -73,25 +73,53 @@ export function withIconMarks(html: string, context: IconRenderContext | null): 
     return context ? renderIconMarks(html, context) : html;
 }
 
-// タグのキーの定義。定義のないキーは undefined
-const keyDefOf = (tagKeys: TagKeyDef[], key: string): TagKeyDef | undefined => tagKeys.find((item) => item.key === key);
+// タグに書いたロゴの名前か本文の alias を、今の文脈で絵 (絵文字を含む) にできるか。できなければ、図では文字のまま
+export function canDrawLogo(name: string, context: IconRenderContext | null): boolean {
+    const def = context && iconDefOf(context.icons, name);
+    return def ? logoBody(def, context) !== null : false;
+}
 
 // 問い合わせる ref の一覧に足す。絵文字は解決しないので入れない
 function addResolvableRef(refs: Set<string>, def: IconDef | null | undefined): void {
     if (def && def.kind !== 'emoji') refs.add(def.ref);
 }
 
-// タグ 1 つに付けるロゴの alias。キーの印 (icon) が先、値の印 (icons) が値の順。
+// タグに付くロゴの名前。value は、キーに付くものなら null、値に付くものならその値
+export interface TagAlias {
+    value: string | null;
+    alias: string;
+}
+
+// タグ 1 つに付けるロゴの名前。絵を引けるかは見ない。キーの印 (icon) が先、値の印 (icons) が値の順。
 // icon と icons を両方書いたキーでは、値のロゴがあってもキーの印を出す。
 // icons は自分の持つキーだけで引く (値が constructor や __proto__ でも Object の原型のものを拾わない。Rust の IndexMap と同じ結果)
-function tagAliases(tag: Pick<NodeTag, 'key' | 'values'>, def: TagKeyDef | undefined): string[] {
+export function tagAliases(tag: Pick<NodeTag, 'key' | 'values'>, tagKeys: TagKeyDef[]): TagAlias[] {
+    const def = tagKeys.find((item) => item.key === tag.key);
     if (!def) return [];
-    const aliases = def.icon === undefined ? [] : [def.icon];
+    const aliases: TagAlias[] = def.icon === undefined ? [] : [{ value: null, alias: def.icon }];
     for (const value of tag.values) {
         const alias = def.icons !== undefined && Object.hasOwn(def.icons, value) ? def.icons[value] : undefined;
-        if (alias !== undefined) aliases.push(alias);
+        if (alias !== undefined) aliases.push({ value, alias });
     }
     return aliases;
+}
+
+// タグ 1 つに付けるロゴのうち、引けたもの。並びは tagAliases の順
+export function tagLogos(tag: Pick<NodeTag, 'key' | 'values'>, tagKeys: TagKeyDef[], context: IconRenderContext | null): Array<TagAlias & { html: string }> {
+    if (context === null) return [];
+    return tagAliases(tag, tagKeys).flatMap(({ value, alias }) => {
+        const icon = iconDefOf(context.icons, alias);
+        const body = icon ? logoBody(icon, context) : null;
+        return body ? [{ value, alias, html: logoSpan(alias, body, null) }] : [];
+    });
+}
+
+// 同じ名前のロゴが、2 つの文脈で同じ定義か。絵の文字は、どちらでも引けたときだけ比べる
+export function isSameLogo(alias: string, before: IconRenderContext | null, after: IconRenderContext | null): boolean {
+    const [a, b] = [before, after].map((context) => context && iconDefOf(context.icons, alias));
+    if (!a || !b || a.kind !== b.kind || a.ref !== b.ref || a.color !== b.color) return false;
+    const [from, to] = [before?.svgOf(a.ref), after?.svgOf(b.ref)];
+    return !from || !to || from === to;
 }
 
 // タグの並びの HTML。各タグは「ロゴ (引けた分だけ) + 書いたとおりの文字」で、タグの間は空白 1 つ。
@@ -99,13 +127,9 @@ function tagAliases(tag: Pick<NodeTag, 'key' | 'values'>, def: TagKeyDef | undef
 export function tagsHtml(tags: Array<Pick<NodeTag, 'key' | 'values'>>, tagKeys: TagKeyDef[], context: IconRenderContext): string | null {
     let drawn = false;
     const parts = tags.map((tag) => {
-        const logos = tagAliases(tag, keyDefOf(tagKeys, tag.key)).flatMap((alias) => {
-            const icon = iconDefOf(context.icons, alias);
-            const body = icon ? logoBody(icon, context) : null;
-            return body ? [logoSpan(alias, body, null)] : [];
-        });
+        const logos = tagLogos(tag, tagKeys, context);
         if (logos.length > 0) drawn = true;
-        return logos.join('') + escapeHtml(formatTag(tag));
+        return logos.map(({ html }) => html).join('') + escapeHtml(formatTag(tag));
     });
     return drawn ? parts.join(' ') : null;
 }
@@ -130,13 +154,7 @@ export function tagParts(
     context: IconRenderContext | null,
 ): Array<{ key: string; html: string }> {
     return tags.map((tag) => {
-        const logos = context
-            ? tagAliases(tag, keyDefOf(tagKeys, tag.key)).flatMap((alias) => {
-                  const icon = iconDefOf(context.icons, alias);
-                  const body = icon ? logoBody(icon, context) : null;
-                  return body ? [logoSpan(alias, body, null)] : [];
-              })
-            : [];
+        const logos = tagLogos(tag, tagKeys, context).map(({ html }) => html);
         return { key: tag.key, html: logos.join('') + escapeHtml(formatTag(tag)) };
     });
 }
@@ -146,7 +164,7 @@ export function nodeIconRefs(node: Pick<OutlineNode, 'html'>, tags: Array<Pick<N
     const refs = new Set<string>();
     for (const [, alias] of node.html.matchAll(ICON_MARK)) addResolvableRef(refs, model.icons.aliases.get(alias ?? ''));
     for (const tag of tags) {
-        for (const alias of tagAliases(tag, keyDefOf(model.tagKeys, tag.key))) addResolvableRef(refs, iconDefOf(model.icons, alias));
+        for (const { alias } of tagAliases(tag, model.tagKeys)) addResolvableRef(refs, iconDefOf(model.icons, alias));
     }
     return refs;
 }
