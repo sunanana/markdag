@@ -1461,15 +1461,15 @@ fn is_name_above_html(read: &ParsedSource<'_>, node: &OutlineNode) -> bool {
     })
 }
 
-// 詳細を書いたか外したノードの、詳細の中のブロック
+// 詳細を書いたか外したノードの、詳細の中のブロック。図に出ていない引用を詳細として外すこともある
 fn leave_out_details(read: &ParsedSource<'_>, node: Option<&OutlineNode>, leaves: &mut Vec<&Leaf>) {
     let Some(node) = node else {
         return;
     };
-    let ranges = read.detail_ranges(node);
+    let ranges = (read.detail_ranges(node).iter()).chain(read.editable_quotes_of(node));
     leaves.retain(|leaf| {
         !ranges
-            .iter()
+            .clone()
             .any(|range| (range.start..range.end).contains(&leaf.lines.start))
     });
 }

@@ -397,7 +397,7 @@ fn steps_for(text: &str, read: &ParsedSource<'_>, op: &EditOp, has_comments: boo
     // コメントは、ほかの直しで通らないときだけ書く
     let divided = by_place.split_off(&(true, 0, Fix::Whole));
     steps.extend(by_place.into_values().map(disjoint));
-    if !read.parsed.extracted && adds_key(op) {
+    if !read.parsed.extracted && adds_key(read, op) {
         steps.push(disjoint(below_openings(&page)));
     }
     steps.extend(ended(read, carriage).map(whole));

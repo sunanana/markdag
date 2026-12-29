@@ -116,7 +116,7 @@ export interface InspectNodeResult {
     // 名前の変更で markdag が足すのと同じ所の \ を外したもの (図の名前と同じ文字。markdag が足さない所の \ は残す)。
     // このまま renameNode に渡すと原文は変わらない。markdag キーのない文書では末尾の印も含む。名前を変えられないノードでは空
     label: string;
-    // 詳細 (項目の直下の引用) の原文。なければ null
+    // 詳細 (項目の直下の引用、見出しのすぐ下の引用) の原文。markdag キーのない文書の、図に出ない見出しの引用も含む。なければ null
     details: string | null;
     task: boolean;
     canRename: boolean;

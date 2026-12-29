@@ -1,5 +1,5 @@
 // GUI 編集の詳細 (詳細の入力と詳細表示の選択肢) を、ビルドした配布物の markdag/editor で確かめる。
-// 詳細の読み方と書き方 (項目の直下の引用。見出しは詳細を持てない)、markdag: を足す書き換え、詳細の入力のキー (変換中のキーは操作にしない)、
+// 詳細の読み方と書き方 (項目の直下の引用、見出しのすぐ下の引用)、markdag: を足す書き換え、詳細の入力のキー (変換中のキーは操作にしない)、
 // 閲覧へ切り替えるときと外からの差し替えのときの入力の片付け、詳細の入力の置き場 (right、bottom、top の順で図の領域に収まる最初のもの)、
 // 詳細表示の選択肢 (道具箱のボタンの右)、ボタンを押したあとのフォーカス、図の詳細の見せ方 (ViewOptions.details と popover) を見る。
 // 見た目そのもの (色、余白、影、テキストエリアの大きさ) は見ない。書き換えたあとの原文の全文、onChange の呼ばれ方、選択 (data-selected と getSelection)、
@@ -102,6 +102,18 @@ const DOC_NO_MARKDAG = ['---', 'title: T', '---', '# R', '', '- a', ''].join('\n
 const DOC_NO_MARKDAG_DETAILS = ['---', 'title: T', 'markdag:', '---', '# R', '', '- a', '    > d', ''].join('\n');
 const DOC_NO_FRONTMATTER = ['# R', '', '- a', ''].join('\n');
 const DOC_NO_FRONTMATTER_DETAILS = ['---', 'markdag:', '---', '', '# R', '', '- a', '    > d', ''].join('\n');
+
+// markdag キーのない文書で、見出しのすぐ下に引用があるもの。ノードは R 1、計画 2、a 3。引用は図には出ないが、計画の詳細として編集する。
+// front は frontmatter (markdag キーのないものと、frontmatter のないもの)、marked はそこへ markdag: を足したもの
+const PLAN: NodeTarget = { id: 2, refText: '計画' };
+const PLAIN_FRONTS = [
+    { name: 'markdag キーのない frontmatter', front: ['---', 'title: T', '---'], marked: ['---', 'title: T', 'markdag:', '---'] },
+    { name: 'frontmatter のない文書', front: [], marked: ['---', 'markdag:', '---', ''] },
+];
+const quotedDoc = (front: string[], quote: string[]): string => [...front, '# R', '', '## 計画', '', ...quote, '- a', ''].join('\n');
+const PLAN_QUOTE = ['> 概要の引用', '>', '> 2 段落目', ''];
+const PLAN_DETAILS = '概要の引用\n\n2 段落目';
+const PLAN_NEW_QUOTE = ['> 新しい概要', ''];
 
 interface Point {
     x: number;
@@ -1050,6 +1062,109 @@ test.describe('markdag キーのない文書 (段 20。B-125、4.3、context 7-1
 
             expect(await callUndo(page), item.name).toBe(true);
             await expectSource(page, item.doc, [item.expected, item.doc], `${item.name} の元に戻す`);
+        }
+    });
+
+    test('@editor 見出しのすぐ下の引用は、図には出ないが、詳細の入力の初めの値に入る。書き換えて保存すると、引用が入れた詳細で置き換わり、図の詳細もそれだけになる。元に戻すで戻る', async ({ page }) => {
+        test.setTimeout(60_000);
+        await open(page);
+        let first = true;
+        for (const { name, front, marked } of PLAIN_FRONTS) {
+            const doc = quotedDoc(front, PLAN_QUOTE);
+            const expected = quotedDoc(marked, PLAN_NEW_QUOTE);
+            const outcome = await tryEdit(page, doc, setDetailsOp(PLAN.id, '新しい概要', PLAN.refText));
+            expect(editedSource(outcome), name).toBe(expected);
+            const note = outcome.status === 'edited' ? outcome.notes.find((entry) => entry.code === 'markdag-added') : undefined;
+
+            if (first) await mount(page, doc, { mode: 'edit' });
+            else await remount(page, doc, { mode: 'edit' });
+            first = false;
+            await chooseDetails(page, 'always');
+            const shown = page.locator(`${nodeSelector(PLAN.id)} .mdag-content .mdag-details`);
+            await expect(shown, name).toHaveCount(0);
+
+            await pressNode(page, PLAN.id);
+            await expectSelection(page, [PLAN], name);
+            await page.keyboard.press('d');
+            await expectDetailsEditor(page, PLAN_DETAILS, name);
+            await replaceDetails(page, '新しい概要');
+            await page.keyboard.press('ControlOrMeta+Enter');
+            await expectSource(page, expected, [expected], name);
+            await expectDetailsEditorClosed(page, name);
+            await expect(shown, name).toHaveText('新しい概要');
+            expect(await expectNotice(page, 'info', name), name).toContain(note?.message ?? '\u0000');
+
+            expect(await callUndo(page), name).toBe(true);
+            await expectSource(page, doc, [expected, doc], `${name} の元に戻す`);
+            await expect(shown, `${name} の元に戻す`).toHaveCount(0);
+        }
+    });
+
+    test('@editor 見出しのすぐ下の引用が入った詳細の入力を、変えずに閉じても保存しても、原文は変わらない (怠惰な続きの行のある引用も)。onChange は呼ばれず、履歴に積まず、通知も出ない', async ({ page }) => {
+        test.setTimeout(120_000);
+        await open(page);
+        const quotes = [
+            { name: '全部の行に > のある引用', quote: PLAN_QUOTE, details: PLAN_DETAILS },
+            { name: '怠惰な続きの行のある引用', quote: ['> 1 行目', '続き', ''], details: '1 行目\n続き' },
+        ];
+        const ways: Array<[string, () => Promise<void>]> = [
+            ['⌘Enter', () => page.keyboard.press('ControlOrMeta+Enter')],
+            ['保存', () => pressEditorButton(page, '保存')],
+            ['外を押す', () => pressBlank(page)],
+            ['Esc', () => page.keyboard.press('Escape')],
+            ['やめる', () => pressEditorButton(page, 'やめる')],
+        ];
+        let first = true;
+        for (const { front, ...plain } of PLAIN_FRONTS) {
+            for (const { quote, details, ...written } of quotes) {
+                const doc = quotedDoc(front, quote);
+                if (first) await mount(page, doc, { mode: 'edit' });
+                else await remount(page, doc, { mode: 'edit' });
+                first = false;
+                for (const [how, close] of ways) {
+                    const name = `${plain.name}、${written.name}、${how}`;
+                    await pressNode(page, PLAN.id);
+                    await expectSelection(page, [PLAN], name);
+                    await page.keyboard.press('d');
+                    await expectDetailsEditor(page, details, name);
+                    await close();
+                    await expectDetailsEditorClosed(page, name);
+                    await expectSourceStill(page, doc, [], name);
+                    await expect(toolButton(page, 'undo'), name).toBeDisabled();
+                    await expect(snackbars(page), name).toHaveCount(0);
+                }
+            }
+        }
+    });
+
+    test('@editor 見出しのすぐ下の引用が入った詳細の入力を、空にして保存すると、引用だけが消え、markdag: は足さない。元に戻すで戻る', async ({ page }) => {
+        test.setTimeout(60_000);
+        await open(page);
+        let first = true;
+        for (const { name, front } of PLAIN_FRONTS) {
+            const doc = quotedDoc(front, PLAN_QUOTE);
+            const expected = quotedDoc(front, []);
+            const outcome = await tryEdit(page, doc, setDetailsOp(PLAN.id, '', PLAN.refText));
+            expect(outcome, name).toMatchObject({ status: 'edited', source: expected, notes: [] });
+
+            if (first) await mount(page, doc, { mode: 'edit' });
+            else await remount(page, doc, { mode: 'edit' });
+            first = false;
+            await pressNode(page, PLAN.id);
+            await page.keyboard.press('d');
+            await expectDetailsEditor(page, PLAN_DETAILS, name);
+            await replaceDetails(page, '');
+            await pressEditorButton(page, '保存');
+            await expectSource(page, expected, [expected], name);
+            await expectDetailsEditorClosed(page, name);
+            await expectSelection(page, [PLAN], name);
+            await page.keyboard.press('d');
+            await expectDetailsEditor(page, '', `${name} を開き直す`);
+            await page.keyboard.press('Escape');
+            await expectDetailsEditorClosed(page, name);
+
+            expect(await callUndo(page), name).toBe(true);
+            await expectSource(page, doc, [expected, doc], `${name} の元に戻す`);
         }
     });
 });

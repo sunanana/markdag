@@ -102,6 +102,9 @@ fn keeping_bom(source: &str, result: EditSourceResult) -> EditSourceResult {
 // 操作を当てる。文書の形が変わるために断るなら、同じ操作を別の書き方で当てる。候補が増えるほど遅くなるので、コメントで分けるなどの
 // まれにしか要らない書き方は、ふだんの直しで通らないときだけ試す
 fn restyling(source: &str, op: &EditOp) -> EditSourceResult {
+    if let Some(unchanged) = details::same_unshown_details(source, op) {
+        return unchanged;
+    }
     let result = restyling_with(source, op, &apply, false);
     if !is_misread(&result) {
         return result;

@@ -647,7 +647,7 @@ impl<'s> ParsedSource<'s> {
     }
 
     /// 詳細の行の添字 (文書の順)。解析が渡す、編集できる引用の空でない行。引用の中の怠惰な続きの行を含み、
-    /// 項目の 1 行目に書いた引用と、markdag キーのない文書の見出しの下の引用は含まない
+    /// 項目の 1 行目に書いた引用は含まない。markdag キーのない文書の、図に出ていない引用も含む
     pub(super) fn detail_lines(&self, node: &OutlineNode) -> Vec<u32> {
         self.editable_quotes_of(node)
             .iter()

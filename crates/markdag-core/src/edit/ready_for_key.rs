@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::blocks::{ParsedSource, start_line};
+use super::details::needs_key;
 use super::frontmatter::with_markdag;
 use super::keyed::{Change, Keyed};
 use super::left_definitions::write_definitions;
@@ -29,11 +30,8 @@ const ROUNDS: usize = 8;
 
 /// markdag キーを足すと、触らないものの読まれ方が変わる書き方を、変わらない書き方にした原文と、その差し替え。直す所がなければ None
 pub(super) fn ready_for_key(source: &str, op: &EditOp) -> Option<(Vec<LineSplice>, String)> {
-    if !adds_key(op) {
-        return None;
-    }
     let read = ParsedSource::read(source);
-    if read.parsed.extracted {
+    if read.parsed.extracted || !adds_key(&read, op) {
         return None;
     }
     let (mut splices, mut text) = (Vec::new(), source.to_string());
@@ -523,11 +521,13 @@ fn depth_of(body: &WrittenBody, block: &WrittenBlock) -> usize {
     std::iter::successors(block.holder, |holder| body.blocks.get(*holder)?.holder).count()
 }
 
-/// markdag キーのない文書に、キーを足すことのある操作か
-pub(super) fn adds_key(op: &EditOp) -> bool {
+/// markdag キーのない文書 read に、キーを足すことのある操作か
+pub(super) fn adds_key(read: &ParsedSource<'_>, op: &EditOp) -> bool {
     match op {
-        EditOp::SetDetails { .. }
-        | EditOp::SetTag { .. }
+        EditOp::SetDetails { node, text } => read
+            .find(node)
+            .is_some_and(|node| needs_key(read, node, text)),
+        EditOp::SetTag { .. }
         | EditOp::ToggleTag { .. }
         | EditOp::GroupNodes { .. }
         | EditOp::AddToGroup { .. }

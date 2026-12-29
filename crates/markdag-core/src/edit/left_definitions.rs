@@ -12,6 +12,7 @@ use super::frontmatter::with_markdag;
 use super::items::ItemId;
 use super::lines::{LinePlan, is_blank, split_carriage};
 use super::names::joined_body;
+use super::ready_for_key::adds_key;
 use super::reshape::without_indent;
 use super::shape::{is_atx_line, write_indent};
 use super::titled::front_end;
@@ -384,7 +385,7 @@ pub(super) fn definitions_below_details<'a>(
                 .any(|lines| lines.contains(&found.lines.start))
     };
     let inside: Vec<&WrittenDefinition> = body.definitions.iter().filter(is_inside).collect();
-    let Some(used) = used_by_the_rest(read, &inside, &ranges, true) else {
+    let Some(used) = used_by_the_rest(read, &inside, &ranges, adds_key(read, op)) else {
         return Vec::new();
     };
     let chosen = inside.iter().zip(used).filter(|(_, used)| *used);

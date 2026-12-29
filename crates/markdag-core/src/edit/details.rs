@@ -9,6 +9,8 @@
 // 空の入力は詳細の行を外し、重なった空行を詰める。ただ 1 つの中身だった詳細を外すと、子を持つ項目は図から消え、中の最初の項目を選ぶ。
 // 行のないルート、表とコードと画像は断る。
 // markdag キーのない文書は、書き換えが要るときだけ markdag: を足してから書く (詳細は markdag キーのある文書でだけ抜き出されるため)。
+// 見出しの下の引用は、キーがなければ図に出ないが、足せば詳細に読まれるので、詳細として読んで書き換える。図に出ていないので、
+// 字が同じなら書き方も直さず、外すだけなら markdag: を足さない。
 // 書いたあとの原文を解析し直し、本文の形が変わらず、詳細がねらいの文字と、書いた行の引用 1 つに読まれることを確かめる。
 use super::blocks::ParsedSource;
 use super::body::{BodyEdit, finish};
@@ -24,8 +26,12 @@ use super::{STALE_NODE, STRUCTURE_CHANGED, refused, unchanged};
 use crate::model::util::js_trim;
 use crate::parse::joins_above;
 use crate::types::{
-    EditReasonCode, EditSelection, EditSourceResult, LineRange, NodeKind, NodeTarget, OutlineNode,
+    EditOp, EditReasonCode, EditSelection, EditSourceResult, LineRange, NodeKind, NodeTarget,
+    OutlineNode,
 };
+
+// 詳細を変えない理由の文
+const SAME_DETAILS: &str = "詳細が今と同じです";
 
 /// 見出しか項目の詳細を text にする (空なら詳細を外す)。選ぶのは同じノード
 pub(super) fn set_details(source: &str, target: &NodeTarget, text: &str) -> EditSourceResult {
@@ -53,7 +59,7 @@ pub(super) fn set_details(source: &str, target: &NodeTarget, text: &str) -> Edit
     // 同じかは今の詳細の読み方 (inspectNode の details) で比べる。markdag キーのない文書でも、変わらなければ markdag: を足さない。
     // ただし今の詳細に怠惰な続きの行があれば、中身が同じでも詳細の行を全部 > 付きで書き直す (図の詳細は変わらない)
     if before.details_of(node) == aim && !before.has_lazy_detail_lines(node) {
-        return unchanged(EditReasonCode::NothingToChange, "詳細が今と同じです");
+        return unchanged(EditReasonCode::NothingToChange, SAME_DETAILS);
     }
     // markdag: を足すと 1 行目は文字に読まれるので、そこから始まるブロックは、中身が変わらないよう次の行へ移しておく
     let mut settled = LinePlan::new(&before.lines);
@@ -75,7 +81,7 @@ pub(super) fn set_details(source: &str, target: &NodeTarget, text: &str) -> Edit
     let Some(node) = unmarked.node(node.id) else {
         return refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED);
     };
-    let marking = if unmarked.parsed.extracted {
+    let marking = if unmarked.parsed.extracted || !needs_key(&unmarked, node, text) {
         None
     } else {
         match Marking::of(source, &unmarked, &[node]) {
@@ -144,6 +150,26 @@ pub(super) fn set_details(source: &str, target: &NodeTarget, text: &str) -> Edit
         rename: None,
         notes: marking.notes(&unmarked),
     }
+}
+
+/// markdag キーのない文書の見出しの下の引用を、今と同じ字にする操作なら、変えない理由。図に出ていない引用なので、怠惰な続きの行も
+/// 前後の空の行も、書いてあるまま残す。書き方を直してやり直すと引用の字も変わりうるので、もとの原文 source で比べる
+pub(super) fn same_unshown_details(source: &str, op: &EditOp) -> Option<EditSourceResult> {
+    let EditOp::SetDetails { node, text } = op else {
+        return None;
+    };
+    let read = ParsedSource::read(source);
+    let node = read.find(node)?;
+    if read.parsed.extracted || read.kind_of(node) != NodeKind::Heading {
+        return None;
+    }
+    let is_same = detail_rows(&read.details_of(node)?) == detail_rows(text);
+    is_same.then(|| unchanged(EditReasonCode::NothingToChange, SAME_DETAILS))
+}
+
+/// markdag キーのない文書 read のノードの詳細を text にするのに、markdag: を足すか。見出しの下の引用は、外すだけなら足さない
+pub(super) fn needs_key(read: &ParsedSource<'_>, node: &OutlineNode, text: &str) -> bool {
+    read.kind_of(node) != NodeKind::Heading || !detail_rows(text).is_empty()
 }
 
 // 詳細の入力を行に分けたもの。先頭と末尾の空の行 (空白だけの行を含む) を外す。空白だけの入力は行なし (詳細を外す)

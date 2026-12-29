@@ -2339,8 +2339,8 @@ pub(crate) struct ParseWithBlockTagsResult {
     pub(crate) lists: Vec<Option<u32>>,
     /// 詳細に読んだ引用ブロックの出どころ。詳細のないノードは None
     pub(crate) quotes: Vec<Option<DetailSource>>,
-    /// 詳細として編集できる引用の行 (文書の順)。項目は、直下の引用のうち項目の 1 行目を除いた行 (markdag キーのない文書でも持つ)。
-    /// 見出しは、markdag キーのある文書の、すぐ下の引用だけ
+    /// 詳細として編集できる引用の行 (文書の順)。項目は、直下の引用のうち項目の 1 行目を除いた行。見出しは、すぐ下の引用。
+    /// markdag キーのない文書でも持つ (キーを足せば図の詳細に読まれる引用)
     pub(crate) editable_quotes: Vec<Vec<LineRange>>,
     /// 1 行目の、原文での書かれ方
     pub(crate) heads: Vec<WrittenHead>,
@@ -2412,10 +2412,10 @@ struct BlockFacts {
 }
 
 // 詳細として編集できる引用の行
-fn editable_quotes(node: &OutlineTree, extracted: bool) -> Vec<LineRange> {
+fn editable_quotes(node: &OutlineTree) -> Vec<LineRange> {
     let own_line = match node.tag {
         Some(BlockTag::Li) => node.lines.as_ref().map(|lines| lines.start),
-        Some(BlockTag::Heading(_)) if extracted => None,
+        Some(BlockTag::Heading(_)) => None,
         _ => return Vec::new(),
     };
     node.parts
@@ -2433,15 +2433,15 @@ fn editable_quotes(node: &OutlineTree, extracted: bool) -> Vec<LineRange> {
 }
 
 // 木を visit と同じ先行順にたどり、ノードごとの要素の種類、番号付きの項目の数えた番号、項目の入っていたリスト、編集できる引用の行を並べる
-fn collect_block_facts(node: &OutlineTree, extracted: bool, facts: &mut BlockFacts) {
-    facts.editable_quotes.push(editable_quotes(node, extracted));
+fn collect_block_facts(node: &OutlineTree, facts: &mut BlockFacts) {
+    facts.editable_quotes.push(editable_quotes(node));
     facts.tags.push(node.tag);
     facts.list_numbers.push(node.list_number);
     facts.lists.push(node.list);
     facts.heads.push(node.written);
     facts.wrapper_of.push(node.wrapper);
     for child in &node.children {
-        collect_block_facts(child, extracted, facts);
+        collect_block_facts(child, facts);
     }
 }
 
@@ -2534,7 +2534,7 @@ fn parse_with_icon_marks(original: &str) -> (ParsedDocument, Vec<IconMark>, Bloc
         unused_marks: outline.unused_marks,
         leaves: outline.leaves,
     };
-    collect_block_facts(&outline.root, extracted, &mut block_facts);
+    collect_block_facts(&outline.root, &mut block_facts);
 
     (
         ParsedDocument {
