@@ -58,12 +58,9 @@ pub struct PlacedAggregate {
     /// 集約点から行き先への 1 本の向き。frame があれば frame と行き先を含むいちばん内側の範囲の向き、
     /// なければ集約点のいる範囲の向き
     pub outer: Direction,
+    /// 並べる計算が取っておいた、集約点の場所。線を引いたあとの場所は routing の joins にある
     #[serde(with = "crate::model::util::js_f64::pair")]
     pub point: [f64; 2],
-    /// 集約点から行き先の入る点まで (両端を含む)。inner と outer が同じか frame がなければ 2 点、
-    /// 違えば枠の外の gutter を通る 4 点
-    #[serde(with = "crate::model::util::js_f64::pair_list")]
-    pub route: Vec<[f64; 2]>,
 }
 
 // join の行 1 つと行き先 1 つの束: (最初の relation の添字, [(元の項目, 線の添字)])

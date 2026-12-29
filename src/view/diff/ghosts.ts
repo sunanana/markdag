@@ -4,7 +4,18 @@
 // 外へ渡す欄 (graph、edges、集約) は後のドキュメントの分だけにし、残像へ入る線は別に返す
 import type { NodeRef, NodeSide, VisibleDiff } from '../../diff/diff';
 import type { LayoutInput, LayoutInputRelation } from '../../layout/input-types';
-import { boundsOf, layoutDocument, type DocumentLayout, type EdgeUnderSiblings, type PlacedEdge } from '../../layout/layout';
+import {
+    boundsOf,
+    layoutDocument,
+    type DocumentLayout,
+    type ExtraLine,
+    type FramePlace,
+    type Measured,
+    type PlacedEdge,
+    type RouteAnchor,
+    type RoutedLine,
+    type Routing,
+} from '../../layout/layout';
 import type { VisibleEdge } from '../../layout/project';
 import type { Direction, GraphModel } from '../../model/model';
 import type { OutlineNode } from '../../parse/document';
@@ -40,12 +51,10 @@ export interface GhostPlan {
 
 export interface GhostLayout {
     // graph、edges、aggregates は後のドキュメントの分だけ。rects、gaps、plannedX、nodeSize、nodeDirections、
-    // 枠の members と、underSiblings の並びは、残像の番号も含む
+    // 枠の members と、routing は、残像の番号も含む
     layout: DocumentLayout;
     // 残像へ入る線 (木の線と、関係の線)
     ghostEdges: PlacedEdge[];
-    // edge は ghostEdges の添字
-    ghostUnderSiblings: EdgeUnderSiblings[];
     // 残像も入れた、配置上の親
     layoutParent: Map<number, number>;
 }
@@ -168,11 +177,12 @@ export function shownGhosts(plan: GhostPlan, { removed, movedFrom }: Pick<Visibl
 }
 
 // 残像を入れて配置する。input は後のドキュメントの入力で、folded は、後のドキュメントに子のあるノードだけにして渡す
-// (残像しか子のないノードを閉じていることにすると、残像の見えている・いないが visibleDiff とずれる)
+// (残像しか子のないノードを閉じていることにすると、残像の見えている・いないが visibleDiff とずれる)。
+// measured と extraLines のノードの番号は、残像なら負の番号で渡す
 export function layoutWithGhosts(
     input: LayoutInput,
     model: Pick<GraphModel, 'groups' | 'groupsOf'>,
-    options: { direction?: Direction },
+    options: { direction?: Direction; measured?: Measured; extraLines?: readonly ExtraLine[] },
     plan: GhostPlan,
     { shown, sizeOf }: { shown: ReadonlySet<number>; sizeOf: (ghost: Ghost) => [number, number] },
 ): GhostLayout {
@@ -198,9 +208,15 @@ export function layoutWithGhosts(
         folded: input.folded.map(at),
     };
     const ids = order.map(({ id }) => id);
+    const { measured, extraLines } = options;
+    const titles = [...(measured?.titles ?? [])].flatMap(([id, title]) => (positions.has(id) ? [[at(id), title] as const] : []));
+    const routingInput = {
+        ...(measured ? { measured: { ...measured, titles: new Map(titles) } } : {}),
+        ...(extraLines ? { extraLines: extraLines.map((line) => ({ ...line, source: at(line.source), target: at(line.target) })) } : {}),
+    };
     const layOut = (groupsOf: ReadonlyMap<number, string[]>): GhostLayout => {
         const placedModel = { groups: model.groups, groupsOf: new Map([...model.groupsOf, ...groupsOf].map(([id, groups]) => [at(id), groups])) };
-        return restoreIds(layoutDocument(composed, placedModel, { ...options, ...(hasHiddenRoot ? { hasHiddenRoot } : {}) }), ids, hasHiddenRoot);
+        return restoreIds(layoutDocument(composed, placedModel, { ...options, ...routingInput, ...(hasHiddenRoot ? { hasHiddenRoot } : {}) }), ids, hasHiddenRoot);
     };
     const first = layOut(plan.groupsOf);
     // 関係の線で別の列へ動いたノードがあると、実際に並ぶ隣は木の上の隣と違う。グループが変わるときだけ、実際の並びで決め直して配置する
@@ -221,6 +237,35 @@ function columnsOf({ layout, layoutParent }: GhostLayout, order: GhostPlan['orde
     return (id) => columns.get(layoutParent.get(id) ?? HIDDEN_ROOT);
 }
 
+// 線の道筋の、番号の入る欄を全部、元の番号に戻す。own は振り直した番号から元の番号を引く。
+// lineOf は振り直した図の線の添字から、分けたあとの置き場を引く (描かない根から出る線は null)。そういう線は除き、lines の添字を詰める。
+// groups、aggregates、extraLines の添字と、まとまりの番号は、振り直していないのでそのまま
+export function restoreRouting(routing: Routing, own: (id: number) => number, lineOf: (edge: number) => Pick<RoutedLine, 'edge' | 'ghost'> | null): Routing {
+    const placeOf = <T extends FramePlace>(place: T): T => ({ ...place, member: own(place.member) });
+    const anchorOf = (anchor: RouteAnchor | null): RouteAnchor | null => {
+        if (anchor === null) return null;
+        const { on } = anchor;
+        if ('node' in on) return { ...anchor, on: { node: own(on.node) } };
+        return 'frame' in on ? { ...anchor, on: { frame: placeOf(on.frame) } } : anchor;
+    };
+    const endOf = ([x, y]: RoutedLine['startAnchors']): RoutedLine['startAnchors'] => [anchorOf(x), anchorOf(y)];
+
+    const lines: RoutedLine[] = [];
+    const lineAt = routing.lines.map(({ edge, ...line }) => {
+        const place = edge === undefined ? {} : lineOf(edge);
+        if (place === null) return null;
+        return lines.push({ ...line, ...place, anchors: line.anchors.map(anchorOf), startAnchors: endOf(line.startAnchors), endAnchors: endOf(line.endAnchors) }) - 1;
+    });
+    const linesOf = (indexes: number[]): number[] => indexes.flatMap((index) => lineAt[index] ?? []);
+    return {
+        ...routing,
+        lines,
+        joins: routing.joins.map((join) => ({ ...join, xAnchor: anchorOf(join.xAnchor), yAnchor: anchorOf(join.yAnchor), linesIn: linesOf(join.linesIn), linesOut: linesOf(join.linesOut) })),
+        frameEntries: routing.frameEntries.map((entry) => ({ ...placeOf(entry), parent: own(entry.parent), roots: entry.roots.map(own) })).filter(({ parent }) => parent !== HIDDEN_ROOT),
+        labelShifts: routing.labelShifts.map(placeOf),
+    };
+}
+
 // 配置の結果の、番号の入る欄を全部、元の番号に戻す。ids は振り直した番号の順の、元の番号
 function restoreIds(result: DocumentLayout, ids: number[], hasHiddenRoot: boolean): GhostLayout {
     const own = (id: number): number => ids[id - 1] as number;
@@ -236,14 +281,6 @@ function restoreIds(result: DocumentLayout, ids: number[], hasHiddenRoot: boolea
         const list = edge.target > 0 ? edges : ghostEdges;
         return { list, index: list.push({ ...placed, edge }) - 1 };
     });
-    const underSiblings: EdgeUnderSiblings[] = [];
-    const ghostUnderSiblings: EdgeUnderSiblings[] = [];
-    for (const { edge, source, target, headings } of result.underSiblings) {
-        const to = moved[edge];
-        if (!to) continue;
-        const heading = headings === undefined ? {} : { headings: headings.map(({ row, across }) => ({ row: row.map(own), across: across.map(own) })) };
-        (to.list === edges ? underSiblings : ghostUnderSiblings).push({ edge: to.index, source: source.map(own), target: target.map(own), ...heading });
-    }
 
     const rects = byNode(result.rects);
     const layoutParent = new Map([...byNode(result.graph.layoutParent)].map(([child, parent]): [number, number] => [child, own(parent)]).filter(([, parent]) => parent !== HIDDEN_ROOT));
@@ -277,7 +314,11 @@ function restoreIds(result: DocumentLayout, ids: number[], hasHiddenRoot: boolea
             commonParent: own(aggregate.commonParent),
             edges: aggregate.edges.flatMap((index) => moved[index]?.index ?? []),
         })),
-        underSiblings,
+        routing: restoreRouting(result.routing, own, (edge) => {
+            const to = moved[edge];
+            if (!to) return null;
+            return to.list === edges ? { edge: to.index } : { ghost: to.index };
+        }),
     };
-    return { layout, ghostEdges, ghostUnderSiblings, layoutParent };
+    return { layout, ghostEdges, layoutParent };
 }

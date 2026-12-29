@@ -5,15 +5,14 @@
 // どのドラッグも 4px より動いてから始め (図のクリックの判定と同じ)、それまでに離したらクリックとして扱う。
 // 矩形は離したときに矩形にかかった (箱が一部でも重なる) ノードを知らせる。付け替えは、ポインタに名前の影を付け、ポインタの下のノードを
 // 移す先の枠の相手として知らせ、離したときにポインタの下のノード (ノードの外なら null) を知らせる。
-// 線を引くドラッグと合流させるドラッグは、始点のそれぞれ (左から右の範囲のノードは右の辺の縦の中央、上から下の範囲のノードは下の辺の横の中央) から
-// ポインタへ集まる線を出し、始点でないポインタの下のノードを枠の相手として知らせ、
-// 離したときにポインタの下のノード (ノードの外なら null) を知らせる。
+// 線を引くドラッグと合流させるドラッグは、始点のそれぞれからポインタへ集まる線を出し、始点でないポインタの下のノードを枠の相手として知らせ、
+// 離したときにポインタの下のノード (ノードの外なら null) を知らせる。枠の相手がいる間、線はそのノードの、離したあとの線が入る所に着ける。
 // どのドラッグも、pointercancel とウィンドウのフォーカスが外れたときは何も知らせずにやめる。Esc でもやめられる (cancelDrag。矩形は、やめたあとに離したときのクリックでも選択を変えない)。
 // 指のドラッグと、手のひらと中ボタンと Space のドラッグは図のパンに任せ、矩形にも付け替えにもしない。
 // 修飾キーは Shift と ⌘、macOS 以外では Ctrl も。macOS の Ctrl +クリックはブラウザのメニューを出す副ボタンのクリックなので、選択に使わない。
 // どのノードを選ぶか (ルートを入れない決まりなど)、どのノードを動かせて、どこへ枠を出すか、離したら何をするかは知らせた先が決める
-import type { Direction, EdgeTarget, NodeTarget, OutlineNode, PlacedEdge, Rect, ViewListeners } from '../core';
-import { LinkPreview, type PreviewStart } from './ui/link-preview';
+import type { EdgeTarget, NodeTarget, OutlineNode, PlacedEdge, Rect, ViewListeners } from '../core';
+import { LinkPreview, type LinkDraft } from './ui/link-preview';
 
 interface PointerHandlers {
     // 押下を選択に読み替えるか (GUI 編集のとき)
@@ -32,8 +31,8 @@ interface PointerHandlers {
     figureSize(): { width: number; height: number };
     // 見えているノードの矩形 (図の領域の左上からの、図の要素の中の px)
     nodeRects(): ReadonlyMap<number, Rect>;
-    // ノードのいる範囲の向き
-    nodeDirection(id: number): Direction;
+    // 始点のノードから、重ねているノードか、図の領域の左上からの点まで引く途中の線 (相手が図になければ null)
+    linkDraft(sources: readonly number[], end: { node: number } | { x: number; y: number }): LinkDraft | null;
     // 押したノードを付け替えで動かすなら、描いている図のそのノード。動かさないノード (ルート、描いている図にないノード) は null
     moveSource(node: OutlineNode): NodeTarget | null;
     // ポインタの下のノードに、移す先の枠を出すか
@@ -335,24 +334,17 @@ export class PointerInput {
         if (started) this.handlers.dropNode(drag.source, this.nodeAt(this.local(event)));
     }
 
-    // 線のドラッグの途中: 始点のそれぞれ (左から右の範囲は箱の右の辺の中ほど、上から下の範囲は下の辺の中ほど) からポインタへ線を引き、
-    // ポインタの下のノードが始点でなければ枠を付ける
+    // 線のドラッグの途中: 始点のそれぞれからポインタへ線を引く。ポインタの下のノードが始点でなければ、枠を付け、線をそのノードに着ける
     private stretch(drag: LinkDrag, event: PointerEvent): void {
         if (!drag.drawing) {
             if (!moved(drag, event)) return;
             drag.drawing = true;
         }
         const point = this.local(event);
-        const rects = this.handlers.nodeRects();
-        const starts = drag.sources.flatMap((source): PreviewStart[] => {
-            const rect = rects.get(source.id);
-            if (!rect) return [];
-            const direction = this.handlers.nodeDirection(source.id);
-            return [direction === 'TB' ? { x: rect.x + rect.width / 2, y: rect.y + rect.height, direction } : { x: rect.x + rect.width, y: rect.y + rect.height / 2 }];
-        });
-        this.preview.show(starts, point);
         const id = this.nodeAt(point);
         const over = id !== null && !drag.sources.some((source) => source.id === id) ? id : null;
+        const draft = this.handlers.linkDraft(drag.sources.map((source) => source.id), over === null ? point : { node: over });
+        if (draft) this.preview.show(draft);
         if (over === drag.over) return;
         drag.over = over;
         this.handlers.showDropTarget(over);

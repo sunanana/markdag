@@ -1,0 +1,23 @@
+kind: 正常
+checks: 枠の中の枠へ入る線の分かれ目は、内側の枠の左の辺から 14px 以上離れる
+spec: [ 小さい形, 枠との関係 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        tree:実装>フロント:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            split: ">=22"
+            frames: [ fe 左 ]
+        tree:実装>バック:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            split: ">=22"
+            frames: []

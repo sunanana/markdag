@@ -699,7 +699,9 @@ fn frameless_direction_framed_group_inside_inherits_the_frameless_direction() {
     let top = hull.y.min(r.outline("build").y - LABEL_HEIGHT);
     near(
         top - bottom(&r.rect("新機能")),
-        LAYOUT_DEFAULTS.spacing_horizontal / 2.0,
+        LAYOUT_DEFAULTS
+            .spacing_depth_down
+            .expect("上から下の深さの間隔がある"),
         "新機能 から見えない範囲の上の端まで",
     );
 }

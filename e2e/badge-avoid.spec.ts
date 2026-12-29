@@ -330,60 +330,45 @@ test.describe("文字の幅が違っても、×N が文字と開閉の丸に重�
   }
 });
 
-test.describe("向きつきの経路を通らない図の ×N は 0.14.0 の位置のまま @frames", () => {
+test.describe("向きも合流も書かない図の ×N @frames", () => {
   test.beforeEach(async ({ page }) => openBlank(page));
 
-  test("@frames direction も join も chain の枠もない図: ほかの線が通る ×N も線の両端の中点の 4 上、text-anchor は middle", async ({
+  test("@frames direction も join も chain の枠もない図: ×N は、ほかの線が通らない所で、自分の線の 4 上に出る", async ({
     page,
   }) => {
     await draw(page, NO_DIRECTION_CROSSED_BADGE);
     const counted = await count(page);
-    expect(counted.nodeDirections, "向きつきの経路を通らない").toBe(0);
-    const result = await page.evaluate(() => {
-      const w = window as any;
-      const view = w.__d.view;
-      const rects = w.__snapshot.rects as Map<
-        number,
-        { x: number; y: number; width: number; height: number }
-      >;
-      return [
-        ...document.querySelectorAll<SVGTextElement>("#a text.mdag-edge-badge"),
-      ]
+    expect(counted.nodeDirections, "向きを書かない図").toBe(0);
+    expect(counted.badgeCrossings, "ほかの線が ×N を通らない").toEqual([]);
+    expect(counted.badgeOnText, "×N がノードの文字と丸に重ならない").toEqual([]);
+    const gaps = await page.evaluate(() =>
+      [...document.querySelectorAll<SVGTextElement>("#a text.mdag-edge-badge")]
         .filter((badge) => badge.textContent)
         .map((badge) => {
-          const placed = (view.edges as any[]).find((item) =>
-            badge.dataset.key!.endsWith(
-              `:${item.edge.source}>${item.edge.target}`,
-            ),
-          );
-          const s = rects.get(placed.edge.source)!;
-          const t = rects.get(placed.edge.target)!;
+          const line = document.querySelector<SVGPathElement>(
+            `#a path.mdag-edge[data-key="${badge.dataset.key}"]`,
+          )!;
+          const x = Number(badge.getAttribute("x"));
+          // 字の箱の下の辺。字の基準の線は、書体とブラウザで箱の中の高さが違う
+          const { y, height } = badge.getBBox();
+          const bottom = y + height;
+          // ×N の真下で、線が横に通る高さ
+          const under = Array.from(
+            { length: Math.ceil(line.getTotalLength()) },
+            (_, at) => line.getPointAtLength(at),
+          ).filter((point) => Math.abs(point.x - x) <= 1);
           return {
-            key: badge.dataset.key!,
-            x: Number(badge.getAttribute("x")),
-            y: Number(badge.getAttribute("y")),
             anchor: getComputedStyle(badge).textAnchor,
-            mx: (s.x + s.width + t.x) / 2,
-            my: (s.y + s.height + t.y + t.height) / 2,
+            off: Math.min(
+              ...under.map((point) => Math.abs(point.y - bottom - 4)),
+            ),
           };
-        });
-    });
-    expect(result.length, "×N が出ている").toBeGreaterThan(0);
-    // 0.14.0 でほかの線がこの ×N を通る形 (避けない) であること
-    expect(
-      counted.badgeCrossings.length,
-      "0.14.0 の位置でほかの線が ×N を通る",
-    ).toBeGreaterThan(0);
-    for (const badge of result) {
-      expect(badge.x, `${badge.key} の ×N は線の両端の中点`).toBeCloseTo(
-        badge.mx,
-        5,
-      );
-      expect(badge.y, `${badge.key} の ×N は中点の 4 上`).toBeCloseTo(
-        badge.my - 4,
-        5,
-      );
-      expect(badge.anchor).toBe("middle");
+        }),
+    );
+    expect(gaps.length, "×N が出ている").toBeGreaterThan(0);
+    for (const { anchor, off } of gaps) {
+      expect(anchor).toBe("middle");
+      expect(off, "自分の線との間 (4) とのずれ").toBeLessThanOrEqual(1);
     }
   });
 });

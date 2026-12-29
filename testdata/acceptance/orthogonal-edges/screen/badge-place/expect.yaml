@@ -1,0 +1,17 @@
+kind: 正常
+checks: 枝を閉じて 1 本にまとまった線の ×3 は、ノード、枠のラベル、ほかの線、枠の辺のどれにも重ならない
+spec: [ 色、重ね順、数字、強調, モックで起きて直した不具合 9 ]
+decisions: [ poc-fold.png ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+    options: { animate: true }
+steps:
+    - press_fold: 設計
+expect:
+    diagnostics: []
+    broken: []
+    badges:
+        - { text: ×3, over: [] }
+    lines:
+        depends:設計>確かめる: { out: 右, into: 左, members: 3 }
+    same_as_fresh: true

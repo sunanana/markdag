@@ -1,0 +1,41 @@
+kind: 正常
+checks: 横の図の中の縦の枠から出る合流。中身の 20px 下で 1 本に集まり、枠の右の辺の 20px 内側で行き先の高さへ寄せ、枠の辺を 1 回だけ横切ってまっすぐ入る
+spec: [ 試作で新しく決めた形, 枠との関係 ]
+decisions: [ poc-join-inside.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        join:一覧の画面>公開:
+            out: 下
+            out_at: 中央
+            into: 左
+            into_at: 題
+            frames: [ build 右 ]
+            bends_outside: 0
+            margins:
+                build: { 右: 20, 下: 20 }
+        join:登録の画面>公開:
+            out: 下
+            out_at: 中央
+            into: 左
+            into_at: 題
+            frames: [ build 右 ]
+            bends_outside: 0
+            margins:
+                build: { 右: 20, 下: 20 }
+        join:検索の画面>公開:
+            out: 下
+            out_at: 中央
+            into: 左
+            into_at: 題
+            frames: [ build 右 ]
+            bends_outside: 0
+            margins:
+                build: { 右: 20, 下: 20 }
+    joins:
+        - { frame: build, sources: [ 一覧の画面, 登録の画面, 検索の画面 ], targets: [ 公開 ] }
+    frames:
+        build: { right: 30, bottom: 40 }

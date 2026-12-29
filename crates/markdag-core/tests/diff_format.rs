@@ -1866,6 +1866,7 @@ fn assert_names_read_back(base: &str, next: &str) -> usize {
         let plain = |node: &OutlineNode| {
             let marks = [
                 "<img", "<svg", "mdag-", "[-", "{+", "-]", "+}", "&lt;", "<div", "<p>", "<pre",
+                "<!--",
             ];
             // タスクの記号の絵のあと
             let html = match node.html.split_once("</svg>") {

@@ -1,43 +1,37 @@
 // 向き (direction) と join の集約点のレビューで見つかった誤り (2026-12-23) の、描いた図と GUI 編集の側の確かめ。
 // 決まり (指摘の番号ごと):
 //   RB-01 同じメンバーの枠のないグループ 2 つに違う向きを書いた文書も描ける
-//   RA-01 行き先が前の枠の中にある join は集約せず、上や後ろへ戻る線の端 (design.md 7.1) につなぐ。矢じりは行き先の下線の外から入る
-//   RB-02 1 つの枠から出る 2 つの集約は、点も「点から行き先への 1 本」も重ならない (1 本どうしが交わるのはよい)。動きの途中も同じ式で点を置く
-//   RB-03 親を含まない枠の中の、向きが外と同じに戻る枠へ入る線も、ほかの入口の線と同じ形。矢印キーは隣の兄弟へ移る
+//   RA-01 行き先が前の枠の中にある join は集約せず、上や後ろへ戻る線の端につなぐ
+//   RB-02 1 つの枠から出る 2 つの集約は、点も線も重ならない (交わるのはよい)。動きの途中も、点は自分の組の線の上にある
+//   RB-03 親を含まない枠の中の、向きが外と同じに戻る枠へ入る線も、ほかの入口の線と同じ所で枠に入り、同じ分かれ目の線から分かれる。矢印キーは隣の兄弟へ移る
 //   RA-02、RB-04 上から下の図で兄弟が多くても、描く時間は向きのない図と同じ桁。線の形は変わらない
 //   RA-03 親を含まない枠に兄弟が多くても、メモリが線の本数の 2 乗で増えない
-//   RA-04 集約の 1 本も、行き先の兄弟の文字を通らず、列の右の外 (全体 TB・枠 LR) か兄弟の下 (全体 LR・枠 TB) を回る
+//   RA-04 集約の 1 本も、行き先の兄弟の文字を通らず、列の右の外 (全体 TB・枠 LR) を下りるか、兄弟の題の上 (全体 LR・枠 TB) を渡る
 //   RA-05 上から下に chain でつないだ見出しで、矢印キーが画面の上からの順に移る
 //   RB-07 集約の 1 本の説明 (title) は、枝を開け閉めしたあとも、初めからその形で描いた図と同じ
 //   RB-08 どのノードにも付いていないグループの direction は図を変えない
 // 「守り」と書いたテストは、直す前から通る形 (直したあとも変わらない形) を押さえる。
 // 配置と診断の側は crates/markdag-core/tests/review_fixes_direction.rs、矢印キーの部品は test/direction-review-fixes.test.ts。
 // @frames は公開の入口 (dist/markdag.iife.js) を setContent のページで開き、@editor は e2e/editor-harness.html で配布物の markdag/editor を使う。
+// 線の形と通り道は、折れ線を読む部品 (ortho) で見る。
 // 先に npm run build。入力の Markdown はレビューの再現の文書の写し
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import type { EditorHarness } from './editor-harness';
+import * as ortho from './ortho-lines';
 import type { MarkdagEditor } from '../src/editor';
 
-const IIFE = resolve('dist/markdag.iife.js');
-const VIEWPORT = { width: 1800, height: 1400 };
 // 数値の許容 (図の座標)
 const TOL = 0.5;
-// 端の点が下線の高さや辺の中央とみる許容 (下線の太さの半分を含む)
+// 下線の太さの半分を含む許容
 const END_TOL = 2;
 // path を点に分ける間隔 (path の長さの単位)
 const STEP = 0.5;
-// 矢じりを付ける線の先と行き先の端の間 (design.md 7.2 の ARROW_GAP 4) に余裕を足したもの
+// 矢じりを付ける線の先と行き先の端の間に余裕を足したもの
 const ARROW_GAP_MAX = 8;
 // 集約点の丸の半径
 const POINT_RADIUS = 3;
-// 2 つの集約点が離れているとみる最小の間。枠のない集約点を並べる今の間隔 (5。design.md 8.2) より少し小さい値。枠の中でどれだけ空けるかは決まっていない
-const POINT_GAP_MIN = 4.5;
-// 2 本の線が重なって走るとみる長さ。間が 1 以内の点が続く長さで、斜めに交わるだけなら 12 度より急な角度でこれより短い
-const TOGETHER_MAX = 10;
-// 間の兄弟の下線に重なって走るとみる縦の差 (e2e/cross-sibling-under.spec.ts の ALONG_TOL と同じ)
-const ALONG_TOL = 2;
+// 並んで走る別のまとまりの線どうしの間 (丸めの分だけ小さい)
+const LINE_GAP_MIN = 9.5;
 
 type Point = [number, number];
 
@@ -56,7 +50,6 @@ interface Line {
     kind: string;
     // 「元 → 行き先」。集約の 1 本は「集約 → 行き先」
     name: string;
-    marker: boolean;
     d: string;
     points: Point[];
 }
@@ -70,7 +63,6 @@ interface Placed {
 }
 interface Drawn {
     lines: Line[];
-    circles: Array<{ key: string; at: Point }>;
     nodes: Array<Box & { label: string }>;
     frames: Array<Box & { group: string }>;
     // onLayout に渡った線
@@ -80,15 +72,9 @@ interface Drawn {
 }
 
 async function openBlank(page: Page, style = ''): Promise<string[]> {
-    if (!existsSync(IIFE)) throw new Error('dist/markdag.iife.js がない (npm run build を先に実行する)');
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(String(error)));
-    await page.setViewportSize(VIEWPORT);
-    await page.setContent(
-        `<!doctype html><html lang="ja"><head><meta charset="utf-8"><style>.mdag-legend{display:none!important}${style}</style></head><body style="margin:0"><div id="a" style="width:${VIEWPORT.width}px;height:${VIEWPORT.height}px"></div></body></html>`,
-    );
-    await page.addScriptTag({ content: readFileSync(IIFE, 'utf8') });
-    await page.evaluate(() => (window as any).markdag.init());
+    await ortho.openDiagram(page, { style });
     return errors;
 }
 
@@ -138,12 +124,11 @@ async function measure(page: Page): Promise<Drawn> {
                 }
                 const last = path.getPointAtLength(length);
                 points.push([last.x, last.y]);
-                return { key, kind: key.split(':')[0]!, name: nameOf(key), marker: path.hasAttribute('marker-end'), d: path.getAttribute('d')!, points };
+                return { key, kind: key.split(':')[0]!, name: nameOf(key), d: path.getAttribute('d')!, points };
             });
         const rects = w.__snapshot.rects as Map<number, { x: number; y: number; width: number; height: number }>;
         return {
             lines,
-            circles: [...root.querySelectorAll<SVGCircleElement>('circle.mdag-aggregate-point')].map((circle) => ({ key: circle.dataset.key!, at: [number(circle, 'cx'), number(circle, 'cy')] as [number, number] })),
             nodes: [...rects]
                 .filter(([, rect]) => rect.width > 0 && rect.height > 0)
                 .map(([id, rect]) => ({ label: labelOf(id), left: rect.x, right: rect.x + rect.width, top: rect.y, bottom: rect.y + rect.height })),
@@ -168,8 +153,8 @@ async function draw(page: Page, source: string): Promise<Drawn> {
     return measure(page);
 }
 
-function lineOf(drawn: Drawn, name: string, kind?: string): Line {
-    const found = drawn.lines.filter((line) => line.name === name && (kind === undefined || line.kind === kind));
+function lineOf(drawn: Drawn, name: string): Line {
+    const found = drawn.lines.filter((line) => line.name === name);
     if (found.length !== 1) throw new Error(`線「${name}」がちょうど 1 本でない (${drawn.lines.map((line) => line.name).join('、')})`);
     return found[0]!;
 }
@@ -180,23 +165,10 @@ function nodeOf(drawn: Drawn, label: string): Box {
     return found[0]!;
 }
 
-function frameOf(drawn: Drawn, group: string): Box {
-    const found = drawn.frames.filter((frame) => frame.group === group);
-    if (found.length !== 1) throw new Error(`枠「${group}」がちょうど 1 つでない`);
-    return found[0]!;
-}
-
-const centerX = (box: Box): number => (box.left + box.right) / 2;
 const fmt = ([x, y]: Point): string => `(${x.toFixed(2)}, ${y.toFixed(2)})`;
-const first = (line: Line): Point => line.points[0]!;
 const last = (line: Line): Point => line.points[line.points.length - 1]!;
 // 終わりから長さ at だけ戻った点
 const fromEnd = (line: Line, at: number): Point => line.points[Math.max(0, line.points.length - 1 - Math.round(at / STEP))]!;
-
-function expectNear(actual: Point, expected: Point, tolerance: number, what: string): void {
-    const ok = Math.abs(actual[0] - expected[0]) <= tolerance && Math.abs(actual[1] - expected[1]) <= tolerance;
-    expect(ok, `${what}: ${fmt(actual)} が ${fmt(expected)} の所`).toBe(true);
-}
 
 // 線の向き (from から to への単位ベクトル) が、上下左右の 1 つに寄っているか
 function expectHeading(from: Point, to: Point, heading: '右' | '左' | '上' | '下', what: string): void {
@@ -215,19 +187,13 @@ function expectClearOfTexts(drawn: Drawn, line: Line, labels: string[]): void {
     for (const label of labels) expect(lengthInText(line, nodeOf(drawn, label)), `${line.name} の線が「${label}」の文字を通る長さ`).toBe(0);
 }
 
-// a の点のうち b から 1 以内のものが続くいちばん長い区間の長さ
-function longestTogether(a: Line, b: Line): number {
-    let best = 0;
-    let run = 0;
-    for (const [x, y] of a.points) {
-        const near = b.points.some(([bx, by]) => Math.abs(bx - x) <= 1 && Math.abs(by - y) <= 1 && Math.hypot(bx - x, by - y) <= 1);
-        run = near ? run + STEP : 0;
-        best = Math.max(best, run);
-    }
-    return best;
+// 折れ線の部品で描き、一緒に onLayout に渡った線も読む
+async function drawPlaced(page: Page, source: string): Promise<{ drawing: ortho.Drawing; placed: Placed[] }> {
+    const drawing = await ortho.draw(page, source);
+    return { drawing, placed: (await measure(page)).placed };
 }
 
-const distanceTo = (line: Line, [x, y]: Point): number => Math.min(...line.points.map(([px, py]) => Math.hypot(px - x, py - y)));
+const endsOf = (drawing: ortho.Drawing, line: ortho.Line): [string, string] => [ortho.exitOf(drawing, line), ortho.entryOf(drawing, line)];
 
 // 線と枠と下線の形が 300ms 変わらなくなるまで待つ (開閉の動きが終わる)
 async function still(page: Page): Promise<void> {
@@ -309,62 +275,30 @@ const backAggregate = (whole: 'LR' | 'TB' | null, frame: 'LR' | 'TB' | null): st
     ]);
 
 test.describe('RA-01 集約の行き先が前の枠の中にある join @frames', () => {
-    test('@frames 向きを書かない図: 集約点がなく、確認 は元の項目より右に置かれ、線は左から入る', async ({ page }) => {
-        const errors = await openBlank(page);
-        const drawn = await draw(page, backAggregate(null, null));
-        expect(drawn.circles, '集約点').toEqual([]);
-        const target = nodeOf(drawn, '確認');
-        for (const source of ['表', '裏']) {
-            expect(target.left, `確認 は ${source} より右`).toBeGreaterThan(nodeOf(drawn, source).right);
-            const line = lineOf(drawn, `${source} → 確認`);
-            expect(line.marker, `${line.name} に矢じりが付く`).toBe(true);
-            expectNear(last(line), [target.left, target.bottom], END_TOL, `${line.name} の終点は 確認 の下線の左の端`);
-            expectHeading(fromEnd(line, 2), last(line), '右', `${line.name} の矢じり`);
-        }
-        expect(errors).toEqual([]);
-    });
-
-    // 上へ戻る線: 行き先の下線の中央へ、下線の下から上向きに入る
-    for (const [name, frame] of [
-        ['全体 TB・枠 LR', 'LR'],
-        ['全体 TB・枠 TB', 'TB'],
+    for (const { name, whole, frame, ahead, ends } of [
+        { name: '向きを書かない図', whole: null, frame: null, ahead: true, ends: ['右 下線', '左 題'] },
+        // 上へ戻る線は、行き先の下から入る
+        { name: '全体 TB・枠 LR', whole: 'TB', frame: 'LR', ahead: false, ends: ['右 下線', '下 中央+12'] },
+        { name: '全体 TB・枠 TB', whole: 'TB', frame: 'TB', ahead: false, ends: ['下 中央', '下 中央+12'] },
+        { name: '全体 LR・枠 TB', whole: 'LR', frame: 'TB', ahead: false, ends: ['左 下線', '右 題'] },
     ] as const) {
-        test(`@frames ${name}: 集約点がなく、線は 確認 の下線の中央へ下から上向きの矢じりで入る`, async ({ page }) => {
+        test(`@frames ${name}: 集約点がなく、確認 は元の項目より${ahead ? '先に置かれ' : '手前にあり'}、線は ${ends[0]} から出て ${ends[1]} に入る`, async ({ page }) => {
             const errors = await openBlank(page);
-            const drawn = await draw(page, backAggregate('TB', frame));
-            expect(drawn.circles, '集約点').toEqual([]);
-            const target = nodeOf(drawn, '確認');
+            const drawing = await ortho.draw(page, backAggregate(whole, frame));
+            expect(drawing.joints, '集約点').toEqual([]);
+            const target = ortho.nodeOf(drawing, '確認');
             for (const source of ['表', '裏']) {
-                expect(target.bottom, `前提: 確認 は ${source} より上`).toBeLessThan(nodeOf(drawn, source).top);
-                const line = lineOf(drawn, `${source} → 確認`);
-                const end = last(line);
-                expect(line.marker, `${line.name} に矢じりが付く`).toBe(true);
-                expect(Math.abs(end[0] - centerX(target)), `${line.name} の終点は 確認 の中央の x`).toBeLessThanOrEqual(END_TOL);
-                expect(end[1], `${line.name} の終点は 確認 の下線の下`).toBeGreaterThanOrEqual(target.bottom);
-                expect(end[1], `${line.name} の終点は 確認 の下線のすぐ下`).toBeLessThanOrEqual(target.bottom + ARROW_GAP_MAX);
-                expectHeading(fromEnd(line, 2), end, '上', `${line.name} の矢じり`);
-                expectClearOfTexts(drawn, line, ['計画', '設計', '画面', '確認', '実装', '表', '裏']);
+                const own = ortho.nodeOf(drawing, source);
+                const [near, far] = ahead ? [own, target] : [target, own];
+                expect(whole === 'TB' ? near.bottom : near.right, `前提: 確認 は ${source} より${ahead ? '先' : '手前'}`).toBeLessThan(whole === 'TB' ? far.top : far.left);
+                const line = ortho.lineOf(drawing, `${source} → 確認`);
+                expect(line.hasArrow, `${line.name} に矢じりが付く`).toBe(true);
+                expect(endsOf(drawing, line), line.name).toEqual(ends);
             }
+            expect(ortho.brokenRules(drawing)).toEqual([]);
             expect(errors).toEqual([]);
         });
     }
-
-    test('@frames 全体 LR・枠 TB: 集約点がなく、線は 確認 の下線の右の端へ右から左向きの矢じりで入る', async ({ page }) => {
-        const errors = await openBlank(page);
-        const drawn = await draw(page, backAggregate('LR', 'TB'));
-        expect(drawn.circles, '集約点').toEqual([]);
-        const target = nodeOf(drawn, '確認');
-        for (const source of ['表', '裏']) {
-            expect(target.right, `前提: 確認 は ${source} より左`).toBeLessThan(nodeOf(drawn, source).left);
-            const line = lineOf(drawn, `${source} → 確認`);
-            expect(line.marker, `${line.name} に矢じりが付く`).toBe(true);
-            expectNear(first(line), [nodeOf(drawn, source).left, nodeOf(drawn, source).bottom], END_TOL, `${line.name} は ${source} の下線の左の端から出る`);
-            expectNear(last(line), [target.right, target.bottom], END_TOL, `${line.name} の終点は 確認 の下線の右の端`);
-            expectHeading(fromEnd(line, 2), last(line), '左', `${line.name} の矢じり`);
-            expect(Math.min(...line.points.map(([x]) => x)), `${line.name} は 確認 の下線の上を渡らない`).toBeGreaterThanOrEqual(target.right - END_TOL);
-        }
-        expect(errors).toEqual([]);
-    });
 });
 
 // ---- RB-02 ----
@@ -372,7 +306,7 @@ test.describe('RA-01 集約の行き先が前の枠の中にある join @frames'
 const FIRST = ['一覧画面', '登録画面'];
 const SECOND = ['検索API', '登録API'];
 const PAIRED: [string[], string[]] = [FIRST, SECOND];
-// 1 つ目と 4 つ目、2 つ目と 3 つ目。入る点の中点が 2 つの組で同じになる
+// 1 つ目と 4 つ目、2 つ目と 3 つ目。元の項目の中点が 2 つの組で同じになる
 const INTERLEAVED: [string[], string[]] = [
     ['一覧画面', '登録API'],
     ['登録画面', '検索API'],
@@ -410,59 +344,75 @@ const SHAPES = [
     { name: '全体 LR・枠 TB', whole: 'LR', frame: 'TB', inner: 'TB' },
 ] as const;
 
-function expectSeparate(drawn: Drawn, groups: [string[], string[]], interleaved: boolean): void {
-    expect(drawn.circles.length, '集約点は 2 つ').toBe(2);
-    const targets = ['画面テスト', 'APIテスト'];
-    const circles = targets.map((target, index) => {
-        const placed = drawn.placed.filter((item) => item.name.endsWith(` → ${target}`) && item.kind === 'join');
-        expect(placed.map((item) => item.name).sort(), `${target} の組の元の項目`).toEqual(groups[index]!.map((source) => `${source} → ${target}`).sort());
-        const key = placed[0]!.aggregate;
-        const circle = drawn.circles.find((item) => item.key === key);
-        if (!circle) throw new Error(`${target} の集約点がない`);
-        // 配置の点 (onLayout の points の 2 つ目) と描いた丸が同じ
-        for (const item of placed) expectNear(circle.at, item.points![1]!, TOL, `${target} の集約点の丸は配置の点と同じ`);
-        return circle.at;
+const TARGETS = ['画面テスト', 'APIテスト'];
+
+// 2 本の線が、同じ所を通る長さ
+const togetherLength = (a: ortho.Line, b: ortho.Line): number =>
+    Math.max(
+        0,
+        ...ortho.segmentsOf(a.points).flatMap((one) => ortho.segmentsOf(b.points).flatMap((two) => (one.axis === two.axis && Math.abs(one.at - two.at) <= 1 ? [Math.min(one.high, two.high) - Math.max(one.low, two.low)] : []))),
+    );
+
+const distanceTo = (line: ortho.Line, [x, y]: Point): number =>
+    Math.min(...ortho.segmentsOf(line.points).map(({ axis, at, low, high }) => (axis === '横' ? Math.hypot(y - at, Math.max(low - x, 0, x - high)) : Math.hypot(x - at, Math.max(low - y, 0, y - high)))));
+
+// まっすぐ続く所の途中の点を除く
+const cornersOf = (points: Point[]): Point[] =>
+    points.filter(([x, y], index) => {
+        const [before, after] = [points[index - 1], points[index + 1]];
+        return !before || !after || !((Math.abs(before[0] - x) <= TOL && Math.abs(after[0] - x) <= TOL) || (Math.abs(before[1] - y) <= TOL && Math.abs(after[1] - y) <= TOL));
     });
-    const [a, b] = circles as [Point, Point];
-    expect(Math.hypot(a[0] - b[0], a[1] - b[1]), `2 つの集約点 ${fmt(a)} と ${fmt(b)} の間`).toBeGreaterThanOrEqual(POINT_GAP_MIN);
-    const trunks = targets.map((target) => lineOf(drawn, `集約 → ${target}`)) as [Line, Line];
-    for (const [index, target] of targets.entries()) {
-        const [own, other] = [circles[index]!, circles[1 - index]!];
-        for (const source of groups[index]!) {
-            const line = lineOf(drawn, `${source} → ${target}`, 'join');
-            expectNear(last(line), own, 1, `${line.name} の線は自分の組の点につながる`);
-            // 互い違いの形では、向かいの組の点の近くを横切ることがあるので見ない
-            if (!interleaved) expect(distanceTo(line, other), `${line.name} の線がもう 1 つの組の点を通らない`).toBeGreaterThan(POINT_RADIUS);
+
+// 2 つの組が、それぞれ自分の集約点に集まって行き先へ行き、線も点も重ならない
+function expectSeparate({ drawing, placed }: { drawing: ortho.Drawing; placed: Placed[] }, groups: [string[], string[]], { whole, inner }: (typeof SHAPES)[number]): void {
+    expect(drawing.joints.length, '集約点は 2 つ').toBe(2);
+    const outer = whole ?? 'LR';
+    const pairs = TARGETS.map((target, index) => {
+        const trunk = ortho.lineOf(drawing, `集約点 → ${target}`);
+        const joint = trunk.points[0]!;
+        const gathered = ortho.gatheredLines(drawing).filter(({ points }) => distanceTo(trunk, points.at(-1)!) <= TOL);
+        expect(gathered.map(({ source }) => source).sort(), `${target} の集約点に集まる元の項目`).toEqual([...groups[index]!].sort());
+        for (const line of gathered) {
+            expect(ortho.exitOf(drawing, line), line.name).toBe(inner === 'LR' ? '右 下線' : '下 中央');
+            // onLayout に渡る点は、描いた折れ線の、始点から行き先まで
+            const own = placed.find(({ name, kind }) => name === `${line.source} → ${target}` && kind === 'join')!;
+            const [given, drawn] = [cornersOf(own.points!), cornersOf([...line.points, ...trunk.points.slice(1)])];
+            expect(given.length, `${own.name} の onLayout の点の数`).toBe(drawn.length);
+            for (const [at, point] of given.entries()) expect(Math.hypot(point[0] - drawn[at]![0], point[1] - drawn[at]![1]), `${own.name} の onLayout の点 ${fmt(point)} と描いた点 ${fmt(drawn[at]!)} の間`).toBeLessThanOrEqual(TOL);
         }
-        const trunk = trunks[index]!;
-        expectNear(first(trunk), own, 1, `${trunk.name} の 1 本は自分の組の点から出る`);
-        expect(distanceTo(trunk, other), `${trunk.name} の 1 本がもう 1 つの組の点を通らない`).toBeGreaterThan(POINT_RADIUS);
-        // 配置の経路 (points の 2 つ目から先) と描いた 1 本が同じ所を通る。角は半径 8 で丸めるので 4 までずれる
-        for (const point of drawn.placed.find((item) => item.name === `${groups[index]![0]} → ${target}`)!.points!.slice(1)) {
-            expect(distanceTo(trunk, point), `${trunk.name} の 1 本が配置の経路の点 ${fmt(point)} を通る`).toBeLessThanOrEqual(4.5);
-        }
+        expect(ortho.entryOf(drawing, trunk), trunk.name).toBe(outer === 'LR' ? '左 題' : '上 中央');
+        const crossed = ortho.crossedSides(trunk, ortho.frameOf(drawing, '開発チーム'));
+        expect(crossed.map(({ side }) => side), `${trunk.name} が枠の辺を横切る所`).toEqual([outer === 'LR' ? '右' : '下']);
+        return { trunk, joint, gathered };
+    });
+    const [a, b] = pairs as [(typeof pairs)[number], (typeof pairs)[number]];
+    expect(Math.hypot(a.joint[0] - b.joint[0], a.joint[1] - b.joint[1]), `2 つの集約点 ${fmt(a.joint)} と ${fmt(b.joint)} の間`).toBeGreaterThanOrEqual(LINE_GAP_MIN);
+    for (const one of [a.trunk, ...a.gathered]) for (const two of [b.trunk, ...b.gathered]) expect(togetherLength(one, two), `${TARGETS[0]} の組の ${one.name} と ${TARGETS[1]} の組の ${two.name} が重なって走る長さ`).toBeLessThanOrEqual(TOL);
+    for (const [own, other] of [[a, b], [b, a]] as const) {
+        // 互い違いの形では、集まる線が向かいの組の点の近くを横切ることがあるので、1 本だけを見る
+        for (const line of groups === INTERLEAVED ? [own.trunk] : [own.trunk, ...own.gathered]) expect(distanceTo(line, other.joint), `${line.name} が、もう 1 つの組の点を通らない`).toBeGreaterThan(POINT_RADIUS);
     }
-    expect(longestTogether(trunks[0], trunks[1]), '点から行き先への 1 本どうしが重なって走る長さ').toBeLessThanOrEqual(TOGETHER_MAX);
+    expect(ortho.gatheringFaults(drawing), '集約点の丸と線のつながり').toEqual([]);
+    expect(ortho.brokenRules(drawing)).toEqual([]);
 }
 
 test.describe('RB-02 1 つの枠から別々の行き先へ出る 2 つの集約 @frames', () => {
     for (const shape of SHAPES) {
-        test(`@frames ${shape.name}: 集約点も、点から行き先への 1 本も、2 つの組で重ならない`, async ({ page }) => {
-            const errors = await openBlank(page);
-            expectSeparate(await draw(page, twoAggregates(shape.whole, shape.frame, PAIRED)), PAIRED, false);
-            expect(errors).toEqual([]);
-        });
-
-        test(`@frames ${shape.name}、元の項目が互い違い (1 と 4、2 と 3): 集約点も 1 本も重ならない`, async ({ page }) => {
-            const errors = await openBlank(page);
-            expectSeparate(await draw(page, twoAggregates(shape.whole, shape.frame, INTERLEAVED)), INTERLEAVED, true);
-            expect(errors).toEqual([]);
-        });
+        for (const [order, groups] of [
+            ['', PAIRED],
+            ['、元の項目が互い違い (1 と 4、2 と 3)', INTERLEAVED],
+        ] as const) {
+            test(`@frames ${shape.name}${order}: 2 つの組が自分の集約点に集まり、点も線も重ならない`, async ({ page }) => {
+                const errors = await openBlank(page);
+                expectSeparate(await drawPlaced(page, twoAggregates(shape.whole, shape.frame, groups)), groups, shape);
+                expect(errors).toEqual([]);
+            });
+        }
     }
 
-    // 元の項目の入る点の中点から集約点までの、兄弟の方向のずれを、動きの各こまで測る。止まったときと同じずれのままなら、描く側も配置と同じ式で点を置いている
+    // 動きの各こまで、丸と、集まる線の終わりと、行き先への 1 本の始まりの離れを測る。線の始まりは、動いている元の項目の下線に付いている
     for (const shape of [SHAPES[0], SHAPES[1]]) {
-        test(`@frames ${shape.name}: 一覧画面 の枝を閉じて開く間、どのこまでも集約点が自分の組の元の項目の中点にある`, async ({ page }) => {
+        test(`@frames ${shape.name}: 一覧画面 の枝を閉じて開く間、どのこまでも集約点が自分の組の線の上にある`, async ({ page }) => {
             const errors = await openBlank(page);
             await render(page, twoAggregates(shape.whole, shape.frame, PAIRED, true), true);
             await still(page);
@@ -475,11 +425,23 @@ test.describe('RB-02 1 つの枠から別々の行き先へ出る 2 つの集約
                             const line = document.querySelector(`#a line.mdag-underline[data-id="${w.__idOf(label)}"]`)!;
                             return inner === 'TB' ? (number(line, 'x1') + number(line, 'x2')) / 2 : number(line, 'y1');
                         };
+                        const endsOf = (key: RegExp): [[number, number], [number, number]] => {
+                            const path = [...document.querySelectorAll<SVGPathElement>('#a path.mdag-edge[data-key]')].find((item) => key.test(item.dataset.key!))!;
+                            const numbers = path.getAttribute('d')!.match(/-?[0-9.]+(?:e-?[0-9]+)?/g)!.map(Number);
+                            return [numbers.slice(0, 2) as [number, number], numbers.slice(-2) as [number, number]];
+                        };
                         const read = () =>
                             targets.map((target, index) => {
-                                const circle = document.querySelector(`#a circle.mdag-aggregate-point[data-key$=">${w.__idOf(target)}"]`)!;
-                                const sources = groups[index]!.map(along);
-                                return { offset: number(circle, inner === 'TB' ? 'cx' : 'cy') - (Math.min(...sources) + Math.max(...sources)) / 2, middle: (Math.min(...sources) + Math.max(...sources)) / 2 };
+                                const to = w.__idOf(target);
+                                const circle = document.querySelector(`#a circle.mdag-aggregate-point[data-key$=">${to}"]`)!;
+                                const [x, y] = [number(circle, 'cx'), number(circle, 'cy')];
+                                const lines = groups[index]!.map((source) => ({ at: along(source), ends: endsOf(new RegExp(`^join:(.*[^0-9])?${w.__idOf(source)}>${to}$`)) }));
+                                const [start] = endsOf(new RegExp(`^aggregate:.*>${to}$`));
+                                return {
+                                    joint: Math.max(...[start, ...lines.map(({ ends }) => ends[1])].map((end) => Math.hypot(end[0] - x, end[1] - y))),
+                                    source: Math.max(...lines.map(({ at, ends }) => Math.abs(ends[0][inner === 'TB' ? 0 : 1] - at))),
+                                    middle: (Math.min(...lines.map(({ at }) => at)) + Math.max(...lines.map(({ at }) => at))) / 2,
+                                };
                             });
                         document.querySelector(`#a circle.mdag-fold[data-id="${w.__idOf('一覧画面')}"]`)!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
                         const frames = [read()];
@@ -490,7 +452,7 @@ test.describe('RB-02 1 つの枠から別々の行き先へ出る 2 つの集約
                         }
                         return frames;
                     },
-                    { groups: PAIRED, targets: ['画面テスト', 'APIテスト'], inner: shape.inner },
+                    { groups: PAIRED, targets: TARGETS, inner: shape.inner },
                 );
                 await still(page);
                 expect(frames.length, `${what}: 途中のこまを測った`).toBeGreaterThan(5);
@@ -498,9 +460,8 @@ test.describe('RB-02 1 つの枠から別々の行き先へ出る 2 つの集約
                 const travelled = Math.abs(frames[0]![1]!.middle - frames.at(-1)![1]!.middle);
                 expect(travelled, `前提: ${what}間に 2 つ目の組の元の項目の中点が動く`).toBeGreaterThan(5);
                 for (const index of [0, 1]) {
-                    const worst = Math.max(...frames.map((frame) => Math.abs(frame[index]!.offset)));
-                    // 下線の太さの半分までは中点とみる
-                    expect(worst, `${what}: 組 ${index + 1} の集約点と元の項目の中点の、兄弟の方向のずれの最大`).toBeLessThanOrEqual(END_TOL);
+                    expect(Math.max(...frames.map((frame) => frame[index]!.joint)), `${what}: 組 ${index + 1} の集約点と、線の端の離れの最大`).toBeLessThanOrEqual(TOL);
+                    expect(Math.max(...frames.map((frame) => frame[index]!.source)), `${what}: 組 ${index + 1} の線の始まりと、元の項目の離れの最大`).toBeLessThanOrEqual(END_TOL);
                 }
             }
             expect(errors).toEqual([]);
@@ -530,43 +491,31 @@ const entryNested = (whole: 'LR' | 'TB', boundary: boolean): string =>
         '### 監視',
     ]);
 
-// d の命令の並び (直線だけなら MLLL)
-const commandsOf = (line: Line): string => line.d.replace(/[^A-Za-z]/g, '');
-
 test.describe('RB-03 親を含まない枠の中の、向きが外と同じに戻る枠へ入る線 @frames', () => {
     for (const whole of ['LR', 'TB'] as const) {
         for (const boundary of [true, false]) {
             const what = `全体 ${whole}、内側は${boundary ? '枠' : '枠のないグループ'}`;
-            test(`@frames ${what}: 運用 → 検索API の線が、同じ枠へ入るほかの線と同じ形`, async ({ page }) => {
+            test(`@frames ${what}: 運用 → 検索API の線が、ほかのメンバーへの線と同じ 1 か所で枠に入り、同じ分かれ目の線から分かれる`, async ({ page }) => {
                 const errors = await openBlank(page);
-                const drawn = await draw(page, entryNested(whole, boundary));
-                const line = lineOf(drawn, '運用 → 検索API');
-                const others = ['一覧画面', '登録画面'].map((label) => lineOf(drawn, `運用 → ${label}`));
-                for (const other of others) expect(commandsOf(other), `前提: ${other.name} は曲線と直線と丸い角`).toMatch(/^MC(L?C)+$/);
-                expect(others.map(commandsOf), `${line.name} の d の命令の並びがほかの入口の線と同じ`).toContain(commandsOf(line));
-                // 出る向きは外の向き、入る向きは枠 (アプリ) の向き
-                expectHeading(first(line), line.points[Math.round(2 / STEP)]!, whole === 'LR' ? '右' : '下', `${line.name} の出る向き`);
-                expectHeading(fromEnd(line, 0.5), last(line), whole === 'LR' ? '下' : '右', `${line.name} の入る向き`);
-                const box = nodeOf(drawn, '検索API');
-                expectNear(last(line), whole === 'LR' ? [centerX(box), box.top] : [box.left, box.bottom], END_TOL, `${line.name} の入る点`);
+                const drawing = await ortho.draw(page, entryNested(whole, boundary));
+                const frame = ortho.frameOf(drawing, 'アプリ');
+                const lines = ['検索API', '一覧画面', '登録画面'].map((label) => ortho.lineOf(drawing, `運用 → ${label}`));
+                const [axis, near] = whole === 'LR' ? (['横', frame.top] as const) : (['縦', frame.left] as const);
+                const entries = lines.map((line) => {
+                    expect(endsOf(drawing, line), line.name).toEqual(whole === 'LR' ? ['右 下線', '上 中央'] : ['下 中央', '左 下線']);
+                    // 行き先へ入る線分の手前が、分かれ目の線
+                    const split = ortho.segmentsOf(line.points).at(-2)!;
+                    expect(split.axis, `${line.name} の分かれ目の線`).toBe(axis);
+                    expect(split.at - near, `枠の辺から、${line.name} の分かれ目の線まで`).toBeCloseTo(ortho.LINE_RULES.split.frameEdge, 1);
+                    return ortho.crossedSides(line, frame);
+                });
+                expect(entries[0]!.map(({ side }) => side), '枠の辺を横切る所').toEqual([whole === 'LR' ? '左' : '上']);
+                for (const entry of entries) expect(entry).toEqual(entries[0]);
+                for (const line of lines.slice(1)) expect(ortho.crossingsOf(lines[0]!, line), `${lines[0]!.name} と ${line.name} の交わり`).toEqual([]);
+                expect(ortho.brokenRules(drawing)).toEqual([]);
                 expect(errors).toEqual([]);
             });
         }
-
-        // 検索API は内側の枠の中央にいて、入る点が入口の縦 (横) の線から遠い。その距離の丸い角にすると、手前の 登録画面 へ入る線と交わる
-        test(`@frames 全体 ${whole}: 運用 → 検索API の線が、登録画面 の下線を過ぎるまで 運用 → 登録画面 の線の外側を通る`, async ({ page }) => {
-            const errors = await openBlank(page);
-            const drawn = await draw(page, entryNested(whole, true));
-            const [near, box] = [nodeOf(drawn, '一覧画面'), nodeOf(drawn, '登録画面')];
-            // [進む方向の位置, 外側ほど小さい位置]
-            const at = ([x, y]: Point): Point => (whole === 'TB' ? [y, x] : [x, y]);
-            const span: Point = whole === 'TB' ? [near.top, box.bottom] : [near.left, box.right];
-            const inside = (name: string): number[] => lineOf(drawn, name).points.map(at).flatMap(([along, across]) => (along >= span[0] && along <= span[1] ? [across] : []));
-            const [outer, inner] = [inside('運用 → 検索API'), inside('運用 → 登録画面')];
-            expect(outer.length).toBeGreaterThan(0);
-            expect(Math.max(...outer), '検索API への線が 登録画面 への線より外側').toBeLessThan(Math.min(...inner));
-            expect(errors).toEqual([]);
-        });
 
         // 1 こまごとの線の動きは、そのこまのノードの動きと同じくらい。止まった瞬間に形が替わると線だけが大きく動く
         test(`@frames 全体 ${whole}: 検索API の枝を閉じて開く間、止まる瞬間も 運用 → 検索API の線が跳ばない`, async ({ page }) => {
@@ -655,9 +604,8 @@ test.describe('RA-02・RB-04 上から下の図で同じ親の子が多い @fram
     });
 });
 
-// 守り: 文字を避ける線の形は変わらない。期待の d は、直す前の dist (324d492 に未コミットの差分を足した作業ツリーのビルド、2026-12-23) で
-// このテストの描き方のまま測った path の d (小数第 2 位まで)。文字の幅がマシンのフォントで変わらないよう、ノードの中身を 100 x 20 に固定し、
-// ノードの横に出るグループの名前を消して描く
+// 守り: 文字を避ける線の通り道。ノードの中身を 100 x 20 に固定し、ノードの横に出るグループの名前を消して描く。
+// 文字の幅で決まる図とは、ノードと枠のすき間が違う
 const FIXED_NODES = '.mdag-labels{display:none!important}.mdag-content{display:block!important;box-sizing:border-box!important;width:100px!important;height:20px!important;overflow:hidden!important;white-space:nowrap!important;font-size:12px!important;line-height:20px!important}';
 
 // 上へ戻る線が 後工程 を回る (e2e/edge-text-avoid.spec.ts の u6-mutual)
@@ -727,42 +675,42 @@ const BESIDE_ENTRIES = md([
     '## 実装',
 ]);
 
-const FIXED_SHAPES: Array<{ name: string; source: string; lines: Record<string, string> }> = [
+const FIXED_SHAPES: Array<{ name: string; source: string; ends: Record<string, [string, string]>; beside?: { line: string; node: string } }> = [
     {
         name: '上へ戻る線',
         source: UP_LINE,
-        lines: {
-            '前工程 → a2': 'M-129,112.2C-129,127.1 -68.5,127.1 -68.5,142',
-            'b2 → a2': 'M189.5,292C189.5,272 63,272 63,252L63,232C63,199 -68.5,199 -68.5,166',
-            'a1 → b1': 'M-189.5,162C-189.5,225 68.5,225 68.5,288',
-        },
+        ends: { 'b2 → a2': ['下 中央', '下 中央+12'], 'a1 → b1': ['下 中央', '上 中央'], '後工程 → b1': ['下 中央', '上 中央-12'] },
     },
     {
         name: '枠をまたぐ線',
         source: ACROSS_FRAMES,
-        lines: {
-            '要件 → バック': 'M0,80C0,124.19 98,124.19 98,168.38L98,188.38C98,223.38 257,223.38 257,258.38L257,278.38C257,292.94 256.33,304.75 255.5,304.75',
-            '画面 → フロント': 'M196,162C196,165.19 257,165.19 257,168.38L257,188.38C257,221.38 196,221.38 196,254.38',
-        },
+        ends: { '要件 → バック': ['下 中央', '右 題'], '画面 → フロント': ['右 下線', '上 中央'] },
+        beside: { line: '要件 → バック', node: 'フロント' },
     },
     {
         name: '入ってくる線の反対側',
         source: BESIDE_ENTRIES,
-        lines: {
-            '画面設計 → 実装': 'M0,162C0,165.19 61,165.19 61,168.38L61,188.38C61,210.38 129,210.38 129,232.38',
-            '設計 → 画面遷移': 'M0,90.2C0,114.1 -63.2,114.1 -63.2,138L-63.2,183.18C-63.2,186.05 -60.87,188.38 -58,188.38',
-        },
+        ends: { '画面設計 → 実装': ['右 下線', '上 中央'], '設計 → 画面遷移': ['下 中央', '左 下線'] },
+        beside: { line: '画面設計 → 実装', node: '画面遷移' },
     },
 ];
 
-const roundedD = (d: string): string => d.replace(/-?[0-9]+\.[0-9]+(e-?[0-9]+)?/g, (value) => String(Number(Number(value).toFixed(2)) + 0));
+// 線が、ノードの縦の範囲で、その右の外だけを通る
+function expectRightOf(drawing: ortho.Drawing, line: ortho.Line, label: string): void {
+    const box = ortho.nodeOf(drawing, label);
+    const beside = ortho.segmentsOf(line.points).filter(({ axis, at, low, high }) => (axis === '縦' ? low < box.bottom && high > box.top : at > box.top && at < box.bottom));
+    expect(beside.length, `${line.name} は ${label} の横を通る`).toBeGreaterThan(0);
+    expect(Math.min(...beside.map(({ from, to }) => Math.min(from[0], to[0]))), `${line.name} は ${label} の右の外を通る`).toBeGreaterThan(box.right);
+}
 
 test.describe('守り: 文字を避ける線の形 @frames', () => {
-    for (const item of FIXED_SHAPES) {
-        test(`@frames ${item.name}: path の d が直す前と同じ`, async ({ page }) => {
+    for (const { name, source, ends, beside } of FIXED_SHAPES) {
+        test(`@frames ${name}: 決まった所から出入りし、${beside ? `${beside.node} の右の外を通って、` : ''}文字にも枠の辺にもかからない`, async ({ page }) => {
             const errors = await openBlank(page, FIXED_NODES);
-            const drawn = await draw(page, item.source);
-            expect(Object.fromEntries(Object.keys(item.lines).map((name) => [name, roundedD(lineOf(drawn, name).d)]))).toEqual(item.lines);
+            const drawing = await ortho.draw(page, source);
+            expect(Object.fromEntries(Object.keys(ends).map((line) => [line, endsOf(drawing, ortho.lineOf(drawing, line))]))).toEqual(ends);
+            if (beside) expectRightOf(drawing, ortho.lineOf(drawing, beside.line), beside.node);
+            expect(ortho.brokenRules(drawing)).toEqual([]);
             expect(errors).toEqual([]);
         });
     }
@@ -866,48 +814,48 @@ const TARGET_ABOVE = md([
     '### 帳票',
 ]);
 
-test.describe('RA-04 行き先が枠の中の下の方の子にある集約の 1 本 @frames', () => {
-    test('@frames 全体 TB・枠 LR: 1 本は上の兄弟の文字を通らず、列の右の外を下りて 統合 の下線の右の端に左向きの矢じりで入る', async ({ page }) => {
-        const errors = await openBlank(page);
-        const drawn = await draw(page, targetInside('TB'));
-        const trunk = lineOf(drawn, '集約 → 統合');
-        const target = nodeOf(drawn, '統合');
-        const uppers = UPPERS.map((label) => nodeOf(drawn, label));
-        for (const [index, upper] of uppers.entries()) expect(upper.bottom, `前提: ${UPPERS[index]} は 統合 の上の兄弟`).toBeLessThanOrEqual(target.top + TOL);
-        expectClearOfTexts(drawn, trunk, [...UPPERS, '統合', '実装']);
-        const [top, bottom] = [Math.min(...uppers.map((box) => box.top)), Math.max(...uppers.map((box) => box.bottom))];
-        const right = Math.max(...uppers.map((box) => box.right), target.right);
-        const beside = trunk.points.filter(([, y]) => y > top + TOL && y < bottom - TOL);
-        expect(beside.length, '1 本は上の兄弟の横を下りる').toBeGreaterThan(0);
-        expect(Math.min(...beside.map(([x]) => x)), '上の兄弟の縦の範囲では、列の右の外を通る').toBeGreaterThan(right);
-        const end = last(trunk);
-        expect(trunk.marker, '1 本に矢じりが付く').toBe(true);
-        expect(Math.abs(end[1] - target.bottom), '終点は 統合 の下線の高さ').toBeLessThanOrEqual(END_TOL);
-        expect(end[0], '終点は 統合 の下線の右の端の外').toBeGreaterThanOrEqual(target.right - TOL);
-        expect(end[0], '終点は 統合 の下線の右の端のすぐ右').toBeLessThanOrEqual(target.right + ARROW_GAP_MAX);
-        expectHeading(fromEnd(trunk, 2), end, '左', '1 本の矢じり');
-        expect(errors).toEqual([]);
-    });
+// 1 本は、上の兄弟の右の外を下りて、行き先の右の端へ題の高さで入る (枠が左から右の図)
+function expectDownRightSide(drawing: ortho.Drawing, line: ortho.Line): void {
+    const target = ortho.nodeOf(drawing, '統合');
+    for (const label of UPPERS) {
+        expect(ortho.nodeOf(drawing, label).bottom, `前提: ${label} は 統合 の上の兄弟`).toBeLessThanOrEqual(target.top + TOL);
+        expectRightOf(drawing, line, label);
+    }
+    expect(ortho.entryOf(drawing, line), line.name).toBe('右 題');
+    expect(ortho.crossedSides(line, ortho.frameOf(drawing, '開発チーム')).map(({ side }) => side), `${line.name} が 開発チーム の枠の辺を横切る所`).toEqual(['右']);
+}
 
-    test('@frames 全体 LR・枠 TB: 1 本は間の兄弟の下線の下を渡り、統合 の下線の左の端に右向きの矢じりで入る', async ({ page }) => {
-        const errors = await openBlank(page);
-        const drawn = await draw(page, targetInside('LR'));
-        const trunk = lineOf(drawn, '集約 → 統合');
-        const target = nodeOf(drawn, '統合');
-        const frame = frameOf(drawn, 'build');
-        expectClearOfTexts(drawn, trunk, [...UPPERS, '統合', '実装']);
-        for (const label of UPPERS) {
-            const box = nodeOf(drawn, label);
-            expect(box.right, `前提: ${label} は 統合 の左の兄弟`).toBeLessThanOrEqual(target.left + TOL);
-            const under = trunk.points.filter(([x]) => x > box.left && x < box.right);
-            expect(under.length, `1 本は ${label} の横の範囲を渡る`).toBeGreaterThan(0);
-            expect(Math.min(...under.map(([, y]) => y)), `1 本は ${label} の下線の下を渡る`).toBeGreaterThan(box.bottom + ALONG_TOL);
-            expect(Math.max(...under.map(([, y]) => y)), `1 本は ${label} の下で開発チームの枠の下の辺より上を渡る`).toBeLessThan(frame.bottom);
-        }
-        expectNear(last(trunk), [target.left, target.bottom], END_TOL, '終点は 統合 の下線の左の端');
-        expectHeading(fromEnd(trunk, 2), last(trunk), '右', '1 本の矢じり');
-        expect(errors).toEqual([]);
-    });
+// 1 本は、間の兄弟の題の上を渡り、行き先との間へ下りて、左の端へ題の高さで入る (枠が上から下の図)
+function expectOverSiblings(drawing: ortho.Drawing, line: ortho.Line): void {
+    const target = ortho.nodeOf(drawing, '統合');
+    for (const label of UPPERS) {
+        const box = ortho.nodeOf(drawing, label);
+        expect(box.right, `前提: ${label} は 統合 の左の兄弟`).toBeLessThanOrEqual(target.left + TOL);
+        const over = ortho.segmentsOf(line.points).filter(({ axis, at, low, high }) => (axis === '横' ? low < box.right && high > box.left : at > box.left && at < box.right));
+        expect(over.length, `${line.name} は ${label} の横の範囲を渡る`).toBeGreaterThan(0);
+        expect(Math.max(...over.map(({ from, to }) => Math.max(from[1], to[1]))), `${line.name} は ${label} の題の上を渡る`).toBeLessThan(box.top);
+    }
+    const down = ortho.segmentsOf(line.points).filter(({ axis }) => axis === '縦').at(-1)!;
+    expect(down.at, `${line.name} は ${UPPERS[1]} と 統合 の間へ下りる`).toBeGreaterThan(ortho.nodeOf(drawing, UPPERS[1]!).right);
+    expect(down.at, `${line.name} は ${UPPERS[1]} と 統合 の間へ下りる`).toBeLessThan(target.left);
+    expect(ortho.entryOf(drawing, line), line.name).toBe('左 題');
+    expect(ortho.crossedSides(line, ortho.frameOf(drawing, '開発チーム')).length, `${line.name} が 開発チーム の枠の辺を横切る回数`).toBe(1);
+}
+
+test.describe('RA-04 行き先が枠の中の下の方の子にある集約の 1 本 @frames', () => {
+    for (const { whole, name, expectWay } of [
+        { whole: 'TB', name: '全体 TB・枠 LR: 1 本は列の右の外を下りて 統合 の右の端へ題の高さで入り', expectWay: expectDownRightSide },
+        { whole: 'LR', name: '全体 LR・枠 TB: 1 本は間の兄弟の題の上を渡り、すき間へ下りて 統合 の左の端へ題の高さで入り', expectWay: expectOverSiblings },
+    ] as const) {
+        test(`@frames ${name}、文字にも枠の辺にもかからない`, async ({ page }) => {
+            const errors = await openBlank(page);
+            const drawing = await ortho.draw(page, targetInside(whole));
+            expectWay(drawing, ortho.lineOf(drawing, '集約点 → 統合'));
+            expect(ortho.gatheringFaults(drawing), '集約点の丸と線のつながり').toEqual([]);
+            expect(ortho.brokenRules(drawing)).toEqual([]);
+            expect(errors).toEqual([]);
+        });
+    }
 
     // onLayout の PlacedEdge.target は描いた線の端 (矢じりの手前の空きは含めない。design.md 7.1)
     test('@frames 守り: 全体 TB・枠 LR と 全体 LR・枠 TB の onLayout の線の端 (target) が、描いた 1 本の端と同じ', async ({ page }) => {
@@ -922,21 +870,16 @@ test.describe('RA-04 行き先が枠の中の下の方の子にある集約の 1
         expect(errors).toEqual([]);
     });
 
-    test('@frames 守り: 上に兄弟がいない行き先 (報告) への 1 本は、枠の下を回って上の辺の中央に入る今の経路のまま', async ({ page }) => {
+    test('@frames 守り: 上に兄弟がいない行き先 (報告) への 1 本は、枠の中で真上まで寄せ、枠の下の辺を 1 回横切ってまっすぐ入る', async ({ page }) => {
         const errors = await openBlank(page);
-        const drawn = await draw(page, TARGET_ABOVE);
-        const trunk = lineOf(drawn, '集約 → 報告');
-        const target = nodeOf(drawn, '報告');
-        const frame = frameOf(drawn, 'design');
-        const [start, end] = [first(trunk), last(trunk)];
-        expect(commandsOf(trunk), '角を 2 つ丸めた折れ線').toBe('MLQLQL');
-        // 集約点から枠の下まで縦に下り、枠の下の辺の 20 下を 報告 の中央まで横に渡って、上から入る
-        const lowest = trunk.points.filter(([x]) => x < start[0] - 8.5 && x > end[0] + 8.5).map(([, y]) => y);
-        expect(Math.min(...lowest), '横に渡る高さは一定').toBeCloseTo(Math.max(...lowest), 1);
-        expect(lowest[0]! - frame.bottom, '横に渡る高さは枠の下の辺の 20 下').toBeCloseTo(20, 1);
-        expect(Math.abs(end[0] - centerX(target)), '終点は 報告 の中央の x').toBeLessThanOrEqual(TOL);
-        expect(target.top - end[1], '終点は 報告 の上の辺から矢じりの空きだけ上').toBeCloseTo(4, 1);
-        expectHeading(fromEnd(trunk, 2), end, '下', '1 本の矢じり');
+        const drawing = await ortho.draw(page, TARGET_ABOVE);
+        const trunk = ortho.lineOf(drawing, '集約点 → 報告');
+        const crossed = ortho.crossedSides(trunk, ortho.frameOf(drawing, '設計チーム'));
+        expect(crossed.map(({ side }) => side), '枠の辺を横切る所').toEqual(['下']);
+        expect(crossed[0]!.at[0], '横切る所は、行き先へ入る所の真上').toBeCloseTo(trunk.points.at(-1)![0], 1);
+        expect(ortho.entryOf(drawing, trunk)).toBe('上 中央');
+        expect(ortho.gatheringFaults(drawing), '集約点の丸と線のつながり').toEqual([]);
+        expect(ortho.brokenRules(drawing)).toEqual([]);
         expect(errors).toEqual([]);
     });
 });
@@ -969,70 +912,46 @@ test.describe('RA-04 向きが変わらない集約の 1 本も行き先の兄�
     for (const framed of [true, false]) {
         const from = framed ? '元の項目に枠がある' : '元の項目に枠がない';
 
-        test(`@frames 全体 TB・行き先の枠 LR、${from}: 1 本は列の右の外を下りて 統合 の下線の右の端に左向きの矢じりで入る`, async ({ page }) => {
-            const errors = await openBlank(page);
-            const drawn = await draw(page, straightInside('TB', framed, '設計/*', '統合'));
-            const trunk = lineOf(drawn, '集約 → 統合');
-            const target = nodeOf(drawn, '統合');
-            const uppers = UPPERS.map((label) => nodeOf(drawn, label));
-            expectClearOfTexts(drawn, trunk, [...UPPERS, '統合', '実装']);
-            const right = Math.max(...uppers.map((box) => box.right), target.right);
-            const [top, bottom] = [Math.min(...uppers.map((box) => box.top)), Math.max(...uppers.map((box) => box.bottom))];
-            const beside = trunk.points.filter(([, y]) => y > top + TOL && y < bottom - TOL);
-            expect(beside.length, '1 本は上の兄弟の横を下りる').toBeGreaterThan(0);
-            expect(Math.min(...beside.map(([x]) => x)), '上の兄弟の縦の範囲では、列の右の外を通る').toBeGreaterThan(right);
-            const end = last(trunk);
-            expect(trunk.marker, '1 本に矢じりが付く').toBe(true);
-            expect(Math.abs(end[1] - target.bottom), '終点は 統合 の下線の高さ').toBeLessThanOrEqual(END_TOL);
-            expect(end[0], '終点は 統合 の下線の右の端の外').toBeGreaterThanOrEqual(target.right - TOL);
-            expect(end[0], '終点は 統合 の下線の右の端のすぐ右').toBeLessThanOrEqual(target.right + ARROW_GAP_MAX);
-            expectHeading(fromEnd(trunk, 2), end, '左', '1 本の矢じり');
-            for (const placed of drawn.placed.filter((item) => item.aggregate !== null)) {
-                expect(Math.hypot(placed.target[0] - end[0], placed.target[1] - end[1]), `${placed.name} の target と描いた端の間`).toBeLessThanOrEqual(ARROW_GAP_MAX);
-            }
+        for (const { whole, name, expectWay } of [
+            { whole: 'TB', name: `全体 TB・行き先の枠 LR、${from}: 1 本は列の右の外を下りて 統合 の右の端へ題の高さで入る`, expectWay: expectDownRightSide },
+            { whole: 'LR', name: `全体 LR・行き先の枠 TB、${from}: 1 本は間の兄弟の題の上を渡り、すき間へ下りて 統合 の左の端へ題の高さで入る`, expectWay: expectOverSiblings },
+        ] as const) {
+            test(`@frames ${name}。集約しない線も同じ`, async ({ page }) => {
+                const errors = await openBlank(page);
+                for (const [sources, line] of [
+                    ['設計/*', '集約点 → 統合'],
+                    ['設計/帳票', '帳票 → 統合'],
+                ] as const) {
+                    const drawing = await ortho.draw(page, straightInside(whole, framed, sources, '統合'));
+                    expectWay(drawing, ortho.lineOf(drawing, line));
+                    expect(ortho.brokenRules(drawing), sources).toEqual([]);
+                }
+                expect(errors).toEqual([]);
+            });
 
-            // 集約しない線 (元の項目が 1 つ) と、列の横の通り道も端も同じ
-            const single = await draw(page, straightInside('TB', framed, '設計/帳票', '統合'));
-            const line = lineOf(single, '帳票 → 統合', 'join');
-            const node = nodeOf(single, '統合');
-            const passage = line.points.filter(([, y]) => y > nodeOf(single, UPPERS[0]!).top + TOL && y < nodeOf(single, UPPERS[1]!).bottom - TOL);
-            expect(beside[0]![0] - target.right, '通り道の x (行き先の右の辺から)').toBeCloseTo(passage[0]![0] - node.right, 1);
-            expectNear([end[0] - target.right, end[1] - target.bottom], [last(line)[0] - node.right, last(line)[1] - node.bottom], TOL, '端 (行き先の右下の角から)');
-            expect(errors).toEqual([]);
-        });
-
-        test(`@frames 全体 LR・行き先の枠 TB、${from}: 1 本は間の兄弟の下線の下を渡り、統合 の下線の左の端に右向きの矢じりで入る`, async ({ page }) => {
-            const errors = await openBlank(page);
-            const drawn = await draw(page, straightInside('LR', framed, '設計/*', '統合'));
-            const trunk = lineOf(drawn, '集約 → 統合');
-            const target = nodeOf(drawn, '統合');
-            const frame = frameOf(drawn, 'build');
-            expectClearOfTexts(drawn, trunk, [...UPPERS, '統合', '実装']);
-            for (const label of UPPERS) {
-                const box = nodeOf(drawn, label);
-                const under = trunk.points.filter(([x]) => x > box.left && x < box.right);
-                expect(under.length, `1 本は ${label} の横の範囲を渡る`).toBeGreaterThan(0);
-                expect(Math.min(...under.map(([, y]) => y)), `1 本は ${label} の下線の下を渡る`).toBeGreaterThan(box.bottom + ALONG_TOL);
-                expect(Math.max(...under.map(([, y]) => y)), `1 本は ${label} の下で開発チームの枠の下の辺より上を渡る`).toBeLessThan(frame.bottom);
-            }
-            expectNear(last(trunk), [target.left, target.bottom], END_TOL, '終点は 統合 の下線の左の端');
-            expectHeading(fromEnd(trunk, 2), last(trunk), '右', '1 本の矢じり');
-            expect(errors).toEqual([]);
-        });
+            const gathersAtMeeting = `@frames 全体 ${whole}・行き先の枠 ${whole === 'TB' ? 'LR' : 'TB'}、${from}: 集約点の丸は、全部の線が集まって初めて 1 本になる所にある`;
+            const expectGathered = async ({ page }: { page: Page }): Promise<void> => {
+                await openBlank(page);
+                expect(ortho.gatheringFaults(await ortho.draw(page, straightInside(whole, framed, '設計/*', '統合')))).toEqual([]);
+            };
+            test(gathersAtMeeting, expectGathered);
+        }
     }
 
-    test('@frames 守り: 兄弟が間にいない行き先 (表の処理をつくる) への 1 本は、曲線 1 本のまま', async ({ page }) => {
+    test('@frames 守り: 兄弟が間にいない行き先 (表の処理をつくる) への 1 本は、ふつうの端に入る', async ({ page }) => {
         const errors = await openBlank(page);
         for (const whole of ['TB', 'LR'] as const) {
             for (const framed of [true, false]) {
-                const drawn = await draw(page, straightInside(whole, framed, '設計/*', UPPERS[0]!));
-                expect(commandsOf(lineOf(drawn, `集約 → ${UPPERS[0]}`)), `全体 ${whole}、元の枠${framed ? 'あり' : 'なし'}`).toBe('MC');
+                const drawing = await ortho.draw(page, straightInside(whole, framed, '設計/*', UPPERS[0]!));
+                const what = `全体 ${whole}、元の枠${framed ? 'あり' : 'なし'}`;
+                expect(ortho.entryOf(drawing, ortho.lineOf(drawing, `集約点 → ${UPPERS[0]}`)), what).toBe(whole === 'TB' ? '上 中央' : '左 題');
+                expect(ortho.brokenRules(drawing), what).toEqual([]);
             }
         }
         expect(errors).toEqual([]);
     });
 
-    test('@frames 全体 TB・行き先の枠 LR: 画面 の枝を閉じたあとも開いたあとも、1 本は行き先の兄弟の文字を通らず、下線の右の端に入る', async ({ page }) => {
+    test('@frames 全体 TB・行き先の枠 LR: 画面 の枝を閉じたあとも開いたあとも、1 本は行き先の兄弟の文字を通らず、右から題の高さに入る', async ({ page }) => {
         const errors = await openBlank(page);
         await draw(page, straightInside('TB', true, '設計/*', '統合').replace('### 帳票', '- 一覧\n### 帳票'));
         for (const _ of ['閉じる', '開く']) {

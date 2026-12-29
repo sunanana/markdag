@@ -15,7 +15,6 @@ interface EdgeWindow extends Window {
     placed: string[];
     // 線のキーを指定して要素を探した回数。countKeyLookups が置く
     keyLookups: number;
-    kept: Element | null;
 }
 
 // 1 本の線の、層にある要素
@@ -289,18 +288,16 @@ test.describe('配置の結果の線と、線の層の要素がそろう', () =>
         expect(await expectPaired(page, '閲覧に戻した')).toEqual(before);
     });
 
-    test('同じ線の束ねた数が開閉で変わると、×N の同じ要素が、表示 → 空の文字 → 再表示になる', async ({ page }) => {
+    test('同じ線の束ねた数が開閉で変わると、×N の要素が、出る → 消える → また出る', async ({ page }) => {
         await open(page, md(['depends:', '    - 調べる --> 作る', '    - 調べる/比較 --> 作る'], ['## 調べる <!-- markdag: fold -->', '- 比較', '', '## 作る']));
         const [key, folded] = only(await expectPaired(page, '閉じている'), 'depends');
         expect(folded).toMatchObject({ badges: 1, count: '×2' });
-        await page.evaluate((host) => ((window as unknown as EdgeWindow).kept = document.querySelector(`${host} .mdag-edge-badge`)), HOST);
 
         await toggle(page, '調べる');
-        expect((await expectPaired(page, '開いた'))[key]).toMatchObject({ badges: 1, count: '' });
+        expect((await expectPaired(page, '開いた'))[key]).toMatchObject({ badges: 0, count: null });
 
         await toggle(page, '調べる');
         expect((await expectPaired(page, 'また閉じた'))[key]).toMatchObject({ badges: 1, count: '×2' });
-        expect(await page.evaluate((host) => (window as unknown as EdgeWindow).kept === document.querySelector(`${host} .mdag-edge-badge`), HOST)).toBe(true);
     });
 
     test('同じ線が開閉で集約に入ると矢じりが外れ、出ると付く。消えた集約の要素は残らない', async ({ page }) => {

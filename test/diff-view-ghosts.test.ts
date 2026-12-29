@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { visibleDiff, type NodeRef, type NodeSide, type Place } from '../src/diff/diff';
 import type { LayoutInput } from '../src/layout/input-types';
-import { layoutDocument, type Rect } from '../src/layout/layout';
+import { layoutDocument, type FramePlace, type Rect, type RouteAnchor } from '../src/layout/layout';
 import { renderDocument, type GraphModel } from '../src/model/model';
 import type { OutlineNode } from '../src/parse/document';
 import { layoutWithGhosts, planGhosts, shownGhosts, type GhostPlan } from '../src/view/diff/ghosts';
@@ -227,9 +227,12 @@ function reference(order: Drawn[], groups: Map<number, string[]>, view: ViewDiff
     const baseId = (key: string): number => view.base.parsed.nodes.find((node) => node.refId === key)?.id ?? 0;
     const matched = new Map(view.diff.matches);
     // 前のモデルが循環として落とした線は、残像を入れた図でも線にならない
-    const adopted = new Set(view.base.model.relations.map(({ source, target }) => `${source}>${target}`));
-    const lines = before.lines.flatMap(([source, target]): Array<[string, string]> => {
-        if (!shown.has(-baseId(target)) || !adopted.has(`${baseId(source)}>${baseId(target)}`)) return [];
+    const adopted = view.base.model.relations.map(({ source, target }) => `${source}>${target}`);
+    const placeIn = ([source, target]: [string, string]): number => adopted.indexOf(`${baseId(source)}>${baseId(target)}`);
+    // 線の道は、先に決まった線に左右されるので、前のモデルと同じ順に書く
+    const inOrder = before.lines.filter((line) => placeIn(line) >= 0).sort((a, b) => placeIn(a) - placeIn(b));
+    const lines = inOrder.flatMap(([source, target]): Array<[string, string]> => {
+        if (!shown.has(-baseId(target))) return [];
         const same = matched.get(baseId(source));
         return [[same === undefined ? `g${source}` : keyIn(same), `g${target}`]];
     });
@@ -247,7 +250,7 @@ const STYLES: Array<[string, Style]> = [
 
 describe('残像を入れた配置は、残像を本物のノードとして書いたドキュメントの配置と一致する', () => {
     it.each(STYLES)('%s: 乱数で作った 250 組', (_name, style) => {
-        const tally = { compared: 0, ghosts: 0, lines: 0, folded: 0, frames: 0, aggregates: 0, underSiblings: 0 };
+        const tally = { compared: 0, ghosts: 0, lines: 0, folded: 0, frames: 0, aggregates: 0, entries: 0, routed: 0 };
         for (let seed = 0; seed < 250; seed += 1) {
             const { before, after, folded: closedKeys } = randomPair(seed, style);
             const [base, text] = [write(before, style), write(after, style)];
@@ -310,20 +313,33 @@ describe('残像を入れた配置は、残像を本物のノードとして書�
                     }))
                     .sort((a, b) => (a.origin < b.origin ? -1 : 1));
             expect(joinsOf(got.layout, (id) => id), label).toEqual(joinsOf(want, (id) => at.get(id) as number));
-            const underOf = (list: typeof want.underSiblings, edges: typeof want.edges, ids: (id: number) => number) =>
-                list.map(({ edge, source, target, headings }) => ({
-                    ends: [ids(edges[edge]?.edge.source as number), ids(edges[edge]?.edge.target as number)].join(),
-                    source: source.map(ids),
-                    target: target.map(ids),
-                    headings: headings?.map(({ row, across }) => ({ row: row.map(ids), across: across.map(ids) })),
-                }));
-            const byEnds = (a: { ends: string }, b: { ends: string }): number => (a.ends < b.ends ? -1 : 1);
-            expect([...underOf(got.layout.underSiblings, got.layout.edges, (id) => id), ...underOf(got.ghostUnderSiblings, got.ghostEdges, (id) => id)].sort(byEnds), label).toEqual(
-                underOf(want.underSiblings, want.edges, (id) => at.get(id) as number).sort(byEnds),
-            );
+            const own = (id: number): number => at.get(id) as number;
+            // 残像へ入る線は別の配列に分かれて添字が変わるので、添字の先の線の両端で比べる
+            // 線や点が一緒に動く相手と、枠を指す所にもノードの番号が入る
+            const withEnds = (routing: typeof want.routing, edges: typeof want.edges, ghostEdges: typeof want.edges, ids: (id: number) => number) => {
+                const placeOf = <T extends FramePlace>(place: T): T => ({ ...place, member: ids(place.member) });
+                const onOf = (on: RouteAnchor['on']): RouteAnchor['on'] => ('node' in on ? { node: ids(on.node) } : 'frame' in on ? { frame: placeOf(on.frame) } : on);
+                const anchorOf = (anchor: RouteAnchor | null): RouteAnchor | null => anchor && { ...anchor, on: onOf(anchor.on) };
+                return {
+                    ...routing,
+                    lines: routing.lines.map(({ edge, ghost, ...line }) => {
+                        const placed = (edge === undefined ? ghostEdges[ghost as number] : edges[edge]) as (typeof want.edges)[number];
+                        const [anchors, startAnchors, endAnchors] = [line.anchors, line.startAnchors, line.endAnchors].map((list) => list.map(anchorOf));
+                        return { ...line, anchors, startAnchors, endAnchors, ends: [placed.edge.kind, ids(placed.edge.source), ids(placed.edge.target)].join() };
+                    }),
+                    joins: routing.joins.map((join) => ({ ...join, xAnchor: anchorOf(join.xAnchor), yAnchor: anchorOf(join.yAnchor) })),
+                    labelShifts: routing.labelShifts.map(placeOf),
+                };
+            };
+            tally.routed += want.routing.lines.length;
+            expect(want.routing.lines.length, label).toBe(want.edges.length);
+            expect(withEnds(got.layout.routing, got.layout.edges, got.ghostEdges, (id) => id), label).toEqual({
+                ...withEnds(want.routing, want.edges, [], own),
+                frameEntries: want.routing.frameEntries.map((entry) => ({ ...entry, member: own(entry.member), parent: own(entry.parent), roots: entry.roots.map(own) })),
+            });
 
+            tally.entries += want.routing.frameEntries.length;
             tally.aggregates += got.layout.aggregates.length;
-            tally.underSiblings += got.layout.underSiblings.length;
             tally.compared += 1;
             tally.ghosts += shown.size;
             tally.lines += got.ghostEdges.filter(({ edge }) => edge.kind !== 'tree').length;
@@ -334,10 +350,11 @@ describe('残像を入れた配置は、残像を本物のノードとして書�
         expect(tally.compared).toBeGreaterThan(200);
         expect(tally.ghosts).toBeGreaterThan(400);
         expect(tally.lines).toBeGreaterThan(40);
+        expect(tally.routed).toBeGreaterThan(3000);
         expect(tally.folded).toBeGreaterThan(30);
         expect(tally.frames > 100).toBe(style.grouped);
         expect(tally.aggregates > 50).toBe(style.kind === 'join');
-        expect(tally.underSiblings > 20).toBe(style.inner === 'TB');
+        expect(tally.entries > 20).toBe(style.inner === 'TB');
     }, 60_000);
 
     it('外へ渡す欄 (graph、edges、aggregates) に、残像の番号が入らない。閉じた枝は、後のドキュメントに子のあるノードだけ', () => {

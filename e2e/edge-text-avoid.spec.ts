@@ -1,26 +1,22 @@
-// 線が文字を避ける (縦積みと枠ごとの向きの計画、作った図を見る 9/18 と関門の直す 6、9、10。design.md 7.6)。
-// 向きつきの経路の図で、描いた線 (木の線、relations の線、集約に入る線、集約の 1 本) が
-// ノードの文字、枠のラベル、×N の数の文字の上を通らないこと、×N が開閉の丸と重ならないこと、
-// 上へ戻る線が始点の上の辺の中央から出て終点の下線の下で上向きの矢じりになることを、描いた svg で測る。
-// 向きつきの経路を通らない図 (direction も join も chain の枠もない図) は 0.14.0 の描き方のまま (避けない) であることも見る。
-// 下線と枠の辺は避ける対象ではないので測らない。
-// 公開の入口 (dist/markdag.iife.js) だけを呼ぶ。先に npm run build。ページはサーバーを使わず setContent で作る。
-// 入力の Markdown は計画の確認用の見本と design/samples/ の写し
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
-import { installInkBounds, type InkRect, type InkWindow } from "./ink-bounds";
-
-const IIFE = resolve("dist/markdag.iife.js");
-const VIEWPORT = { width: 1800, height: 1400 };
-// 矩形を内側に縮める幅。線の端が辺に触れるだけのものは数えない
-const INSET = 0.5;
-// 上から下の線で矢じりを付ける線の先と、行き先の辺の間 (design.md 7.2)
-const ARROW_GAP = 4;
-// 開閉の丸の半径と、上から下の範囲で中心を下線から下げる割合 (design.md 7.3 と直す 1)
-const FOLD_RADIUS = 6;
-const FOLD_HANG = 0.7;
-const TOL = 0.5;
+// 線が文字を避ける。ツリーの線、relations の線、集約に入る線、集約の 1 本のどれも、ノードの文字と下線、枠のラベル、×N、開閉の丸の
+// 上を通らず、まわりに空き (左右 5px、上 1px、下 6px) を残す。ほかの線の決まり (横と縦だけ、枠の辺から離れる、など) も同じ図で見る。
+// 図の形ごとに見ること:
+//   下から上へ戻る線は、始点の下から出て、行き先の下の辺へ下から入る
+//   閉じた枝の ×N は、その枝の線が出る丸のすぐ横にある
+//   direction を書かない図も、同じ決まりで描く (0.14.0 の曲線は避けなかった)。枠のラベルは枠の左から 6px
+// 入れ子の枠の図は e2e/edge-opposite-side.spec.ts と e2e/edge-frame-side.spec.ts が見る。
+// 入力の Markdown は計画の確認用の見本と design/samples/ の写し。先に npm run build
+import { expect, test } from "@playwright/test";
+import {
+  brokenRules,
+  draw,
+  entryOf,
+  exitOf,
+  foldOf,
+  frameOf,
+  lineOf,
+  openDiagram,
+} from "./ortho-lines";
 
 const md = (lines: string[]): string => `${lines.join("\n")}\n`;
 
@@ -118,39 +114,6 @@ const U5_NESTED = md([
   "- 登録API",
   "",
   "## 公開",
-]);
-
-const U7_NESTED_FRAME = md([
-  "---",
-  "title: 入れ子の枠の中から集約する",
-  "markdag:",
-  "    direction: TB",
-  "    relations:",
-  "        join:",
-  "            - 設計/* --> 実装",
-  "    groups:",
-  "        dept:",
-  "            label: 設計部",
-  '            color: "#3B7DD8"',
-  "            boundary: true",
-  "        team:",
-  "            label: 画面チーム",
-  '            color: "#E0A100"',
-  "            boundary: true",
-  "            direction: LR",
-  "            members:",
-  "                - 設計/画面設計",
-  "                - 設計/画面遷移",
-  "---",
-  "",
-  "# 新機能",
-  "",
-  "## 設計 %dept",
-  "### 画面設計",
-  "### 画面遷移",
-  "### API設計",
-  "",
-  "## 実装",
 ]);
 
 const D001_NESTED_TARGET = md([
@@ -339,183 +302,13 @@ const LR_BADGE = md([
   "## 実装",
 ]);
 
-type Rect = { left: number; right: number; top: number; bottom: number };
-interface Measured {
-  // 線と文字の矩形の交わり (線のキー、文字の種類、文字)
-  crossings: Array<{ line: string; kind: string; text: string }>;
-  // ×N と開閉の丸の交わり
-  badgeOnFold: Array<{ badge: string; fold: string }>;
-  badges: string[];
-  lines: number;
-}
+// ×N と、丸の縁の間
+const BADGE_NEAR_MAX = 6;
 
-function iife(): string {
-  if (!existsSync(IIFE))
-    throw new Error(
-      "dist/markdag.iife.js がない (npm run build を先に実行する)",
-    );
-  return readFileSync(IIFE, "utf8");
-}
-
-async function openBlank(page: Page): Promise<void> {
-  await page.setViewportSize(VIEWPORT);
-  await page.setContent(
-    `<!doctype html><html lang="ja"><head><meta charset="utf-8"><style>.mdag-legend{display:none!important}</style></head><body style="margin:0"><div id="a" style="width:${VIEWPORT.width}px;height:${VIEWPORT.height}px"></div></body></html>`,
-  );
-  await page.addScriptTag({ content: iife() });
-  await page.evaluate(() => (window as any).markdag.init());
-  await page.evaluate(installInkBounds);
-}
-
-// 描いて、閉じる枝 (1 行目の文字) を閉じ、図を画面の左上に寄せる
-async function draw(
-  page: Page,
-  source: string,
-  fold: string[] = [],
-): Promise<void> {
-  await page.evaluate(
-    async ({ source, fold }) => {
-      const w = window as any;
-      const settle = () =>
-        new Promise<void>((done) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => done())),
-        );
-      w.__d?.destroy();
-      w.__snapshot = null;
-      const element = document.getElementById("a")!;
-      w.__d = w.markdag.render(element, source, {
-        animate: false,
-        theme: "dark",
-        onLayout: (snapshot: unknown) => (w.__snapshot = snapshot),
-      });
-      await document.fonts.ready;
-      await settle();
-      const view = w.__d.view;
-      if (fold.length > 0) {
-        const ids = fold.map(
-          (label: string) =>
-            view.nodes.find((node: any) => node.refText === label).id,
-        );
-        view.setFolded([...view.getFolded(), ...ids]);
-        await settle();
-      }
-      const bounds = view.contentBounds();
-      view.setTransform({ x: 40 - bounds.x, y: 40 - bounds.y, k: 1 });
-      await settle();
-    },
-    { source, fold },
-  );
-}
-
-// 描いた線を 1px ごとの点に分け、ノードの文字 (.mdag-content の中身の行の矩形)、枠のラベル (文字とロゴ)、×N の数の文字に入る点があるかを数える。
-// ×N は自分の線も数える (自分の線の上に乗るのも重なり)
-async function measure(page: Page): Promise<Measured> {
-  return page.evaluate((inset) => {
-    const element = document.getElementById("a")!;
-    const { inkBounds } = window as unknown as InkWindow;
-    const shrink = (rect: InkRect): Rect => ({
-      left: rect.left + inset,
-      right: rect.right - inset,
-      top: rect.top + inset,
-      bottom: rect.bottom - inset,
-    });
-    const hit = (rect: Rect, [x, y]: [number, number]) =>
-      x > rect.left && x < rect.right && y > rect.top && y < rect.bottom;
-    const meets = (a: Rect, b: Rect) =>
-      Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
-      Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
-    const texts: Array<{ kind: string; text: string; rects: Rect[] }> = [];
-    for (const content of element.querySelectorAll<HTMLElement>(
-      ".mdag-node .mdag-content",
-    )) {
-      const range = document.createRange();
-      range.selectNodeContents(content);
-      const rects = [...range.getClientRects()]
-        .filter((rect) => rect.width > 0 && rect.height > 0)
-        .map(shrink);
-      texts.push({
-        kind: "ノードの文字",
-        text: content.textContent?.trim() ?? "",
-        rects,
-      });
-    }
-    for (const label of element.querySelectorAll<SVGGraphicsElement>(
-      ".mdag-frame-label, .mdag-frame-icon",
-    )) {
-      texts.push({
-        kind: "枠のラベル",
-        text: label.textContent ?? "",
-        rects: [shrink(label.getBoundingClientRect())],
-      });
-    }
-    const badges: Array<{ text: string; rect: Rect }> = [];
-    for (const badge of element.querySelectorAll<SVGTextElement>(
-      "text.mdag-edge-badge",
-    )) {
-      if (!badge.textContent) continue;
-      const rect = shrink(inkBounds.text(badge));
-      badges.push({ text: `${badge.dataset.key} ${badge.textContent}`, rect });
-      texts.push({
-        kind: "×N",
-        text: `${badge.dataset.key} ${badge.textContent}`,
-        rects: [rect],
-      });
-    }
-    const crossings: Measured["crossings"] = [];
-    const lines = [
-      ...element.querySelectorAll<SVGPathElement>("path.mdag-edge[data-key]"),
-    ].filter((path) => path.getAttribute("d"));
-    for (const path of lines) {
-      const ctm = path.getScreenCTM()!;
-      const length = path.getTotalLength();
-      const points: Array<[number, number]> = [];
-      for (let at = 0; at <= length; at += 1) {
-        const p = path.getPointAtLength(at);
-        points.push([ctm.a * p.x + ctm.e, ctm.d * p.y + ctm.f]);
-      }
-      for (const text of texts) {
-        if (text.rects.some((rect) => points.some((point) => hit(rect, point))))
-          crossings.push({
-            line: path.dataset.key!,
-            kind: text.kind,
-            text: text.text,
-          });
-      }
-    }
-    const badgeOnFold: Measured["badgeOnFold"] = [];
-    for (const circle of element.querySelectorAll<SVGCircleElement>(
-      "circle.mdag-fold",
-    )) {
-      const box = inkBounds.disc(circle);
-      const stroke =
-        Number.parseFloat(getComputedStyle(circle).strokeWidth) || 0;
-      const outer = {
-        left: box.left - stroke / 2,
-        right: box.right + stroke / 2,
-        top: box.top - stroke / 2,
-        bottom: box.bottom + stroke / 2,
-      };
-      for (const badge of badges)
-        if (meets(badge.rect, outer))
-          badgeOnFold.push({
-            badge: badge.text,
-            fold: circle.dataset.id ?? "",
-          });
-    }
-    return {
-      crossings,
-      badgeOnFold,
-      badges: badges.map((badge) => badge.text),
-      lines: lines.length,
-    };
-  }, INSET);
-}
-
-const AVOID_STATES: Array<{ name: string; source: string; fold?: string[] }> = [
+const CASES: Array<{ name: string; source: string; fold?: string[] }> = [
   { name: "q/u6-cross", source: U6_CROSS },
   { name: "q/u6-mutual", source: U6_MUTUAL },
   { name: "q/u5-nested", source: U5_NESTED },
-  { name: "q/u7-nested-frame", source: U7_NESTED_FRAME },
   { name: "q/d001-nested-target", source: D001_NESTED_TARGET },
   { name: "q/d002-double-star", source: D002_DOUBLE_STAR },
   {
@@ -530,237 +323,95 @@ const AVOID_STATES: Array<{ name: string; source: string; fold?: string[] }> = [
   },
   { name: "C-6 (開いた状態)", source: C6 },
   { name: "A-2 (D-007 のずらし)", source: A2 },
+  { name: "q/u6-mutual から direction を外した図", source: LR_MUTUAL_FRAMES },
+  { name: "q/u6-cross から direction を外した図", source: LR_CROSS_FRAMES },
+  { name: "閉じた枝の数が出る図", source: LR_BADGE },
 ];
 
 test.describe("線が文字を避ける @frames", () => {
-  test.beforeEach(async ({ page }) => openBlank(page));
+  test.beforeEach(async ({ page }) => openDiagram(page));
 
-  for (const state of AVOID_STATES) {
-    test(`@frames ${state.name}: 線がノードの文字、枠のラベル、×N の数の文字を通らない`, async ({
+  for (const { name, source, fold } of CASES) {
+    test(`@frames ${name}: 線が文字、枠のラベル、×N、開閉の丸にかからず、線の決まりを破る所がない`, async ({
       page,
     }) => {
-      await draw(page, state.source, state.fold);
-      const measured = await measure(page);
-      expect(measured.lines, "線を描いた").toBeGreaterThan(0);
-      expect(measured.crossings, "線と文字の矩形の重なり").toEqual([]);
+      expect(brokenRules(await draw(page, source, { fold }))).toEqual([]);
     });
   }
 
-  for (const state of AVOID_STATES.filter((item) => item.fold)) {
-    test(`@frames ${state.name}: ×N の数の文字が開閉の丸と重ならない`, async ({
+  for (const { name, source, fold } of CASES.filter((item) => item.fold)) {
+    test(`@frames ${name}: ×N が 1 つ出て、閉じた枝の丸のすぐ横にある`, async ({
       page,
     }) => {
-      await draw(page, state.source, state.fold);
-      const measured = await measure(page);
-      expect(measured.badges.length, "×N が出ている").toBeGreaterThan(0);
-      expect(measured.badgeOnFold, "×N と開閉の丸の重なり").toEqual([]);
+      const drawing = await draw(page, source, { fold });
+      expect(drawing.badges).toHaveLength(1);
+      const { box } = drawing.badges[0]!;
+      const { x, y, reach } = foldOf(drawing, fold![0]!);
+      const gap =
+        Math.hypot(
+          Math.max(box.left - x, 0, x - box.right),
+          Math.max(box.top - y, 0, y - box.bottom),
+        ) - reach;
+      expect(gap, "丸の縁からの間").toBeLessThanOrEqual(BADGE_NEAR_MAX);
     });
   }
 
-  test("@frames q/u6-mutual: 上へ戻る線 b2 → a2 は b2 の上の辺の中央から出て、a2 の下線の下で上向きの矢じりになる", async ({
+  test("@frames q/u6-mutual: 上へ戻る線 b2 → a2 は b2 の下から出て、a2 の下の辺の中央から右へ 12px の所へ、下から入る", async ({
     page,
   }) => {
-    await draw(page, U6_MUTUAL);
-    const result = await page.evaluate(() => {
-      const w = window as any;
-      const view = w.__d.view;
-      const idOf = (label: string) =>
-        view.nodes.find((node: any) => node.refText === label).id as number;
-      const [b2, a2] = [idOf("b2"), idOf("a2")];
-      const rects = w.__snapshot.rects as Map<
-        number,
-        { x: number; y: number; width: number; height: number }
-      >;
-      const children = (id: number) =>
-        view.nodes.filter((node: any) => node.parent === id).length;
-      const path = document.querySelector<SVGPathElement>(
-        `#a path.mdag-edge[data-key$=":${b2}>${a2}"]`,
-      )!;
-      const length = path.getTotalLength();
-      const at = (value: number) => {
-        const p = path.getPointAtLength(value);
-        return [p.x, p.y] as [number, number];
-      };
-      return {
-        source: rects.get(b2)!,
-        target: rects.get(a2)!,
-        targetHasChildren: children(a2) > 0,
-        start: at(0),
-        afterStart: at(Math.min(2, length)),
-        end: at(length),
-        beforeEnd: at(Math.max(0, length - 2)),
-        marker: path.getAttribute("marker-end"),
-      };
-    });
-    const { source, target } = result;
-    const below =
-      target.y +
-      target.height +
-      (result.targetHasChildren ? FOLD_RADIUS * FOLD_HANG + FOLD_RADIUS : 0) +
-      ARROW_GAP;
-    // 始点: b2 の上の辺の中央から上へ出る
-    expect(
-      Math.abs(result.start[0] - (source.x + source.width / 2)),
-      "始点の x = b2 の中央",
-    ).toBeLessThanOrEqual(TOL);
-    expect(
-      Math.abs(result.start[1] - source.y),
-      "始点の y = b2 の上の辺",
-    ).toBeLessThanOrEqual(TOL);
-    expect(result.afterStart[1], "始点から上へ出る").toBeLessThan(
-      result.start[1],
-    );
-    // 終点: a2 の下線の中央 (開閉の丸があれば丸の下の端) の ARROW_GAP 下。下から上へ入る
-    expect(
-      Math.abs(result.end[0] - (target.x + target.width / 2)),
-      "終点の x = a2 の中央",
-    ).toBeLessThanOrEqual(TOL);
-    expect(
-      Math.abs(result.end[1] - below),
-      "終点の y = a2 の下線 (丸の下の端) + ARROW_GAP",
-    ).toBeLessThanOrEqual(TOL);
-    expect(result.beforeEnd[1], "終点へ下から入る").toBeGreaterThan(
-      result.end[1],
-    );
-    expect(
-      Math.abs(result.beforeEnd[0] - result.end[0]),
-      "終点の手前は縦 (矢じりが上を向く)",
-    ).toBeLessThan(Math.abs(result.beforeEnd[1] - result.end[1]));
-    expect(result.marker, "矢じりがある").toBeTruthy();
+    const drawing = await draw(page, U6_MUTUAL);
+    const line = lineOf(drawing, "b2 → a2");
+    expect(exitOf(drawing, line)).toBe("下 中央");
+    expect(entryOf(drawing, line)).toBe("下 中央+12");
+    expect(line.hasArrow, "矢じりがある").toBe(true);
   });
 });
 
-test.describe("向きつきの経路を通らない図は 0.14.0 の描き方のまま @frames", () => {
-  test.beforeEach(async ({ page }) => openBlank(page));
+test.describe("direction を書かない図も、左から右の決まりで描く @frames", () => {
+  test.beforeEach(async ({ page }) => openDiagram(page));
 
-  const cases: Array<{ name: string; source: string; crossesText?: string }> = [
+  for (const { name, source } of [
     { name: "q/u6-mutual から direction を外した図", source: LR_MUTUAL_FRAMES },
-    {
-      name: "q/u6-cross から direction を外した図",
-      source: LR_CROSS_FRAMES,
-      crossesText: "API設計",
-    },
+    { name: "q/u6-cross から direction を外した図", source: LR_CROSS_FRAMES },
     { name: "閉じた枝の数が出る図", source: LR_BADGE },
-  ];
-  for (const item of cases) {
-    test(`@frames ${item.name}: 線は下線の右端から下線の左端への曲線 1 本、ラベルは枠の左上、×N は線の中点の上`, async ({
+  ]) {
+    test(`@frames ${name}: 線は下線の右の端から出て、ツリーは下線の左の端へ、矢印は題の高さで左から入る`, async ({
       page,
     }) => {
-      await draw(page, item.source);
-      const result = await page.evaluate(() => {
-        const w = window as any;
-        const view = w.__d.view;
-        const snapshot = w.__snapshot;
-        const rects = snapshot.rects as Map<
-          number,
-          { x: number; y: number; width: number; height: number }
-        >;
-        const lines = [
-          ...document.querySelectorAll<SVGPathElement>(
-            "#a path.mdag-edge[data-key]",
-          ),
-        ].map((path) => ({
-          key: path.dataset.key!,
-          d: path.getAttribute("d"),
-        }));
-        const expected = (view.edges as any[]).map((placed) => {
-          const s = rects.get(placed.edge.source)!;
-          const t = rects.get(placed.edge.target)!;
-          const [sx, sy, tx, ty] = [
-            s.x + s.width,
-            s.y + s.height,
-            t.x,
-            t.y + t.height,
-          ];
-          const mx = (sx + tx) / 2;
-          return {
-            suffix: `:${placed.edge.source}>${placed.edge.target}`,
-            d: `M${sx},${sy}C${mx},${sy} ${mx},${ty} ${tx},${ty}`,
-            direction: placed.direction ?? null,
-            ends: [sx, sy, tx, ty],
-          };
-        });
-        const frames = [
-          ...document.querySelectorAll<SVGRectElement>("#a rect.mdag-frame"),
-        ].map((rect, index) => ({
-          x: Number(rect.getAttribute("x")),
-          y: Number(rect.getAttribute("y")),
-          labelX: Number(
-            document
-              .querySelectorAll<SVGTextElement>("#a text.mdag-frame-label")
-              [index]?.getAttribute("x"),
-          ),
-          labelY: Number(
-            document
-              .querySelectorAll<SVGTextElement>("#a text.mdag-frame-label")
-              [index]?.getAttribute("y"),
-          ),
-        }));
-        const badges = [
-          ...document.querySelectorAll<SVGTextElement>(
-            "#a text.mdag-edge-badge",
-          ),
-        ]
-          .filter((badge) => badge.textContent)
-          .map((badge) => ({
-            key: badge.dataset.key!,
-            x: Number(badge.getAttribute("x")),
-            y: Number(badge.getAttribute("y")),
-            anchor: getComputedStyle(badge).textAnchor,
-          }));
-        return {
-          lines,
-          expected,
-          frames,
-          badges,
-          nodeDirections: view.nodeDirections.size,
-          aggregates: view.aggregates?.length ?? 0,
-        };
-      });
-      expect(result.nodeDirections, "向きつきの経路を通らない").toBe(0);
-      expect(result.aggregates).toBe(0);
-      for (const line of result.lines) {
-        const expected = result.expected.find((item) =>
-          line.key.endsWith(item.suffix),
+      const drawing = await draw(page, source);
+      for (const line of drawing.lines) {
+        expect(exitOf(drawing, line), line.name).toBe("右 下線");
+        expect(entryOf(drawing, line), line.name).toBe(
+          line.kind === "tree" ? "左 下線" : "左 題",
         );
-        expect(expected, `${line.key} の PlacedEdge`).toBeTruthy();
-        expect(
-          expected!.direction,
-          `${line.key} の PlacedEdge に direction がない`,
-        ).toBeNull();
-        expect(line.d, `${line.key} の d は 0.14.0 の式`).toBe(expected!.d);
-      }
-      for (const frame of result.frames)
-        expect(
-          frame.labelX - frame.x,
-          "枠のラベルは左上 (FRAME_LABEL_INSET = 6)",
-        ).toBeCloseTo(6, 5);
-      for (const badge of result.badges) {
-        const ends = result.expected.find((item) =>
-          badge.key.endsWith(item.suffix),
-        )!.ends;
-        expect(badge.x, `${badge.key} の ×N は線の両端の中点`).toBeCloseTo(
-          (ends[0]! + ends[2]!) / 2,
-          5,
-        );
-        expect(badge.y, `${badge.key} の ×N は中点の 4 上`).toBeCloseTo(
-          (ends[1]! + ends[3]!) / 2 - 4,
-          5,
-        );
-        expect(badge.anchor).toBe("middle");
-      }
-      if (item.crossesText) {
-        // 0.14.0 で線が文字を通る形は、書かない図では避けずにそのまま
-        const measured = await measure(page);
-        expect(
-          measured.crossings.some(
-            (crossing) =>
-              crossing.kind === "ノードの文字" &&
-              crossing.text === item.crossesText,
-          ),
-          `${item.crossesText} の文字を通る線が残る`,
-        ).toBe(true);
       }
     });
   }
+
+  test("@frames 枠のラベルは、枠の左から 6px の所の、枠の上にある", async ({
+    page,
+  }) => {
+    for (const source of [LR_MUTUAL_FRAMES, LR_CROSS_FRAMES]) {
+      const drawing = await draw(page, source);
+      expect(drawing.frameLabels.length).toBeGreaterThan(0);
+      for (const label of drawing.frameLabels) {
+        const frame = frameOf(drawing, label.label);
+        expect(label.left - frame.left, label.label).toBeCloseTo(6, 0);
+        expect(label.bottom, label.label).toBeLessThanOrEqual(frame.top);
+      }
+    }
+  });
+
+  test("@frames 閉じた枝の数が出る図: ×2 は、設計 → 実装 の線の上側の、線の途中にある", async ({
+    page,
+  }) => {
+    const drawing = await draw(page, LR_BADGE);
+    const [badge, line] = [drawing.badges[0]!, lineOf(drawing, "設計 → 実装")];
+    expect(drawing.badges).toHaveLength(1);
+    expect(badge).toMatchObject({ key: line.key, text: "×2" });
+    const [[startX, y], [endX]] = [line.points[0]!, line.points.at(-1)!];
+    expect(badge.box.bottom, "線より上").toBeLessThan(y);
+    expect(badge.box.left, "線の始まりより右").toBeGreaterThan(startX);
+    expect(badge.box.right, "線の終わりより左").toBeLessThan(endX);
+  });
 });

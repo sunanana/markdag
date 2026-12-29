@@ -18,6 +18,7 @@
 //     I10 (入れ子の箱の形)、I5 (左から右の流れ)、I7 (loose がなければ 1 回)、I8 (同じ入力なら同じ結果)。箱にした枠は 0 を求め、
 //     loose の枠が関わる入り込みと重なりは数えて文書ごとに試験の出力 (eprintln) に出す。loose のある入力では、採った回が
 //     Q4-b の規則 (入り込み、面積、早さの順) どおりかも見る
+mod common;
 #[path = "judge_harness.rs"]
 mod judge_harness;
 #[path = "judge_shape.rs"]
@@ -27,13 +28,14 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+use common::published_options;
 use indexmap::{IndexMap, IndexSet};
 use markdag_core::layout::frames::{
     Frame, LABEL_HEIGHT, compute_frames, count_intruders, frame_blocks, frame_outline,
     frame_spacing,
 };
 use markdag_core::layout::layout::{
-    LAYOUT_DEFAULTS, LayoutOptions, layout_children_of, layout_graph_framed,
+    LAYOUT_DEFAULTS, LayoutOptions, layout_children_of, layout_graph, layout_graph_framed,
 };
 use markdag_core::layout::pipeline::{
     FrameBoxCounts, LayoutDocumentResult, MAX_LAYOUT_PASSES, directed_structure, layout_document,
@@ -124,19 +126,11 @@ fn rect_row(rect: &Rect) -> Value {
     json!([num(rect.x), num(rect.y), num(rect.width), num(rect.height)])
 }
 
-// 生成器の passJson と同じ形の行 (extra と intruders は呼び手が足す)
+// 生成器の passJson と、線の端 (edges) を除いて同じ形の行 (extra と intruders は呼び手が足す)。線の引き方は旧実装と違う
 fn pass_rows(result: &LayoutDocumentResult) -> Value {
     json!({
         "rects": result.rects.iter().map(|(id, rect)| json!([id, rect_row(rect)])).collect::<Vec<_>>(),
         "gaps": result.gaps.iter().map(|(id, gap)| json!([id, num(*gap)])).collect::<Vec<_>>(),
-        "edges": result.edges.iter().map(|edge| json!([
-            edge.edge.kind.as_str(),
-            edge.edge.source,
-            edge.edge.target,
-            [num(edge.source[0]), num(edge.source[1])],
-            [num(edge.target[0]), num(edge.target[1])],
-            edge.is_layout_link,
-        ])).collect::<Vec<_>>(),
         "bounds": rect_row(&result.bounds),
         "plannedX": result.planned_x.iter().map(|(id, x)| json!([id, num(*x)])).collect::<Vec<_>>(),
         "nodeSize": result.node_size.iter().map(|(id, [a, b])| json!([id, [num(*a), num(*b)]])).collect::<Vec<_>>(),
@@ -153,18 +147,48 @@ struct Case<'a> {
     max_passes: usize,
 }
 
+// 線のために右へ動かしたノード (着けない行き先を送る、列の間を広げる) があるか
+fn is_moved(laid: &LayoutDocumentResult) -> bool {
+    laid.routing.stats.pushed + laid.routing.stats.widened > 0
+}
+
+// 線のためにノードを動かした配置なら、動かす前に戻したもの。線 (edges と routing) は動かしたあとのまま。旧実装は動かさないので、
+// 記録とは動かす前を比べる。動かしたあとは、どのノードも左へは動かず、右へ動いたノードがある
+fn before_moves(case: &Case, laid: LayoutDocumentResult) -> LayoutDocumentResult {
+    if !is_moved(&laid) {
+        return laid;
+    }
+    assert!(laid.frames.is_empty(), "{}: 枠のない入力だけ", case.name);
+    let first = layout_graph(&laid.graph, Some(case.options.clone())).unwrap();
+    let moved: Vec<f64> = first
+        .nodes
+        .iter()
+        .map(|(id, placed)| laid.rects[id].x - placed.rect.x)
+        .collect();
+    assert!(moved.iter().all(|by| *by >= 0.0), "{}", case.name);
+    assert!(moved.iter().any(|by| *by > 0.0), "{}", case.name);
+    let nodes = first.nodes.iter();
+    LayoutDocumentResult {
+        rects: nodes
+            .clone()
+            .map(|(id, placed)| (*id, placed.rect))
+            .collect(),
+        gaps: nodes.map(|(id, placed)| (*id, placed.gap)).collect(),
+        bounds: first.bounds,
+        planned_x: first.planned_x,
+        node_size: first.flextree_params.node_size,
+        spacing: first.flextree_params.spacing,
+        ..laid
+    }
+}
+
 // 回ごとの値を旧実装の記録と比べ、最後の回の結果を返す。比べた spacing の呼び出しの数も返す
 fn check_passes(case: &Case, expected_passes: &[Value]) -> (LayoutDocumentResult, usize) {
     let name = case.name;
     let run = |max: usize| {
-        layout_document(
-            case.input,
-            case.groups,
-            case.groups_of,
-            Some(case.options.clone()),
-            Some(max),
-        )
-        .unwrap()
+        let options = Some(case.options.clone());
+        let laid = layout_document(case.input, case.groups, case.groups_of, options, Some(max));
+        before_moves(case, laid.unwrap())
     };
     let full = run(case.max_passes);
     assert_eq!(full.passes, expected_passes.len(), "{name}: passes");
@@ -193,9 +217,7 @@ fn check_passes(case: &Case, expected_passes: &[Value]) -> (LayoutDocumentResult
             frames.iter().collect::<Vec<_>>()
         );
         let rows = pass_rows(&result);
-        for field in [
-            "rects", "gaps", "edges", "bounds", "plannedX", "nodeSize", "spacing",
-        ] {
+        for field in ["rects", "gaps", "bounds", "plannedX", "nodeSize", "spacing"] {
             assert_same(&expected[field], &rows[field], &format!("{path}/{field}"));
         }
         // 枠の余白: 前回の矩形 (1 回目は無し) から作った FrameSpacing が、旧実装の extraSpacing と同じ組で同じ値を返す
@@ -289,6 +311,15 @@ fn without_coordinates(layout: &Value) -> Value {
     layout
 }
 
+// 期待値の形の layout から、線の端を除く。線の引き方は旧実装と違う
+fn without_edges(layout: &Value) -> Value {
+    let mut layout = layout.clone();
+    if let Some(fields) = layout.as_object_mut() {
+        fields.remove("edges");
+    }
+    layout
+}
+
 // 3 章の許容 (接するだけは数えない)
 const TOLERANCE: f64 = 0.5;
 
@@ -366,6 +397,8 @@ struct FramedTotals {
     loose_overlaps: usize,
     // takes_directed_path で旧実装の記録と比べなかった入力の名前
     directed: Vec<String>,
+    // 線のためにノードを右へ動かした、枠のない入力の名前 (動かす前の配置を旧実装の記録と比べる)
+    moved: Vec<String>,
 }
 
 // (4) の不変条件の確かめ。箱かどうかは、結果の graph と frames に frame_blocks を当てて決め、出口の関数の数と比べる
@@ -640,6 +673,21 @@ fn check_adopted_pass(case: &Case, result: &LayoutDocumentResult) {
         "{name}: Q4-b で採る回 (回ごとの入り込み {:?})",
         passes.iter().map(|pass| pass.0).collect::<Vec<_>>()
     );
+    // 線のために動かした配置は、右へだけ動いている。枠が右へ広がると、よけ合う行が変わって高さも変わることがあるので、
+    // 高さは、枠のない図でだけ比べる
+    if is_moved(result) {
+        let moves = passes[best].2.iter().map(|(id, before)| {
+            let after = &result.rects[id];
+            if loose.is_empty() {
+                assert_eq!(after.y, before.y, "{name}: ノード {id} の高さ");
+            }
+            after.x - before.x
+        });
+        let moves: Vec<f64> = moves.collect();
+        assert!(moves.iter().all(|by| *by >= 0.0), "{name}: {moves:?}");
+        assert!(moves.iter().any(|by| *by > 0.0), "{name}: {moves:?}");
+        return;
+    }
     let rows = |rects: &IndexMap<u32, Rect>| {
         json!(
             rects
@@ -667,8 +715,9 @@ fn pipeline_judge_corpus_matches_expected_and_old_passes() {
     files.sort();
     assert_eq!(files.len(), 57);
     let (mut compared, mut with_frames, mut frame_count, mut calls) = (0, 0, 0, 0);
-    let mut directed: Vec<String> = Vec::new();
+    let (mut directed, mut moved): (Vec<String>, Vec<String>) = Default::default();
     let mut totals = FramedTotals::default();
+    let options = published_options();
     for path in files {
         let doc = read_json(&path);
         let file = path.file_name().unwrap().to_str().unwrap();
@@ -712,16 +761,24 @@ fn pipeline_judge_corpus_matches_expected_and_old_passes() {
                 input: &input,
                 groups: &groups,
                 groups_of: &groups_of,
-                options: &LAYOUT_DEFAULTS,
+                options: &options,
                 max_passes: MAX_LAYOUT_PASSES,
             };
+            // 引数を省いたときの配置は、既定値を渡したときと同じ
+            assert_eq!(
+                layout_document(&input, &groups, &groups_of, None, None).unwrap(),
+                layout_document(
+                    &input,
+                    &groups,
+                    &groups_of,
+                    Some(LAYOUT_DEFAULTS),
+                    Some(MAX_LAYOUT_PASSES),
+                )
+                .unwrap(),
+                "{name}: 既定の引数"
+            );
             if takes_directed_path(&case) {
                 let result = check_directed(&case);
-                assert_eq!(
-                    layout_document(&input, &groups, &groups_of, None, None).unwrap(),
-                    result,
-                    "{name}: 既定の引数"
-                );
                 directed.push(name.clone());
                 compared += 1;
                 with_frames += usize::from(!result.frames.is_empty());
@@ -735,14 +792,11 @@ fn pipeline_judge_corpus_matches_expected_and_old_passes() {
             } else {
                 let (result, count) = check_passes(&case, record["passes"].as_array().unwrap());
                 calls += count;
+                if is_moved(&result) {
+                    moved.push(name.clone());
+                }
                 result
             };
-            // 既定の引数 (None) でも同じ
-            assert_eq!(
-                layout_document(&input, &groups, &groups_of, None, None).unwrap(),
-                result,
-                "{name}: 既定の引数"
-            );
 
             let folded: Vec<u32> = folded.into_iter().collect();
             let actual = judge_shape::expected_layout_document_from_boundary(
@@ -753,7 +807,7 @@ fn pipeline_judge_corpus_matches_expected_and_old_passes() {
             if framed {
                 assert_same(layout, &without_coordinates(&actual), &name);
             } else {
-                assert_same(layout, &actual, &name);
+                assert_same(&without_edges(layout), &without_edges(&actual), &name);
             }
             compared += 1;
             with_frames += usize::from(!result.frames.is_empty());
@@ -761,6 +815,8 @@ fn pipeline_judge_corpus_matches_expected_and_old_passes() {
         }
     }
     assert_eq!(compared, 62);
+    // 12 本が 1 つのノードに集まる図だけが、列の間を広げる
+    assert_eq!(moved, ["edge-relations-grammar.json:layout"]);
     // 枠の数は 27 から 33 に変えた (メンバーが 1 つのまとまりも枠にするようにしたため)
     assert_eq!((with_frames, frame_count), (7, 33));
     // コーパスの枠は、どれも箱にできる (通常の文書では loose は出ない。design.md の Q4 と段 1)。
@@ -826,7 +882,11 @@ fn check_random(cases: &Value, totals: &mut FramedTotals) -> (usize, usize) {
         let result = if framed {
             check_framed(&run, totals)
         } else {
-            check_passes(&run, case["passes"].as_array().unwrap()).0
+            let (result, _) = check_passes(&run, case["passes"].as_array().unwrap());
+            if is_moved(&result) {
+                totals.moved.push(name.clone());
+            }
+            result
         };
         assert_same(
             &case["graph"],
@@ -872,6 +932,9 @@ fn pipeline_random_cases_match_the_old_view_flow() {
         totals.directed,
         ["pipeline-80", "pipeline-99", "pipeline-120", "pipeline-140"]
     );
+    // 25 は行き先を送り、81 と 117 は列の間を広げる
+    let moved = ["pipeline-25", "pipeline-81", "pipeline-117"];
+    assert_eq!(totals.moved, moved);
     eprintln!("random: {totals:?}");
 }
 

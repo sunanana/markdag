@@ -1,0 +1,12 @@
+kind: 正常
+checks: 戻らずに着けない行き先は、間の行の先へ送る。「片付け」は「新しいノード」の右端から 52px。線は折り返さない
+spec: [ 小さい形, 配置の決まり ]
+decisions: [ poc-push-on.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        depends:調べる>片付け: { out: 右, out_at: 下線, into: 左, into_at: 題, bends: 2 }
+    gaps: { 新しいノード → 片付け: 52 }

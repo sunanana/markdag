@@ -7,16 +7,18 @@
 // FrameSpacing を 1 度作って渡す (A-019、A-039)。任意の関数を渡す本体 layout_graph_with_extra_spacing も残す (A-163)。
 // 原文にない枠の配置の段 3 (block_depths、深さの方向の位置) と段 4 の入口 (layout_graph_framed。配置の木の組み立てから
 // 兄弟の方向の位置までをつなぎ、layout_graph_with_extra_spacing と同じ形の結果を返す) もここに置く。
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use super::quick_map::{QuickMap, QuickSet};
 use crate::layout::flextree::{FlexTree, Placed};
 use crate::layout::frames::{Frame, FrameBlocks, frame_padding, frame_spacing};
 use crate::layout::placement::{PlacementTree, Slot, layout_placement, placement_tree};
 use crate::layout::project::{VisibleEdge, VisibleEdgeKind, VisibleGraph, VisibleNode};
-use crate::limits::check_layout_number;
+use crate::layout::push::Floors;
+use crate::limits::{check_layout_number, check_spacing_depth_down};
 use crate::model::util::{js_max, js_min};
 use crate::types::{Direction, LayoutError, Rect};
 
@@ -48,6 +50,13 @@ pub struct LayoutOptions {
     pub spacing_horizontal: f64,
     #[serde(with = "crate::model::util::js_f64")]
     pub spacing_vertical: f64,
+    /// 上から下の親子の間隔。集約点を置く側に取る幅も、この値から決まる。None なら spacing_horizontal の半分
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::model::util::js_f64::option"
+    )]
+    pub spacing_depth_down: Option<f64>,
     pub line_width: LineWidth,
     /// 兄弟方向の追加の間隔 (原文の `extraSpacing: frameSpacing(frames, previous)`) を、関数でなく値で持つ。
     /// 境界の JSON には出さない (規則 2.6、A-019、A-029)
@@ -71,8 +80,9 @@ pub struct ExtraSpacing {
 /// 配置の既定値。view の LAYOUT_DEFAULTS と同じ値
 pub const LAYOUT_DEFAULTS: LayoutOptions = LayoutOptions {
     padding_x: 8.0,
-    spacing_horizontal: 80.0,
+    spacing_horizontal: 52.0,
     spacing_vertical: 5.0,
+    spacing_depth_down: Some(40.0),
     line_width: LineWidth {
         base: 1.0,
         scale: 3.0,
@@ -81,6 +91,9 @@ pub const LAYOUT_DEFAULTS: LayoutOptions = LayoutOptions {
     ignore_proxied_depends: None,
     direction: None,
 };
+
+// 親 (か手前の枠) の右の端から枠の左の辺までの下限。開閉の丸 (12.8) と、枠の辺と並ぶ線の空き (14) が入る
+const FRAME_LEAD: f64 = 28.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,18 +111,14 @@ pub struct PlacedNode {
 #[serde(rename_all = "camelCase")]
 pub struct PlacedEdge {
     pub edge: VisibleEdge,
-    /// 線の端。LR の線は始点の下線の右端と、終点の下線の左端。TB の線は始点の下線の中央と、終点の上の辺の中央。
-    /// 集約した線の target は行き先の入る点。上へ戻る線は始点の上の辺の中央から出て終点の下線の中央へ入り、
-    /// 後ろへ戻る線は下線の左端から出て右端へ入り、兄弟の右の外を回る線は下線の右端で出入りする
+    /// 線の端。道筋の最初と最後の点。描かない線 (道筋のない線) は、始点の矩形の右下の角と、行き先の矩形の左下の角
     #[serde(with = "crate::model::util::js_f64::pair")]
     pub source: [f64; 2],
     #[serde(with = "crate::model::util::js_f64::pair")]
     pub target: [f64; 2],
     /// 配置上の親子を結ぶ線かどうか
     pub is_layout_link: bool,
-    /// 経路を自前で決める方式が返す中継点 (始点と終点を含む)。ない場合は、始点と終点を 1 本の曲線で結ぶ。
-    /// 集約した線では始点から集約点を経て行き先の入る点まで。兄弟の親から親を含まない枠 (兄弟だけを囲み、外と違う向き) の
-    /// メンバーへ入る木の線では [出る点, 入口, 角, 入る点] で、終点は枠の向きの辺 (上から下は上の辺の中央、左から右は左の辺の下の端)
+    /// 道筋の点の全部 (両端を含む。角を丸める前)。集約した線では、始点から集約点を経て行き先まで。描かない線にはない
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -150,19 +159,11 @@ pub struct LayoutResult {
     /// flextree の each の順 (幅優先)
     #[serde(with = "crate::model::util::pairs")]
     pub nodes: IndexMap<u32, PlacedNode>,
-    pub edges: Vec<PlacedEdge>,
     pub bounds: Rect,
     /// flextree を実行する前に、最長経路で計算した横位置。flextree の結果と一致するはずの値
     #[serde(with = "crate::model::util::pairs::f64_values")]
     pub planned_x: IndexMap<u32, f64>,
     pub flextree_params: FlextreeParams,
-}
-
-// underline の side (原文の `'left' | 'right'`。規則 2.6 の局所の union、A-041)
-#[derive(Clone, Copy)]
-enum Side {
-    Left,
-    Right,
 }
 
 /// 原文: layoutGraph。options が None なら LAYOUT_DEFAULTS (規則 2.6 の既定の引数)。
@@ -171,13 +172,22 @@ pub fn layout_graph(
     graph: &VisibleGraph,
     options: Option<LayoutOptions>,
 ) -> Result<LayoutResult, LayoutError> {
+    layout_graph_from(graph, options, &Floors::default())
+}
+
+/// layout_graph に、ノードの x の下限を足したもの
+pub(super) fn layout_graph_from(
+    graph: &VisibleGraph,
+    options: Option<LayoutOptions>,
+    floors: &Floors<u32>,
+) -> Result<LayoutResult, LayoutError> {
     let mut options = options.unwrap_or(LAYOUT_DEFAULTS);
     let Some(extra) = options.extra_spacing.take() else {
-        return layout_graph_with_extra_spacing(graph, Some(options), None);
+        return layout_tree(graph, &options, None, floors);
     };
     let spacing = frame_spacing(&extra.frames, extra.rects.as_ref());
     let mut between = |upper: u32, lower: u32| spacing.between(upper, lower);
-    layout_graph_with_extra_spacing(graph, Some(options), Some(&mut between))
+    layout_tree(graph, &options, Some(&mut between), floors)
 }
 
 /// 原文: layoutGraph の本体。extra_spacing は原文の `options.extraSpacing` (兄弟方向の間隔に足す値。
@@ -186,16 +196,26 @@ pub fn layout_graph(
 pub fn layout_graph_with_extra_spacing(
     graph: &VisibleGraph,
     options: Option<LayoutOptions>,
-    mut extra_spacing: Option<&mut dyn FnMut(u32, u32) -> f64>,
+    extra_spacing: Option<&mut dyn FnMut(u32, u32) -> f64>,
 ) -> Result<LayoutResult, LayoutError> {
     let options = options.unwrap_or(LAYOUT_DEFAULTS);
+    layout_tree(graph, &options, extra_spacing, &Floors::default())
+}
+
+fn layout_tree(
+    graph: &VisibleGraph,
+    options: &LayoutOptions,
+    mut extra_spacing: Option<&mut dyn FnMut(u32, u32) -> f64>,
+    floors: &Floors<u32>,
+) -> Result<LayoutResult, LayoutError> {
     let get = visible_node_getter(graph);
-    let ext = |node: &VisibleNode| -> f64 { node_ext(node, &options) };
+    let ext = |node: &VisibleNode| -> f64 { node_ext(node, options) };
 
-    let predecessors = layout_predecessors(graph, &options);
-    let planned_x = longest_path_x(graph, &predecessors, &mut |id| Ok(ext(get(id)?)), &[])?;
+    let predecessors = layout_predecessors(graph, options);
+    let mut width = |id| Ok(ext(get(id)?));
+    let planned_x = longest_path_x(graph, &predecessors, &mut width, &[], floors)?;
 
-    let mut gap_of: HashMap<u32, f64> = HashMap::new();
+    let mut gap_of: QuickMap<u32, f64> = QuickMap::default();
     for node in &graph.nodes {
         let start = match graph.layout_parent.get(&node.id) {
             None => 0.0,
@@ -225,7 +245,7 @@ pub fn layout_graph_with_extra_spacing(
     let mut spacing_calls: Vec<SpacingCall> = Vec::new();
     let mut spacing = |a: u32, b: u32| -> Result<f64, LayoutError> {
         let same_parent = graph.layout_parent.get(&a) == graph.layout_parent.get(&b);
-        let base = sibling_spacing(same_parent, &options) + options.line_width.at(get(a)?.depth);
+        let base = sibling_spacing(same_parent, options) + options.line_width.at(get(a)?.depth);
         let extra = extra_spacing.as_mut().map_or(0.0, |extra| extra(a, b));
         let value = base + extra;
         spacing_calls.push(SpacingCall {
@@ -242,13 +262,12 @@ pub fn layout_graph_with_extra_spacing(
     for flex_node in &tree {
         let node = get(flex_node.id)?;
         let gap = gap_of.get(&node.id).copied().unwrap_or(0.0);
-        nodes.insert(node.id, placed_node(graph, node, flex_node, gap, &options));
+        nodes.insert(node.id, placed_node(graph, node, flex_node, gap, options));
     }
-    let edges = placed_edges(graph, &nodes, &options)?;
+    check_ends_are_placed(graph, &nodes)?;
     let bounds = bounds_of(&nodes.values().map(|node| node.rect).collect::<Vec<_>>());
     Ok(LayoutResult {
         nodes,
-        edges,
         bounds,
         planned_x,
         flextree_params: FlextreeParams {
@@ -266,17 +285,37 @@ pub fn layout_graph_with_extra_spacing(
 pub fn layout_graph_framed(
     graph: &VisibleGraph,
     options: Option<LayoutOptions>,
-    mut extra_spacing: Option<&mut dyn FnMut(u32, u32) -> f64>,
+    extra_spacing: Option<&mut dyn FnMut(u32, u32) -> f64>,
     children_of: &IndexMap<u32, Vec<u32>>,
     frames: &[Frame],
     blocks: &FrameBlocks,
+) -> Result<LayoutResult, LayoutError> {
+    let boxes = (children_of, frames, blocks);
+    layout_graph_framed_from(graph, options, extra_spacing, boxes, &Floors::default())
+}
+
+/// layout_graph_framed に、ノードの x の下限を足したもの
+pub(super) fn layout_graph_framed_from(
+    graph: &VisibleGraph,
+    options: Option<LayoutOptions>,
+    mut extra_spacing: Option<&mut dyn FnMut(u32, u32) -> f64>,
+    (children_of, frames, blocks): (&IndexMap<u32, Vec<u32>>, &[Frame], &FrameBlocks),
+    floors: &Floors<u32>,
 ) -> Result<LayoutResult, LayoutError> {
     let options = options.unwrap_or(LAYOUT_DEFAULTS);
     let get = visible_node_getter(graph);
 
     let predecessors = layout_predecessors(graph, &options);
     let placement = placement_tree(graph, children_of, frames, blocks, &predecessors);
-    let depths = block_depths(graph, &options, &placement, blocks, frames, &predecessors)?;
+    let depths = block_depths(
+        graph,
+        &options,
+        &placement,
+        blocks,
+        frames,
+        &predecessors,
+        floors,
+    )?;
     let gap_of = |id: u32| depths.gap_of.get(&id).copied().unwrap_or(0.0);
 
     let node_size: IndexMap<u32, [f64; 2]> = graph
@@ -316,7 +355,7 @@ pub fn layout_graph_framed(
         rest.entry(flex_node.id).or_insert(flex_node);
     }
     let mut order: Vec<u32> = Vec::with_capacity(rest.len());
-    let mut seen: HashSet<u32> = HashSet::new();
+    let mut seen: QuickSet<u32> = QuickSet::default();
     let mut queue: VecDeque<u32> = VecDeque::from([graph.root_id]);
     while let Some(id) = queue.pop_front() {
         if !seen.insert(id) {
@@ -348,11 +387,10 @@ pub fn layout_graph_framed(
         );
     }
 
-    let edges = placed_edges(graph, &nodes, &options)?;
+    check_ends_are_placed(graph, &nodes)?;
     let bounds = bounds_of(&nodes.values().map(|node| node.rect).collect::<Vec<_>>());
     Ok(LayoutResult {
         nodes,
-        edges,
         bounds,
         planned_x: depths.planned_x,
         flextree_params: FlextreeParams {
@@ -398,7 +436,7 @@ pub(crate) fn layout_predecessors(
 pub(crate) fn visible_node_getter<'a>(
     graph: &'a VisibleGraph,
 ) -> impl Fn(u32) -> Result<&'a VisibleNode, LayoutError> + 'a {
-    let node_of: HashMap<u32, &VisibleNode> =
+    let node_of: QuickMap<u32, &VisibleNode> =
         graph.nodes.iter().map(|node| (node.id, node)).collect();
     move |id: u32| {
         node_of.get(&id).copied().ok_or_else(|| LayoutError {
@@ -454,42 +492,21 @@ fn placed_node(
     }
 }
 
-// 線の端: 始点の下線の右端と、終点の下線の左端
-pub(crate) fn placed_edges(
+// 線の両端が並んでいるか。配置の木に入らないノードへの線は断る
+pub(crate) fn check_ends_are_placed(
     graph: &VisibleGraph,
     nodes: &IndexMap<u32, PlacedNode>,
-    options: &LayoutOptions,
-) -> Result<Vec<PlacedEdge>, LayoutError> {
-    let placed = |id: u32| -> Result<&PlacedNode, LayoutError> {
-        nodes.get(&id).ok_or_else(|| LayoutError {
-            message: format!("配置されていないノード: {id}"),
-        })
-    };
-    let underline = |id: u32, side: Side| -> Result<[f64; 2], LayoutError> {
-        let PlacedNode { rect, node, .. } = placed(id)?;
-        // y は矩形の下の辺から、そのノードの深さの線の太さの半分だけ下
-        let y = rect.y + rect.height + options.line_width.at(node.depth) / 2.0;
-        let x = match side {
-            Side::Left => rect.x,
-            Side::Right => rect.x + rect.width,
-        };
-        Ok([x, y])
-    };
-    graph
+) -> Result<(), LayoutError> {
+    let mut ends = graph
         .edges
         .iter()
-        .map(|edge| {
-            Ok(PlacedEdge {
-                edge: edge.clone(),
-                source: underline(edge.source, Side::Right)?,
-                target: underline(edge.target, Side::Left)?,
-                is_layout_link: graph.layout_parent.get(&edge.target) == Some(&edge.source),
-                points: None,
-                direction: None,
-                aggregate: None,
-            })
-        })
-        .collect()
+        .flat_map(|edge| [edge.source, edge.target]);
+    match ends.find(|id| !nodes.contains_key(id)) {
+        Some(id) => Err(LayoutError {
+            message: format!("配置されていないノード: {id}"),
+        }),
+        None => Ok(()),
+    }
 }
 
 // 箱や仮の根の、兄弟の方向のどちらの端の実のノードを取るか
@@ -542,6 +559,7 @@ fn end_of(children: &[Slot], end: End) -> Option<Slot> {
 }
 
 /// 配置の指定の数 (余白、間隔、線の太さの係数) を検べる。NaN、無限大、絶対値が 1e300 以上なら誤り (A-156 の (b))。
+/// 上から下の親子の間隔だけは、書いてあれば 0 以上 1e6 以下。
 /// 検べるのは入口 (layout_document) で、layout_graph は検べない (入口を通った値を受ける内側の段。有限でない値の出力の印を試験で見るため)
 pub fn check_layout_options(options: &LayoutOptions) -> Result<(), LayoutError> {
     check_layout_number(options.padding_x, || "paddingX".to_string())?;
@@ -549,6 +567,9 @@ pub fn check_layout_options(options: &LayoutOptions) -> Result<(), LayoutError> 
         "spacingHorizontal".to_string()
     })?;
     check_layout_number(options.spacing_vertical, || "spacingVertical".to_string())?;
+    if let Some(spacing) = options.spacing_depth_down {
+        check_spacing_depth_down(spacing)?;
+    }
     check_layout_number(options.line_width.base, || "lineWidth.base".to_string())?;
     check_layout_number(options.line_width.scale, || "lineWidth.scale".to_string())
 }
@@ -592,21 +613,23 @@ pub fn layout_children_of(graph: &VisibleGraph) -> IndexMap<u32, Vec<u32>> {
 // ext は get が投げうるので Result を返す関数で受ける (原文では ready に入るのは見えているノードだけなので Err は届かない)。
 // extra_edges は原文にない枠の配置の制約 (先行, 後続, 足す値) で、x(後続) ≥ x(先行) + ext(先行) + 足す値。
 // Node 以外の Slot は幅 0 の仮の点で、ext を足さず結果にも入れない。足す値が 0 の辺は足し算をしない (0 を足すと -0 の符号が変わる)。
-// extra_edges が空なら値と並びは原文と同じ
+// extra_edges が空なら値と並びは原文と同じ。
+// floors は原文にない下限で、先行ノードから決まった x を、下限のあるノードだけ下限まで進める
 fn longest_path_x(
     graph: &VisibleGraph,
     predecessors: &IndexMap<u32, Vec<u32>>,
     ext: &mut dyn FnMut(u32) -> Result<f64, LayoutError>,
     extra_edges: &[(Slot, Slot, f64)],
+    floors: &Floors<u32>,
 ) -> Result<IndexMap<u32, f64>, LayoutError> {
     // 反復しない Map (A-008)。後続の並びは Vec なので、原文の辺の順 (predecessors の順) のまま
-    let mut successors: HashMap<Slot, Vec<(Slot, f64)>> = graph
+    let mut successors: QuickMap<Slot, Vec<(Slot, f64)>> = graph
         .nodes
         .iter()
         .map(|node| (Slot::Node(node.id), Vec::new()))
         .collect();
     // 反復しない Map (A-008)。1 ずつ減らすので負になりうる値として i64 で持つ (規則 2.1)
-    let mut remaining: HashMap<Slot, i64> = HashMap::new();
+    let mut remaining: QuickMap<Slot, i64> = QuickMap::default();
     for (&target, sources) in predecessors {
         remaining.insert(Slot::Node(target), sources.len() as i64);
         for &source in sources {
@@ -630,7 +653,7 @@ fn longest_path_x(
         }
     }
     let mut x: IndexMap<u32, f64> = IndexMap::new();
-    let mut point_x: HashMap<Slot, f64> = HashMap::new();
+    let mut point_x: QuickMap<Slot, f64> = QuickMap::default();
     // 仮の点を先に積むので、先行のない仮の点はノードのあとに取り出す
     let mut ready: Vec<Slot> = points
         .iter()
@@ -648,7 +671,11 @@ fn longest_path_x(
     }
     while let Some(slot) = ready.pop() {
         let right = match slot {
-            Slot::Node(id) => x.get(&id).copied().unwrap_or(0.0) + ext(id)?,
+            Slot::Node(id) => {
+                let settled = x.entry(id).or_insert(0.0);
+                *settled = floors.raised(&id, *settled);
+                *settled + ext(id)?
+            }
             _ => point_x.get(&slot).copied().unwrap_or(0.0),
         };
         for &(next, extra) in successors.get(&slot).map(Vec::as_slice).unwrap_or(&[]) {
@@ -689,7 +716,7 @@ fn has_cycle(
     predecessors: &IndexMap<u32, Vec<u32>>,
     extra_edges: &[(Slot, Slot, f64)],
 ) -> bool {
-    let mut indegree: HashMap<Slot, usize> = graph
+    let mut indegree: QuickMap<Slot, usize> = graph
         .nodes
         .iter()
         .map(|node| (Slot::Node(node.id), 0))
@@ -713,7 +740,7 @@ fn has_cycle(
                 .iter()
                 .map(|&(source, target, _)| (source, target)),
         );
-    let mut next_of: HashMap<Slot, Vec<Slot>> = HashMap::new();
+    let mut next_of: QuickMap<Slot, Vec<Slot>> = QuickMap::default();
     for (source, target) in edges {
         if !indegree.contains_key(&source) {
             continue;
@@ -798,8 +825,8 @@ fn anchor_step(
 
 /// 原文なし。
 /// 枠の配置の段 3 (深さの方向の位置)。longest_path_x に、箱ごとの仮の点を通る出口の制約
-/// (メンバー → 仮の点 (足す値 side)、仮の点 → 出口の単位の根 (0)) と、枠の左の辺が手前の本体や枠に食い込まないための
-/// 箱の根の余白の差 (side − spacing_horizontal、正のときだけ) を足して planned_x を決める。
+/// (メンバー → 仮の点 (足す値 side)、仮の点 → 出口の単位の根 (0)) と、枠の左の辺を手前の本体や枠から FRAME_LEAD 以上離すための
+/// 箱の根の余白の差 (side + FRAME_LEAD − spacing_horizontal、正のときだけ) を足して planned_x を決める。
 /// gap と箱の start は、配置の木の親 (placement.parent_of) の右の端から測る。後戻りした単位 (fallbacks) には制約を足さない。
 /// 出口の制約が閉路になる配置の木 (段 2 の前提が崩れた入力) では「横位置の制約に閉路がある」を返す。
 /// predecessors は layout_graph_with_extra_spacing と同じ組み立ての先行ノード
@@ -810,6 +837,7 @@ pub fn block_depths(
     blocks: &FrameBlocks,
     frames: &[Frame],
     predecessors: &IndexMap<u32, Vec<u32>>,
+    floors: &Floors<u32>,
 ) -> Result<DepthPlan, LayoutError> {
     let spacing = options.spacing_horizontal;
     let get = visible_node_getter(graph);
@@ -867,11 +895,11 @@ pub fn block_depths(
             extra_edges.push((Slot::Block(target), Slot::Node(root), 0.0));
         }
     }
-    // 箱の根の余白の差。枠の左の辺 (根の本体の左から side) が、深さの始まりの相手 (手前の本体か、出口の子なら移し先の枠) に
-    // 食い込まないよう、始まりから side 以上離す。同じ根を持つ箱が重なるとき (入れ子) は、いちばん大きい差だけでよい
+    // 箱の根の余白の差。枠の左の辺 (根の本体の左から side) が、深さの始まりの相手 (手前の本体か、出口の子なら移し先の枠) から
+    // FRAME_LEAD 以上離れるようにする。同じ根を持つ箱が重なるとき (入れ子) は、いちばん大きい差だけでよい
     let mut root_extra: IndexMap<(Slot, u32), f64> = IndexMap::new();
     for (index, block) in blocks.blocks.iter().enumerate() {
-        let extra = side_of(index) - spacing;
+        let extra = side_of(index) + FRAME_LEAD - spacing;
         if extra <= 0.0 || extra.is_nan() {
             continue;
         }
@@ -891,7 +919,7 @@ pub fn block_depths(
             .map(|((from, root), extra)| (from, Slot::Node(root), extra)),
     );
 
-    let planned_x = longest_path_x(graph, predecessors, &mut |id| ext(id), &extra_edges)?;
+    let planned_x = longest_path_x(graph, predecessors, &mut |id| ext(id), &extra_edges, floors)?;
     let x_of = |id: u32| planned_x.get(&id).copied().unwrap_or(0.0);
 
     let mut frame_right: Vec<f64> = Vec::with_capacity(count);
@@ -1097,10 +1125,17 @@ mod tests {
         }
     }
 
+    // 旧実装の親子の間隔。旧実装を通した値と比べるときに使う
+    const OLD_SPACING: f64 = 80.0;
+
     // 期待値は原文を vite-node で同じ入力に通した値 (plannedX の順は ready の LIFO の順)
     #[test]
     fn layout_gap_graph_matches_the_old_implementation() {
-        let result = layout_graph(&gap_graph(), None).unwrap();
+        let options = LayoutOptions {
+            spacing_horizontal: OLD_SPACING,
+            ..LAYOUT_DEFAULTS
+        };
+        let result = layout_graph(&gap_graph(), Some(options)).unwrap();
         let planned: Vec<(u32, f64)> = result.planned_x.iter().map(|(&id, &x)| (id, x)).collect();
         assert_eq!(planned, vec![(1, 0.0), (2, 136.0), (4, 408.0), (3, 262.0)]);
         let placed: Vec<(u32, f64, Rect)> = result
@@ -1115,20 +1150,6 @@ mod tests {
                 (2, 0.0, rect(136.0, -25.6875, 46.0, 20.0)),
                 (4, 272.0, rect(408.0, 5.6875, 0.0, 20.0)),
                 (3, 0.0, rect(262.0, -25.6875, 66.0, 20.0)),
-            ]
-        );
-        let edges: Vec<([f64; 2], [f64; 2], bool)> = result
-            .edges
-            .iter()
-            .map(|edge| (edge.source, edge.target, edge.is_layout_link))
-            .collect();
-        assert_eq!(
-            edges,
-            vec![
-                ([56.0, 11.25], [136.0, -4.8125], true),
-                ([182.0, -4.8125], [262.0, -5.0], true),
-                ([56.0, 11.25], [408.0, 26.5625], true),
-                ([328.0, -5.0], [408.0, 26.5625], false),
             ]
         );
         assert_eq!(result.bounds, rect(0.0, -25.6875, 408.0, 51.375));
@@ -1152,6 +1173,7 @@ mod tests {
     #[test]
     fn layout_ignore_proxied_depends_drops_the_proxy_edge_from_the_horizontal_bound() {
         let options = LayoutOptions {
+            spacing_horizontal: OLD_SPACING,
             ignore_proxied_depends: Some(true),
             ..LAYOUT_DEFAULTS
         };
@@ -1159,9 +1181,6 @@ mod tests {
         assert_eq!(result.planned_x[&4], 136.0);
         assert_eq!(result.nodes[&4].gap, 0.0);
         assert_eq!(result.nodes[&4].rect, rect(136.0, 3.375, 0.0, 20.0));
-        // 線は右から左へ向く
-        assert_eq!(result.edges[3].source, [328.0, -2.6875]);
-        assert_eq!(result.edges[3].target, [136.0, 24.25]);
         assert_eq!(result.bounds, rect(0.0, -23.375, 328.0, 46.75));
     }
 
@@ -1226,8 +1245,8 @@ mod tests {
     //         extra_edges は (先行, 後続, 足す値)。Slot::Node(id) は実のノード、Slot::Block(i) は箱 i の仮の点 (幅 0、ext 0)。
     //         仮の点は結果に入れない。x(後続) ≥ x(先行) + ext(先行) + 足す値
     // BlockDepth と DepthPlan の derive (Debug、PartialEq) には頼らない (欄を読んで比べる)。
-    // 数値の約束: graph_with のノードは幅 40。既定の options (padding_x 8、spacing_horizontal 80) で
-    //     本体の幅 = 40 + 8 × 2 = 56、ext = 56 + 80 = 136。
+    // 数値の約束: graph_with のノードは幅 40。既定の options (padding_x 8、spacing_horizontal 52) で
+    //     本体の幅 = 40 + 8 × 2 = 56、ext = 56 + 52 = 108。
     //     frame_padding(level).side = 8 + 22 × level (level 0 は 8、1 は 30、2 は 52)。
     // 各テストは check_plan で、設計の定義 (frame_right、start、gap_of、出口の制約) を plan の値どうしで確かめる。
     mod depth {
@@ -1245,6 +1264,7 @@ mod tests {
         };
         use crate::layout::placement::{Exit, PlacementTree, Slot, placement_tree};
         use crate::layout::project::{VisibleGraph, project};
+        use crate::layout::push::Floors;
         use crate::model::util::js_max;
         use crate::types::{
             GroupDef, LayoutError, LayoutInput, LayoutInputEdge, LayoutInputNode,
@@ -1510,6 +1530,7 @@ mod tests {
                     &self.blocks,
                     &self.frames,
                     &self.predecessors,
+                    &Floors::default(),
                 )
             }
 
@@ -1852,7 +1873,7 @@ mod tests {
 
         #[test]
         fn block_depths_without_frames_match_layout_graph() {
-            // 旧の実装 (原文を vite-node に通した値。layout_gap_graph_matches_the_old_implementation) と layout_graph の結果と同じ
+            // 幅 40、30、50 の ext (幅 + 16 + 52) は 108、98、118。layout_graph の結果と同じ
             let graph = super::gap_graph();
             let old = layout_graph(&graph, None).unwrap();
             let result = depths(graph, Vec::new());
@@ -1862,7 +1883,7 @@ mod tests {
                 .iter()
                 .map(|(&id, &x)| (id, x))
                 .collect();
-            assert_eq!(planned, vec![(1, 0.0), (2, 136.0), (4, 408.0), (3, 262.0)]);
+            assert_eq!(planned, vec![(1, 0.0), (2, 108.0), (4, 324.0), (3, 206.0)]);
             assert_same_bits(&result.plan.planned_x, &old.planned_x);
             for (id, placed) in &old.nodes {
                 assert_eq!(
@@ -1871,7 +1892,7 @@ mod tests {
                     "{id} の gap"
                 );
             }
-            assert_eq!(result.gap(4), 272.0);
+            assert_eq!(result.gap(4), 216.0);
         }
 
         #[test]
@@ -1925,6 +1946,7 @@ mod tests {
                     &predecessors,
                     &mut |id| Ok(ext(&graph, &options, id)),
                     &[],
+                    &Floors::default(),
                 )
                 .unwrap();
                 assert_same_bits(&none, &old);
@@ -1933,6 +1955,7 @@ mod tests {
                     &predecessors,
                     &mut |id| Ok(ext(&graph, &options, id)),
                     &extras,
+                    &Floors::default(),
                 )
                 .unwrap();
                 assert_eq!(zero.len(), graph.nodes.len(), "仮の点は結果に入らない");
@@ -1953,15 +1976,22 @@ mod tests {
                 (Slot::Node(2), Slot::Block(0), 0.0),
                 (Slot::Block(0), Slot::Node(4), 0.0),
             ];
-            let zero = longest_path_x(&graph, &predecessors, &mut |_| Ok(-5.0), &extras).unwrap();
+            let zero = longest_path_x(
+                &graph,
+                &predecessors,
+                &mut |_| Ok(-5.0),
+                &extras,
+                &Floors::default(),
+            )
+            .unwrap();
             assert_eq!(sorted_bits(&zero), sorted_bits(&old));
         }
 
         #[test]
         fn block_depths_longest_path_x_adds_the_extra_of_an_edge() {
-            // adopted_graph (幅 1: 40、2: 30、3: 50、4: 0)。ext = 幅 + 16 (幅 > 0) + 80: 1 は 136、2 は 126、3 は 146、4 は 80。
-            // 旧: x(1) = 0、x(2) = 136、x(3) = x(4) = 136 + 126 = 262。
-            // 2 → 仮の点 p (足す値 8)、p → 4 (0): x(p) = 262 + 8 = 270、x(4) = max(262, 270 + ext(p) 0) = 270
+            // adopted_graph (幅 1: 40、2: 30、3: 50、4: 0)。ext = 幅 + 16 (幅 > 0) + 52: 1 は 108、2 は 98、3 は 118、4 は 52。
+            // 旧: x(1) = 0、x(2) = 108、x(3) = x(4) = 108 + 98 = 206。
+            // 2 → 仮の点 p (足す値 8)、p → 4 (0): x(p) = 206 + 8 = 214、x(4) = max(206, 214 + ext(p) 0) = 214
             let graph = super::adopted_graph();
             let predecessors = layout_predecessors(&graph, &LAYOUT_DEFAULTS);
             let options = LAYOUT_DEFAULTS;
@@ -1973,24 +2003,26 @@ mod tests {
                     (Slot::Node(2), Slot::Block(0), 8.0),
                     (Slot::Block(0), Slot::Node(4), 0.0),
                 ],
+                &Floors::default(),
             )
             .unwrap();
             assert_eq!(x.len(), 4, "仮の点は結果に入らない");
             assert_eq!(x[&1], 0.0);
-            assert_eq!(x[&2], 136.0);
-            assert_eq!(x[&3], 262.0);
-            assert_eq!(x[&4], 270.0);
+            assert_eq!(x[&2], 108.0);
+            assert_eq!(x[&3], 206.0);
+            assert_eq!(x[&4], 214.0);
 
-            // 実のノードどうしの辺 1 → 3 (足す値 200): x(3) = max(262, 0 + 136 + 200) = 336
+            // 実のノードどうしの辺 1 → 3 (足す値 200): x(3) = max(206, 0 + 108 + 200) = 308
             let x = longest_path_x(
                 &graph,
                 &predecessors,
                 &mut |id| Ok(ext(&graph, &options, id)),
                 &[(Slot::Node(1), Slot::Node(3), 200.0)],
+                &Floors::default(),
             )
             .unwrap();
-            assert_eq!(x[&3], 336.0);
-            assert_eq!(x[&4], 262.0);
+            assert_eq!(x[&3], 308.0);
+            assert_eq!(x[&4], 206.0);
         }
 
         #[test]
@@ -2007,6 +2039,7 @@ mod tests {
                     (Slot::Node(3), Slot::Block(0), 0.0),
                     (Slot::Block(0), Slot::Node(2), 0.0),
                 ],
+                &Floors::default(),
             );
             let Err(error) = result else {
                 panic!("閉路なのに値を返した");
@@ -2035,6 +2068,7 @@ mod tests {
                 &predecessors,
                 &mut |id| Ok(ext(&graph, &options, id)),
                 &extras,
+                &Floors::default(),
             );
             let Err(error) = result else {
                 panic!("閉路なのに値を返した");
@@ -2045,9 +2079,9 @@ mod tests {
         #[test]
         fn block_depths_put_the_exit_of_loose_example_1_right_of_the_frame() {
             // 例 1。配置の木: 1 → 2 → Block(copy) → 5 (出口)。copy の中は Joint の子に [3, 4]。level 0 (side 8)。
-            // 旧: x(1) = 0、x(2) = 136、x(3) = x(4) = 272、x(5) = 272 + 136 = 408。
-            // frame_right(copy) = (272 + 56) + 8 = 336。出口の制約で x(5) ≥ 336 + 80 = 416 (仮の点 p: 272 + 136 + 8 = 416)。
-            // start(copy) = x(2) + ext(2) = 272。gap(5) = 416 − 416 = 0
+            // 旧: x(1) = 0、x(2) = 108、x(3) = x(4) = 216、x(5) = 216 + 108 = 324。
+            // frame_right(copy) = (216 + 56) + 8 = 280。出口の制約で x(5) ≥ 280 + 52 = 332 (仮の点 p: 216 + 108 + 8 = 332)。
+            // start(copy) = x(2) + ext(2) = 216。gap(5) = 332 − 332 = 0
             let graph = example1_graph();
             let frames = frames_of(&graph, &["copy"], &[(3, &["copy"]), (4, &["copy"])]);
             let result = depths(graph, frames);
@@ -2055,15 +2089,15 @@ mod tests {
             assert_eq!(result.input.exits(), vec![(Slot::Node(5), copy)]);
             assert_eq!(
                 old_planned_x(&result.input.graph, &LAYOUT_DEFAULTS)[&5],
-                408.0
+                324.0
             );
             assert_eq!(result.x(1), 0.0);
-            assert_eq!(result.x(2), 136.0);
-            assert_eq!(result.x(3), 272.0);
-            assert_eq!(result.x(4), 272.0);
-            assert_eq!(result.x(5), 416.0);
-            assert_eq!(result.frame_right("copy"), 336.0);
-            assert_eq!(result.start("copy"), 272.0);
+            assert_eq!(result.x(2), 108.0);
+            assert_eq!(result.x(3), 216.0);
+            assert_eq!(result.x(4), 216.0);
+            assert_eq!(result.x(5), 332.0);
+            assert_eq!(result.frame_right("copy"), 280.0);
+            assert_eq!(result.start("copy"), 216.0);
             assert_eq!(result.gap(5), 0.0);
             assert_eq!(result.gap(3), 0.0);
             assert_eq!(result.gap(4), 0.0);
@@ -2072,8 +2106,8 @@ mod tests {
         #[test]
         fn block_depths_put_the_exit_of_loose_example_2_right_of_the_frame() {
             // 例 2: 1 root / 2 開発 / 3 画面、4 決済 (開発の子) / 5 脆弱性診断 / 6 本番反映。開発 --> 5 --> 6。security = {4, 5}。
-            // x(2) = 136、x(3) = x(4) = x(5) = 272、旧 x(6) = 408。frame_right(security) = 272 + 56 + 8 = 336。
-            // x(6) ≥ 336 + 80 = 416。start(security) = 136 + 136 = 272
+            // x(2) = 108、x(3) = x(4) = x(5) = 216、旧 x(6) = 324。frame_right(security) = 216 + 56 + 8 = 280。
+            // x(6) ≥ 280 + 52 = 332。start(security) = 108 + 108 = 216
             let graph = graph_of(
                 6,
                 &[(1, 2), (2, 3), (2, 4), (1, 5), (1, 6)],
@@ -2088,22 +2122,22 @@ mod tests {
             let result = depths(graph, frames);
             let security = result.input.block("security");
             assert_eq!(result.input.exits(), vec![(Slot::Node(6), security)]);
-            assert_eq!(result.x(3), 272.0);
-            assert_eq!(result.x(5), 272.0);
-            assert_eq!(result.x(6), 416.0);
-            assert_eq!(result.frame_right("security"), 336.0);
-            assert_eq!(result.start("security"), 272.0);
+            assert_eq!(result.x(3), 216.0);
+            assert_eq!(result.x(5), 216.0);
+            assert_eq!(result.x(6), 332.0);
+            assert_eq!(result.frame_right("security"), 280.0);
+            assert_eq!(result.start("security"), 216.0);
             assert_eq!(result.gap(6), 0.0);
         }
 
         #[test]
         fn block_depths_notation_puts_the_build_block_and_the_verification_right_of_the_frames() {
             // notation_like。d = {3, 4, 5}、b = {6..=13}、どちらも level 0 (side 8)。出口: Block(b) は d の、14 は b の。
-            // x(1) = 0、x(2) = x(3) = 136、x(4) = x(5) = 272 (3 と 2 の fork から)。
-            // frame_right(d) = 272 + 56 + 8 = 336。実装 6 (b の根) ≥ 336 + 80 = 416 (旧は 272)。start(b) = 416。
-            // b の中: x(7) = x(11) = 552、x(8) = x(10) = x(12) = x(13) = 688、x(9) = max(552 + 136、12 の depends 688 + 136) = 824。
-            // frame_right(b) = (824 + 56) + 8 = 888。検証 14 ≥ 888 + 80 = 968 (旧の制約だけなら 824)。x(15) = x(16) = 1104。
-            // start(d) = x(1) + ext(1) = 136。gap(14) = 0、gap(9) = 824 − (552 + 136) = 136
+            // x(1) = 0、x(2) = x(3) = 108、x(4) = x(5) = 216 (3 と 2 の fork から)。
+            // frame_right(d) = 216 + 56 + 8 = 280。実装 6 (b の根) ≥ 280 + 52 = 332 (旧は 216)。start(b) = 332。
+            // b の中: x(7) = x(11) = 440、x(8) = x(10) = x(12) = x(13) = 548、x(9) = max(440 + 108、12 の depends 548 + 108) = 656。
+            // frame_right(b) = (656 + 56) + 8 = 720。検証 14 ≥ 720 + 52 = 772 (旧の制約だけなら 656)。x(15) = x(16) = 880。
+            // start(d) = x(1) + ext(1) = 108。gap(14) = 0、gap(9) = 656 − (440 + 108) = 108
             let graph = notation_like_graph();
             let frames = notation_like_frames(&graph);
             let result = depths(graph, frames);
@@ -2118,24 +2152,24 @@ mod tests {
                 result.input.tree.exits.get(&Slot::Node(14)),
                 Some(&Exit { block: b, from: 10 })
             );
-            assert_eq!(result.x(3), 136.0);
-            assert_eq!(result.x(4), 272.0);
-            assert_eq!(result.frame_right("d"), 336.0);
-            assert_eq!(result.start("d"), 136.0);
-            assert_eq!(result.x(6), 416.0);
-            assert_eq!(result.start("b"), 416.0);
-            assert_eq!(result.x(7), 552.0);
-            assert_eq!(result.x(11), 552.0);
-            assert_eq!(result.x(10), 688.0);
-            assert_eq!(result.x(13), 688.0);
-            assert_eq!(result.x(9), 824.0);
-            assert_eq!(result.frame_right("b"), 888.0);
-            assert_eq!(result.x(14), 968.0);
-            assert_eq!(result.x(15), 1104.0);
-            assert_eq!(result.x(16), 1104.0);
+            assert_eq!(result.x(3), 108.0);
+            assert_eq!(result.x(4), 216.0);
+            assert_eq!(result.frame_right("d"), 280.0);
+            assert_eq!(result.start("d"), 108.0);
+            assert_eq!(result.x(6), 332.0);
+            assert_eq!(result.start("b"), 332.0);
+            assert_eq!(result.x(7), 440.0);
+            assert_eq!(result.x(11), 440.0);
+            assert_eq!(result.x(10), 548.0);
+            assert_eq!(result.x(13), 548.0);
+            assert_eq!(result.x(9), 656.0);
+            assert_eq!(result.frame_right("b"), 720.0);
+            assert_eq!(result.x(14), 772.0);
+            assert_eq!(result.x(15), 880.0);
+            assert_eq!(result.x(16), 880.0);
             assert_eq!(result.gap(6), 0.0);
             assert_eq!(result.gap(14), 0.0);
-            assert_eq!(result.gap(9), 136.0);
+            assert_eq!(result.gap(9), 108.0);
             // b のメンバーはどれも b の start より右 (build の箱が design の枠の右にある)
             for id in 6..=13 {
                 assert!(result.x(id) >= result.start("b"));
@@ -2146,12 +2180,12 @@ mod tests {
         fn block_depths_exit_unit_block_with_two_roots_starts_right_of_the_frame() {
             // A-4 の入力: 1 root / 2 設計 %design / 3 画面、4 API / 5 告知A %notice / 6 周知 / 7 告知B %notice。
             // 画面 --> 告知A、API --> 周知、画面 --> 告知B。design の箱の子は [Block(notice), 周知]。
-            // x(2) = 136、x(3) = x(4) = 272。frame_right(design) = 272 + 56 + 8 = 336。
-            // 仮の点は 1 つで、根 5、7 と 6 に 0 の辺: x(5) = x(6) = x(7) = 416 (旧は 408)。
-            // start(notice) = 416 (出口の子の箱)。frame_right(notice) = 416 + 56 + 8 = 480。
+            // x(2) = 108、x(3) = x(4) = 216。frame_right(design) = 216 + 56 + 8 = 280。
+            // 仮の点は 1 つで、根 5、7 と 6 に 0 の辺: x(5) = x(6) = x(7) = 332 (旧は 324)。
+            // start(notice) = 332 (出口の子の箱)。frame_right(notice) = 332 + 56 + 8 = 396。
             // 5、7 の配置の木の親は Joint(notice) なので gap は start(notice) から測って 0
             // 出口の単位が箱で、その side が spacing_horizontal より大きいときは、枠の左の辺が移し先の枠に食い込まないよう、
-            // 移し先の仮の点 → 根に根の余白の差 (side − spacing_horizontal) を足す (段 3 の実装で決めた)。この入力は side 8 < 80 で差がない
+            // 移し先の仮の点 → 根に根の余白の差 (side + 28 − spacing_horizontal) を足す。この入力は 8 + 28 < 52 で差がない
             let graph = graph_of(
                 7,
                 &[(1, 2), (2, 3), (2, 4), (1, 5), (1, 6), (1, 7)],
@@ -2179,12 +2213,12 @@ mod tests {
                     from: 3
                 })
             );
-            assert_eq!(result.frame_right("design"), 336.0);
-            assert_eq!(result.x(5), 416.0);
-            assert_eq!(result.x(6), 416.0);
-            assert_eq!(result.x(7), 416.0);
-            assert_eq!(result.start("notice"), 416.0);
-            assert_eq!(result.frame_right("notice"), 480.0);
+            assert_eq!(result.frame_right("design"), 280.0);
+            assert_eq!(result.x(5), 332.0);
+            assert_eq!(result.x(6), 332.0);
+            assert_eq!(result.x(7), 332.0);
+            assert_eq!(result.start("notice"), 332.0);
+            assert_eq!(result.frame_right("notice"), 396.0);
             assert_eq!(result.gap(5), 0.0);
             assert_eq!(result.gap(6), 0.0);
             assert_eq!(result.gap(7), 0.0);
@@ -2193,26 +2227,28 @@ mod tests {
         #[test]
         fn block_depths_same_members_share_the_start_of_the_outer_block() {
             // B-5 の入力: nested-groups で a と b はどちらも {3, 4, 5}。a が外 (level 1、side 30)、b が内 (level 0、side 8)。
-            // a の中の木の根は Block(b)、b の中の木の根は 3。start(a) = x(2) + ext(2) = 136 + 136 = 272、start(b) = start(a) = 272。
-            // 箱の中の根 3 の深さも 272 (side 30 < 80 なので根の余白の差は足さない)。
-            // frame_right(b) = (408 + 56) + 8 = 472、frame_right(a) = 464 + 30 = 494。出口はないので planned_x は旧と同じ
+            // a の中の木の根は Block(b)、b の中の木の根は 3。start(a) = x(2) + ext(2) = 108 + 108 = 216、start(b) = start(a) = 216。
+            // a の左の辺を親の右の端 164 から 28 離すので、箱の中の根 3 は 30 + 28 − 52 = 6 右の 222、4 と 5 は 330。
+            // frame_right(b) = (330 + 56) + 8 = 394、frame_right(a) = 386 + 30 = 416。出口はないので、ほかの planned_x は旧と同じ
             let graph = nested();
             let all: &[&str] = &["a", "b"];
             let frames = frames_of(&graph, &["a", "b"], &[(3, all), (4, all), (5, all)]);
-            let expected_x = old_planned_x(&graph, &LAYOUT_DEFAULTS);
+            let mut expected_x = old_planned_x(&graph, &LAYOUT_DEFAULTS);
+            for id in [3, 4, 5] {
+                expected_x[&id] += 6.0;
+            }
             let result = depths(graph, frames);
             let a = result.input.block("a");
             let b = result.input.block("b");
             assert_eq!(result.input.tree.inner[a].0, Slot::Block(b));
             assert_eq!(result.input.blocks.blocks[a].level, 1);
             assert_eq!(result.input.blocks.blocks[b].level, 0);
-            assert_eq!(result.start("a"), 272.0);
-            assert_eq!(result.start("b"), 272.0);
-            assert_eq!(result.x(3), 272.0);
-            assert_eq!(result.x(3), result.start("b"));
-            assert_eq!(result.gap(3), 0.0);
-            assert_eq!(result.frame_right("b"), 472.0);
-            assert_eq!(result.frame_right("a"), 494.0);
+            assert_eq!(result.start("a"), 216.0);
+            assert_eq!(result.start("b"), 216.0);
+            assert_eq!(result.x(3), 222.0);
+            assert_eq!(result.gap(3), 6.0);
+            assert_eq!(result.frame_right("b"), 394.0);
+            assert_eq!(result.frame_right("a"), 416.0);
             assert_eq!(
                 sorted_bits(&result.plan.planned_x),
                 sorted_bits(&expected_x)
@@ -2223,8 +2259,9 @@ mod tests {
         fn block_depths_nested_two_levels_exit_to_the_inner_frame() {
             // 入れ子 2 段: dev = {2..=6} (level 1、side 30)、design = {3, 4, 5} (level 0、side 8)。告知 6 は dev のメンバーで
             // design のメンバーでないので design の出口の子 (dev の中にいる)。
-            // x(2) = 136、x(3) = 272、x(4) = x(5) = 408、旧 x(6) = 408。frame_right(design) = 408 + 56 + 8 = 472。
-            // x(6) ≥ 472 + 80 = 552。frame_right(dev) = (552 + 56) + 30 = 638。start(dev) = 136、start(design) = 272
+            // dev の左の辺を親から 28 離すので、根 2 は 30 + 28 − 52 = 6 右の 114。x(3) = 222、x(4) = x(5) = 330。
+            // frame_right(design) = 330 + 56 + 8 = 394。x(6) ≥ 394 + 52 = 446。frame_right(dev) = (446 + 56) + 30 = 532。
+            // start(dev) = 108、start(design) = 222
             let graph = nested_exit_graph();
             let frames = frames_of(
                 &graph,
@@ -2240,18 +2277,19 @@ mod tests {
             let result = depths(graph, frames);
             let design = result.input.block("design");
             assert_eq!(result.input.exits(), vec![(Slot::Node(6), design)]);
-            assert_eq!(result.frame_right("design"), 472.0);
-            assert_eq!(result.x(6), 552.0);
+            assert_eq!(result.frame_right("design"), 394.0);
+            assert_eq!(result.x(6), 446.0);
             assert_eq!(result.gap(6), 0.0);
-            assert_eq!(result.frame_right("dev"), 638.0);
-            assert_eq!(result.start("dev"), 136.0);
-            assert_eq!(result.start("design"), 272.0);
+            assert_eq!(result.frame_right("dev"), 532.0);
+            assert_eq!(result.start("dev"), 108.0);
+            assert_eq!(result.start("design"), 222.0);
         }
 
         #[test]
         fn block_depths_nested_two_levels_exit_to_the_outer_frame() {
             // 告知 6 がどちらのメンバーでもない: 移し先は dev (いちばん外側)。dev = {2..=5} (level 1、side 30)。
-            // frame_right(dev) = (408 + 56) + 30 = 494。x(6) ≥ 494 + 80 = 574。design の枠の右 (472 + 80 = 552) よりも右
+            // 根 2 は 114 (dev の左の辺を親から 28 離す)、x(3) = 222、x(4) = x(5) = 330。
+            // frame_right(dev) = (330 + 56) + 30 = 416。x(6) ≥ 416 + 52 = 468。design の枠の右 (394 + 52 = 446) よりも右
             let graph = nested_exit_graph();
             let frames = frames_of(
                 &graph,
@@ -2266,9 +2304,9 @@ mod tests {
             let result = depths(graph, frames);
             let dev = result.input.block("dev");
             assert_eq!(result.input.exits(), vec![(Slot::Node(6), dev)]);
-            assert_eq!(result.frame_right("dev"), 494.0);
-            assert_eq!(result.frame_right("design"), 472.0);
-            assert_eq!(result.x(6), 574.0);
+            assert_eq!(result.frame_right("dev"), 416.0);
+            assert_eq!(result.frame_right("design"), 394.0);
+            assert_eq!(result.x(6), 468.0);
             assert_eq!(result.gap(6), 0.0);
         }
 
@@ -2276,9 +2314,10 @@ mod tests {
         fn block_depths_nested_three_levels_exit_to_the_middle_frame() {
             // 入れ子 3 段: hq = {2..=7} (level 2、side 52)、dev = {3..=6} (level 1、side 30)、design = {4, 5, 6} (level 0、side 8)。
             // 告知 7 は hq だけのメンバー。u = 設計 4 を含み告知を含まない箱は design と dev なので、移し先は dev。
-            // x(2) = 136、x(3) = 272、x(4) = 408、x(5) = x(6) = 544、旧 x(7) = 544。
-            // frame_right(design) = (544 + 56) + 8 = 608、frame_right(dev) = 600 + 30 = 630。x(7) ≥ 630 + 80 = 710。
-            // frame_right(hq) = (710 + 56) + 52 = 818。start: hq 136、dev 272、design 408
+            // 枠の左の辺を手前から 28 離すので、hq の根 2 に 52 + 28 − 52 = 28、dev の根 3 に 30 + 28 − 52 = 6 を足す。
+            // x(2) = 108 + 28 = 136、x(3) = 136 + 108 + 6 = 250、x(4) = 358、x(5) = x(6) = 466。
+            // frame_right(design) = (466 + 56) + 8 = 530、frame_right(dev) = 522 + 30 = 552。x(7) ≥ 552 + 52 = 604。
+            // frame_right(hq) = (604 + 56) + 52 = 712。start: hq 108、dev 136 + 108 = 244、design 358
             let graph = three_levels_graph();
             let frames = frames_of(
                 &graph,
@@ -2303,20 +2342,21 @@ mod tests {
             let result = depths(graph, frames);
             let dev = result.input.block("dev");
             assert_eq!(result.input.exits(), vec![(Slot::Node(7), dev)]);
-            assert_eq!(result.frame_right("design"), 608.0);
-            assert_eq!(result.frame_right("dev"), 630.0);
-            assert_eq!(result.x(7), 710.0);
+            assert_eq!(result.frame_right("design"), 530.0);
+            assert_eq!(result.frame_right("dev"), 552.0);
+            assert_eq!(result.x(7), 604.0);
             assert_eq!(result.gap(7), 0.0);
-            assert_eq!(result.frame_right("hq"), 818.0);
-            assert_eq!(result.start("hq"), 136.0);
-            assert_eq!(result.start("dev"), 272.0);
-            assert_eq!(result.start("design"), 408.0);
+            assert_eq!(result.frame_right("hq"), 712.0);
+            assert_eq!(result.start("hq"), 108.0);
+            assert_eq!(result.start("dev"), 244.0);
+            assert_eq!(result.start("design"), 358.0);
         }
 
         #[test]
         fn block_depths_nested_three_levels_exit_to_the_outermost_frame() {
             // 告知 7 がどのメンバーでもない: 移し先は hq。hq = {2..=6} (level 2、side 52)。
-            // frame_right(hq) = (544 + 56) + 52 = 652。x(7) ≥ 652 + 80 = 732
+            // x(5) = 466 (block_depths_nested_three_levels_exit_to_the_middle_frame と同じ)。
+            // frame_right(hq) = (466 + 56) + 52 = 574。x(7) ≥ 574 + 52 = 626
             let graph = three_levels_graph();
             let frames = frames_of(
                 &graph,
@@ -2332,19 +2372,19 @@ mod tests {
             let result = depths(graph, frames);
             let hq = result.input.block("hq");
             assert_eq!(result.input.exits(), vec![(Slot::Node(7), hq)]);
-            assert_eq!(result.frame_right("hq"), 652.0);
-            assert_eq!(result.x(7), 732.0);
+            assert_eq!(result.frame_right("hq"), 574.0);
+            assert_eq!(result.x(7), 626.0);
             assert_eq!(result.gap(7), 0.0);
         }
 
         #[test]
         fn block_depths_spacing_10_keeps_the_frame_left_edge_off_the_parent_body() {
             // nested-groups: dev = {2..=8} (level 1、side 30)、frontend = {3, 4, 5}、backend = {6, 7, 8} (level 0、side 8)。
-            // spacing_horizontal = 10: ext = 56 + 10 = 66。dev の根 2 (親 1) に side − spacing = 30 − 10 = 20 を足す。
-            // x(1) = 0、x(2) = 0 + 66 + 20 = 86。親の本体の右の端 56 から 86 − 56 = 30 (= side) 離れる。
-            // frontend と backend の side 8 は 10 より小さいので足さない: x(3) = x(6) = 86 + 66 = 152、x(4) = x(5) = x(7) = x(8) = 218。
-            // x(9) = 66。frame_right(dev) = (218 + 56) + 30 = 304、frame_right(frontend) = 274 + 8 = 282。
-            // start(dev) = 66、start(frontend) = start(backend) = 86 + 66 = 152。gap(2) = 86 − 66 = 20
+            // spacing_horizontal = 10: ext = 56 + 10 = 66。dev の根 2 (親 1) に side + 28 − spacing = 30 + 28 − 10 = 48 を足す。
+            // x(1) = 0、x(2) = 0 + 66 + 48 = 114。親の本体の右の端 56 から枠の左の辺 84 (= 114 − 30) まで 28。
+            // frontend と backend の根には 8 + 28 − 10 = 26: x(3) = x(6) = 114 + 66 + 26 = 206、x(4) = x(5) = x(7) = x(8) = 272。
+            // x(9) = 66。frame_right(dev) = (272 + 56) + 30 = 358、frame_right(frontend) = 328 + 8 = 336。
+            // start(dev) = 66、start(frontend) = start(backend) = 114 + 66 = 180。gap(2) = 114 − 66 = 48、gap(3) = 206 − 180 = 26
             let graph = nested();
             let frames = frames_of(
                 &graph,
@@ -2364,29 +2404,32 @@ mod tests {
             assert_eq!(result.input.blocks.blocks[dev].level, 1);
             assert_eq!(frame_padding(1).side, 30.0);
             let parent_body_right = result.x(1) + 56.0;
-            assert!(result.x(2) - parent_body_right >= frame_padding(1).side);
-            assert_eq!(result.x(2), 86.0);
-            assert_eq!(result.x(3), 152.0);
-            assert_eq!(result.x(6), 152.0);
-            assert_eq!(result.x(4), 218.0);
-            assert_eq!(result.x(8), 218.0);
+            assert_eq!(
+                result.x(2) - frame_padding(1).side - parent_body_right,
+                28.0
+            );
+            assert_eq!(result.x(2), 114.0);
+            assert_eq!(result.x(3), 206.0);
+            assert_eq!(result.x(6), 206.0);
+            assert_eq!(result.x(4), 272.0);
+            assert_eq!(result.x(8), 272.0);
             assert_eq!(result.x(9), 66.0);
-            assert_eq!(result.frame_right("dev"), 304.0);
-            assert_eq!(result.frame_right("frontend"), 282.0);
+            assert_eq!(result.frame_right("dev"), 358.0);
+            assert_eq!(result.frame_right("frontend"), 336.0);
             assert_eq!(result.start("dev"), 66.0);
-            assert_eq!(result.start("frontend"), 152.0);
-            assert_eq!(result.start("backend"), 152.0);
-            assert_eq!(result.gap(2), 20.0);
-            assert_eq!(result.gap(3), 0.0);
+            assert_eq!(result.start("frontend"), 180.0);
+            assert_eq!(result.start("backend"), 180.0);
+            assert_eq!(result.gap(2), 48.0);
+            assert_eq!(result.gap(3), 26.0);
         }
 
         #[test]
         fn block_depths_spacing_10_separates_the_roots_of_each_level_by_its_side() {
             // 入れ子 3 段 (hq level 2 side 52、dev level 1 side 30、design level 0 side 8)、spacing_horizontal = 10、ext = 66。
-            // 根の余白の差: hq の根 2 に 52 − 10 = 42、dev の根 3 に 30 − 10 = 20、design の根 4 は 8 < 10 なので足さない。
-            // x(2) = 0 + 66 + 42 = 108、x(3) = 108 + 66 + 20 = 194、x(4) = 194 + 66 = 260、x(5) = x(6) = 326。
-            // 告知 7 は dev の出口: frame_right(dev) = (326 + 56) + 30 = 412、x(7) ≥ 412 + 10 = 422。
-            // どの根も親の本体の右の端から、その箱の side 以上離れる (design の根 4 は 260 − 250 = 10 ≥ 8)
+            // 根の余白の差 (side + 28 − 10): hq の根 2 に 70、dev の根 3 に 48、design の根 4 に 26。
+            // x(2) = 0 + 66 + 70 = 136、x(3) = 136 + 66 + 48 = 250、x(4) = 250 + 66 + 26 = 342、x(5) = x(6) = 408。
+            // 告知 7 は dev の出口: frame_right(dev) = (408 + 56) + 30 = 494、x(7) ≥ 494 + 10 = 504。
+            // どの枠の左の辺 (根の左の端 − side) も、親の本体の右の端から 28 離れる
             let graph = three_levels_graph();
             let frames = frames_of(
                 &graph,
@@ -2401,16 +2444,17 @@ mod tests {
                 ],
             );
             let result = depths_with(graph, frames, with_spacing(10.0));
-            assert_eq!(result.x(2), 108.0);
-            assert_eq!(result.x(3), 194.0);
-            assert_eq!(result.x(4), 260.0);
-            assert_eq!(result.x(5), 326.0);
-            assert_eq!(result.frame_right("dev"), 412.0);
-            assert_eq!(result.x(7), 422.0);
+            assert_eq!(result.x(2), 136.0);
+            assert_eq!(result.x(3), 250.0);
+            assert_eq!(result.x(4), 342.0);
+            assert_eq!(result.x(5), 408.0);
+            assert_eq!(result.frame_right("dev"), 494.0);
+            assert_eq!(result.x(7), 504.0);
             for (group, root, parent) in [("hq", 2, 1), ("dev", 3, 2), ("design", 4, 3)] {
                 let level = result.input.blocks.blocks[result.input.block(group)].level;
-                assert!(
-                    result.x(root) - (result.x(parent) + 56.0) >= frame_padding(level).side,
+                assert_eq!(
+                    result.x(root) - frame_padding(level).side - (result.x(parent) + 56.0),
+                    28.0,
                     "{group} の根 {root}"
                 );
             }
@@ -2419,9 +2463,9 @@ mod tests {
         #[test]
         fn block_depths_fallback_of_example_3_keeps_its_old_depth() {
             // 例 3: 告知 5 は後戻りし (fallbacks)、配置の木の親はルート 1。出口の制約は足さないので planned_x は旧と同じ:
-            // x(2) = 136、x(3) = 272、x(5) = 408、x(4) = max(272、5 の 408 + 136) = 544。閉路はない (誤りを返さない)。
-            // gap は配置の木の親の右の端から測る: gap(5) = 408 − (0 + 136) = 272 (旧は L0 の親 3 から測って 0)。
-            // frame_right(design) = (544 + 56) + 8 = 608
+            // x(2) = 108、x(3) = 216、x(5) = 324、x(4) = max(216、5 の 324 + 108) = 432。閉路はない (誤りを返さない)。
+            // gap は配置の木の親の右の端から測る: gap(5) = 324 − (0 + 108) = 216 (旧は L0 の親 3 から測って 0)。
+            // frame_right(design) = (432 + 56) + 8 = 496
             let (graph, frames) = example3();
             let expected_x = old_planned_x(&graph, &LAYOUT_DEFAULTS);
             let result = depths(graph, frames);
@@ -2435,21 +2479,21 @@ mod tests {
                 sorted_bits(&result.plan.planned_x),
                 sorted_bits(&expected_x)
             );
-            assert_eq!(result.x(5), 408.0);
-            assert_eq!(result.x(4), 544.0);
-            assert_eq!(result.gap(5), 272.0);
-            assert_eq!(result.gap(4), 272.0);
-            assert_eq!(result.frame_right("design"), 608.0);
-            assert_eq!(result.start("design"), 136.0);
+            assert_eq!(result.x(5), 324.0);
+            assert_eq!(result.x(4), 432.0);
+            assert_eq!(result.gap(5), 216.0);
+            assert_eq!(result.gap(4), 216.0);
+            assert_eq!(result.frame_right("design"), 496.0);
+            assert_eq!(result.start("design"), 108.0);
         }
 
         #[test]
         fn block_depths_review_b_1_has_no_cycle_after_the_fallback() {
             // B-1 の入力: 1 root / 2 設計 %design (3 画面、4 API) / 5 告知 / 6 運用 %ops (7 監視、8 手順) / 9 連絡。
             // 画面 --> 告知 --> 手順、監視 --> 連絡 --> API。告知は design の出口、連絡は後戻り。
-            // x(2) = x(6) = 136、x(3) = x(7) = 272、x(9) = 408、x(4) = max(272、408 + 136) = 544。
-            // frame_right(design) = (544 + 56) + 8 = 608。x(5) ≥ 608 + 80 = 688。x(8) = max(6 の 272、告知の 688 + 136) = 824。
-            // frame_right(ops) = (824 + 56) + 8 = 888。gap(9) = 408 − 136 = 272 (親はルート)
+            // x(2) = x(6) = 108、x(3) = x(7) = 216、x(9) = 324、x(4) = max(216、324 + 108) = 432。
+            // frame_right(design) = (432 + 56) + 8 = 496。x(5) ≥ 496 + 52 = 548。x(8) = max(6 の 216、告知の 548 + 108) = 656。
+            // frame_right(ops) = (656 + 56) + 8 = 720。gap(9) = 324 − 108 = 216 (親はルート)
             let graph = graph_of(
                 9,
                 &[
@@ -2482,13 +2526,13 @@ mod tests {
             let design = result.input.block("design");
             assert_eq!(result.input.exits(), vec![(Slot::Node(5), design)]);
             assert_eq!(result.input.tree.fallbacks, vec![Slot::Node(9)]);
-            assert_eq!(result.x(9), 408.0);
-            assert_eq!(result.x(4), 544.0);
-            assert_eq!(result.frame_right("design"), 608.0);
-            assert_eq!(result.x(5), 688.0);
-            assert_eq!(result.x(8), 824.0);
-            assert_eq!(result.frame_right("ops"), 888.0);
-            assert_eq!(result.gap(9), 272.0);
+            assert_eq!(result.x(9), 324.0);
+            assert_eq!(result.x(4), 432.0);
+            assert_eq!(result.frame_right("design"), 496.0);
+            assert_eq!(result.x(5), 548.0);
+            assert_eq!(result.x(8), 656.0);
+            assert_eq!(result.frame_right("ops"), 720.0);
+            assert_eq!(result.gap(9), 216.0);
             assert_eq!(result.gap(5), 0.0);
         }
 
@@ -2496,9 +2540,10 @@ mod tests {
         fn block_depths_fallback_under_a_joint_measures_from_the_block_start() {
             // B-2 の入力: 1 root / 2 設計 %team %design (3 画面 (4 下書き)、5 API) / 6 付録 / 7 告知 %team。画面 --> 告知 --> API。
             // 告知は後戻りし、team の中の木は Joint(team) の子に [Block(design), 告知]。
-            // x(2) = 136、x(3) = 272、x(4) = x(7) = 408、x(5) = max(272、408 + 136) = 544。
-            // start(team) = 0 + 136 = 136。Joint の子の design と告知は team の start から: start(design) = 136、gap(7) = 408 − 136 = 272。
-            // frame_right(design) = (544 + 56) + 8 = 608、frame_right(team) = 600 + 30 = 630
+            // team の左の辺を親から 28 離すので、根 2 は 108 + (30 + 28 − 52) = 114。x(3) = 222、x(4) = x(7) = 330、
+            // x(5) = max(222、330 + 108) = 438。start(team) = 0 + 108 = 108。Joint の子の design と告知は team の start から:
+            // start(design) = 108、gap(2) = 114 − 108 = 6、gap(7) = 330 − 108 = 222。
+            // frame_right(design) = (438 + 56) + 8 = 502、frame_right(team) = 494 + 30 = 524
             let graph = graph_of(
                 7,
                 &[(1, 2), (2, 3), (3, 4), (2, 5), (1, 6), (1, 7)],
@@ -2516,14 +2561,14 @@ mod tests {
             let team = result.input.block("team");
             assert_eq!(result.input.tree.fallbacks, vec![Slot::Node(7)]);
             assert_eq!(result.input.tree.inner[team].0, Slot::Joint(team));
-            assert_eq!(result.x(7), 408.0);
-            assert_eq!(result.x(5), 544.0);
-            assert_eq!(result.start("team"), 136.0);
-            assert_eq!(result.start("design"), 136.0);
-            assert_eq!(result.gap(7), 272.0);
-            assert_eq!(result.gap(2), 0.0);
-            assert_eq!(result.frame_right("design"), 608.0);
-            assert_eq!(result.frame_right("team"), 630.0);
+            assert_eq!(result.x(7), 330.0);
+            assert_eq!(result.x(5), 438.0);
+            assert_eq!(result.start("team"), 108.0);
+            assert_eq!(result.start("design"), 108.0);
+            assert_eq!(result.gap(7), 222.0);
+            assert_eq!(result.gap(2), 6.0);
+            assert_eq!(result.frame_right("design"), 502.0);
+            assert_eq!(result.frame_right("team"), 524.0);
         }
 
         #[test]
@@ -2564,7 +2609,7 @@ mod tests {
         #[test]
         fn block_depths_frame_containing_the_root() {
             // 全部のノードが 1 つのグループ (level 0)。配置の木の根は Block(all) で親がない。出口はないので planned_x は旧と同じ。
-            // frame_right(all) = (408 + 56) + 8 = 472
+            // frame_right(all) = (324 + 56) + 8 = 388
             // 親のない箱の start は 0 で、その中の根 1 の gap は planned_x − 0 (旧と同じ。段 3 の実装で決めた)
             let graph = nested();
             let entries: Vec<(u32, &[&str])> = (1..=9).map(|id| (id, &["all"][..])).collect();
@@ -2577,7 +2622,7 @@ mod tests {
                 sorted_bits(&result.plan.planned_x),
                 sorted_bits(&expected_x)
             );
-            assert_eq!(result.frame_right("all"), 472.0);
+            assert_eq!(result.frame_right("all"), 388.0);
             assert_eq!(result.start("all"), 0.0);
             assert_eq!(result.gap(1), result.x(1));
             assert_eq!(result.gap(2), 0.0);
@@ -2587,7 +2632,7 @@ mod tests {
         fn block_depths_many_exits_share_one_virtual_point() {
             // A-5 の入力を N で: 1 root / 2 設計 %design / 3..=N+2 項目k (設計の子) / N+3..=2N+2 告知k (項目k --> 告知k)。
             // 告知はすべて design の出口の子。仮の点が 1 つなので足す辺は「メンバー N + 1 本 + 出口 N 本」で、N × N にならない。
-            // x(項目) = 272、frame_right(design) = 272 + 56 + 8 = 336、x(告知) = 416。
+            // x(項目) = 216、frame_right(design) = 216 + 56 + 8 = 280、x(告知) = 332。
             // TODO(spec): 辺の数そのものは DepthPlan に出ないので、block_depths だけの時間 (debug で 1 秒以内) で見る。
             // N = 5000 で掛け算なら 2500 万の辺になり 1 秒に収まらない見込み
             let count = 5000u32;
@@ -2612,9 +2657,9 @@ mod tests {
             let elapsed = begin.elapsed();
             assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
             check_plan(&input, &plan);
-            assert_eq!(plan.blocks[input.block("design")].frame_right, 336.0);
+            assert_eq!(plan.blocks[input.block("design")].frame_right, 280.0);
             for &notice in &notices {
-                assert_eq!(plan.planned_x[&notice], 416.0);
+                assert_eq!(plan.planned_x[&notice], 332.0);
                 assert_eq!(plan.gap_of[&notice], 0.0);
             }
         }
@@ -2622,8 +2667,8 @@ mod tests {
         #[test]
         fn block_depths_deep_tree_does_not_overflow_the_stack() {
             // 深さ 20000 の 1 本の木 (1 → 2 → … → 20000)。f = {10, 11} (level 0)。12 は f の出口の子。1 MiB のスタックで回す。
-            // x(k) = (k − 1) × 136 (k ≤ 11): x(10) = 1224、x(11) = 1360。frame_right(f) = 1360 + 56 + 8 = 1424。
-            // x(12) = 1424 + 80 = 1504 (旧は 1496)。以降 136 ずつ: x(20000) = 1504 + (20000 − 12) × 136 = 2719872
+            // x(k) = (k − 1) × 108 (k ≤ 11): x(10) = 972、x(11) = 1080。frame_right(f) = 1080 + 56 + 8 = 1144。
+            // x(12) = 1144 + 52 = 1196 (旧は 1188)。以降 108 ずつ: x(20000) = 1196 + (20000 − 12) × 108 = 2159900
             let length = 20_000u32;
             let result = std::thread::Builder::new()
                 .stack_size(1 << 20)
@@ -2643,18 +2688,18 @@ mod tests {
                 .unwrap()
                 .join()
                 .unwrap();
-            assert_eq!(result, (1, 1424.0, 1504.0, 2_719_872.0, 0.0));
+            assert_eq!(result, (1, 1144.0, 1196.0, 2_159_900.0, 0.0));
         }
 
         #[test]
         fn block_depths_deep_nesting_does_not_overflow_the_stack() {
             // 同じ 2 つのメンバー (3、4) の枠 2000 個は 1 本の鎖に入れ子になる (段 1、段 2)。各箱の中の木の根は 1 つ内側の Block。
             // 5 はいちばん外側の箱の出口の子。1 MiB のスタックで回す。
-            // start はどれも x(2) + ext(2) = 272 (いちばん外側の親は 2、ほかは包む箱の中の根。B-5)。
+            // start はどれも x(2) + ext(2) = 216 (いちばん外側の親は 2、ほかは包む箱の中の根)。
             // いちばん外側の side は 8 + 1999 × 22 = 43986 で spacing_horizontal より大きいので、根 3 は親の本体の右の端から
-            // side 以上離れる。5 は frame_right(いちばん外側) + 80 以上
-            // 根 3 は 2000 個の箱の根。足す差は箱ごとではなく、いちばん大きいもの (いちばん外側の side − spacing_horizontal) だけ
-            // (段 3 の実装で決めた。試作と同じ) なので、根 3 は親の本体の右の端からちょうど side 離れる
+            // side + 28 以上離れる。5 は frame_right(いちばん外側) + 52 以上
+            // 根 3 は 2000 個の箱の根。足す差は箱ごとではなく、いちばん大きいもの (いちばん外側の side + 28 − spacing_horizontal) だけ
+            // なので、根 3 は親の本体の右の端からちょうど side + 28 離れる
             let count = 2000u32;
             let result = std::thread::Builder::new()
                 .stack_size(1 << 20)
@@ -2682,13 +2727,13 @@ mod tests {
                     let outermost = (0..blocks.len())
                         .find(|&index| blocks[index].level == count - 1)
                         .unwrap();
-                    let starts_equal = result.plan.blocks.iter().all(|depth| depth.start == 272.0);
+                    let starts_equal = result.plan.blocks.iter().all(|depth| depth.start == 216.0);
                     (
                         blocks.len(),
                         starts_equal,
                         result.x(3) - (result.x(2) + 56.0),
                         frame_padding(count - 1).side,
-                        result.x(5) - (result.plan.blocks[outermost].frame_right + 80.0),
+                        result.x(5) - (result.plan.blocks[outermost].frame_right + 52.0),
                         result.input.exits(),
                         outermost,
                     )
@@ -2700,7 +2745,7 @@ mod tests {
             assert_eq!(len, count as usize);
             assert!(starts_equal);
             assert_eq!(side, 43986.0);
-            assert_eq!(root_offset, side);
+            assert_eq!(root_offset, side + 28.0);
             assert!(exit_offset >= 0.0);
             assert_eq!(exits, vec![(Slot::Node(5), outermost)]);
         }
@@ -2716,10 +2761,10 @@ mod tests {
     //     extra_spacing は layout_graph_with_extra_spacing と同じ意味 (上のノード、下のノードの順で受け、足す値を返す)。
     //     段 5 は loose の枠だけの between を渡す (設計の段 5 の 5)。このテストは値を返す関数を直に渡す。
     // 入力は段 1〜3 の本物の関数 (project、compute_frames、layout_children_of、frame_blocks) で作り、段 2、段 3 は入口の中で呼ばれる。
-    // 数値の約束: ノードは幅 40、高さ 20。既定の options (padding_x 8、spacing_horizontal 80、spacing_vertical 5、
-    //     線の太さ 1 + 3 / 2^depth) で本体 = 56、ext = 136。depth はルートが 1 (VisibleNode.depth)。
+    // 数値の約束: ノードは幅 40、高さ 20。既定の options (padding_x 8、spacing_horizontal 52、spacing_vertical 5、
+    //     線の太さ 1 + 3 / 2^depth) で本体 = 56、ext = 108。depth はルートが 1 (VisibleNode.depth)。
     //     depth 2 の線は 1.75、depth 3 は 1.375。同じ親の兄弟の spacing は 5 + 線の太さ (上のノードの depth)。
-    //     frame_padding(level) は四辺とも 8 + 22 × level、LABEL_HEIGHT は 14。
+    //     frame_padding(level) は下が 14 + 22 × level、ほかの三辺が 8 + 22 × level、LABEL_HEIGHT は 14。
     // 不変条件は design.md の 3 章の定義 (許容 0.5、「重なる」は x と y の重なりの幅がどちらも 0.5 を超える、枠の矩形は outline を上へ
     // LABEL_HEIGHT 広げたもの) で check_invariants が確かめる。箱にした枠は 0 を assert し、loose の枠が関わるものは数えて返すだけ。
     mod framed {
@@ -2737,6 +2782,7 @@ mod tests {
         };
         use crate::layout::placement::{Slot, placement_tree};
         use crate::layout::project::{VisibleEdgeKind, VisibleGraph, project};
+        use crate::layout::push::Floors;
         use crate::types::{
             GroupDef, LayoutError, LayoutInput, LayoutInputEdge, LayoutInputNode,
             LayoutInputRelation, Rect, RelationKind,
@@ -3134,7 +3180,6 @@ mod tests {
 
         type ResultBits = (
             Vec<(u32, [u64; 4], u64, Option<u32>)>,
-            Vec<([u64; 2], [u64; 2], bool)>,
             [u64; 4],
             Vec<(u32, u64)>,
             Vec<(u32, [u64; 2])>,
@@ -3162,17 +3207,6 @@ mod tests {
                             rect_bits(&placed.rect),
                             placed.gap.to_bits(),
                             placed.layout_parent,
-                        )
-                    })
-                    .collect(),
-                result
-                    .edges
-                    .iter()
-                    .map(|edge| {
-                        (
-                            [edge.source[0].to_bits(), edge.source[1].to_bits()],
-                            [edge.target[0].to_bits(), edge.target[1].to_bits()],
-                            edge.is_layout_link,
                         )
                     })
                     .collect(),
@@ -3457,62 +3491,62 @@ mod tests {
         #[test]
         fn layout_graph_framed_puts_the_announcement_of_loose_example_1_right_of_the_frame() {
             // 例 1: 告知 5 は copy の箱の出口の子で、枠の右の外 (Q2-c)。
-            // 深さの方向 (段 3): 3 と 4 は 272、copy の枠の右の辺は 272 + 56 + 8 = 336、告知は 336 + 80 = 416。
+            // 深さの方向: 3 と 4 は 216、copy の枠の右の辺は 216 + 56 + 8 = 280、告知は 280 + 52 = 332。
             // 兄弟の方向: copy の中の木は Joint(copy) の子に [3, 4]。spacing(3, 4) は base 5 (どちらも親は Joint(copy)) +
             // 線の太さ (3 の depth 3) 1.375 = 6.375 で、中心は ±(10 + 3.1875) = ±13.1875。中身の外接は ±23.1875。
-            // 箱は上へ 8 + 14、下へ 8 広げて [-45.1875, 31.1875] (大きさ 76.375)。外側の木は 1 → 2 → 箱 → 5 の 1 つの子の鎖なので
-            // 中心はどれも 0、箱の範囲は ±38.1875 で、中の木を -38.1875 − (-45.1875) = 7 ずらす。
-            // よって 3 の矩形の上端は -13.1875 + 7 − 10 = -16.1875、4 は 13.1875 + 7 − 10 = 10.1875、告知は -10。
-            // copy の outline は x 264 (= 272 − 8)、y -24.1875 (= -16.1875 − 8)、幅 72 (= 56 + 16)、高さ 46.375 + 16 = 62.375
+            // 箱は上へ 8 + 14、下へ 14 広げて [-45.1875, 37.1875] (大きさ 82.375)。外側の木は 1 → 2 → 箱 → 5 の 1 つの子の鎖なので
+            // 中心はどれも 0、箱の範囲は ±41.1875 で、中の木を -41.1875 − (-45.1875) = 4 ずらす。
+            // よって 3 の矩形の上端は -13.1875 + 4 − 10 = -19.1875、4 は 13.1875 + 4 − 10 = 7.1875、告知は -10。
+            // copy の outline は x 208 (= 216 − 8)、y -27.1875 (= -19.1875 − 8)、幅 72 (= 56 + 16)、高さ 46.375 + 8 + 14 = 68.375
             let case = example1_with(LAYOUT_DEFAULTS);
             let result = check_boxed("例 1", &case);
             let rects = rects_of(&result);
-            assert_eq!((rects[&3].x, rects[&3].y), (272.0, -16.1875));
-            assert_eq!((rects[&4].x, rects[&4].y), (272.0, 10.1875));
-            assert_eq!((rects[&5].x, rects[&5].y), (416.0, -10.0));
+            assert_eq!((rects[&3].x, rects[&3].y), (216.0, -19.1875));
+            assert_eq!((rects[&4].x, rects[&4].y), (216.0, 7.1875));
+            assert_eq!((rects[&5].x, rects[&5].y), (332.0, -10.0));
             let copy = outline(&case, &result, case.frame("copy"));
             assert_eq!(
                 copy,
                 Rect {
-                    x: 264.0,
-                    y: -24.1875,
+                    x: 208.0,
+                    y: -27.1875,
                     width: 72.0,
-                    height: 62.375
+                    height: 68.375
                 }
             );
-            assert!(rects[&5].x >= right(&copy) + 80.0);
+            assert!(rects[&5].x >= right(&copy) + 52.0);
             assert!(!overlaps(&labeled(copy), &rects[&5]));
         }
 
         #[test]
         fn layout_graph_framed_puts_the_release_of_loose_example_2_right_of_the_frame() {
-            // 例 2: 本番反映 6 は security の箱の出口の子で、枠の右の外 (Q2-c)。深さの方向は例 1 と同じ形 (4、5 は 272、6 は 416)。
-            // security の中の木は Joint の子に [4, 5] で、spacing(4, 5) = 5 + 1.375 (4 の depth 3) = 6.375。箱は例 1 と同じ大きさ 76.375、
+            // 例 2: 本番反映 6 は security の箱の出口の子で、枠の右の外 (Q2-c)。深さの方向は例 1 と同じ形 (4、5 は 216、6 は 332)。
+            // security の中の木は Joint の子に [4, 5] で、spacing(4, 5) = 5 + 1.375 (4 の depth 3) = 6.375。箱は例 1 と同じ大きさ 82.375、
             // 中の木の上端は -45.1875。外側の木は 2 → [3, Block(security)]。spacing(3, 箱) は下の側を最初の根 4 に置き換えて
             // base 5 (3 と箱の配置の木の親はどちらも 2) + 1.375 (3 の depth 3) = 6.375。
-            // 中心の間は 10 + 6.375 + 38.1875 = 54.5625。2 (0) は 3 の上端 c − 10 と箱の下端 c + 54.5625 + 38.1875 の中点なので
-            // c = -41.375、箱の中心は 13.1875、箱の範囲は [-25, 51.375]。中の木を -25 − (-45.1875) = 20.1875 ずらす。
-            // よって 3 の上端は -51.375、4 は -13.1875 + 20.1875 − 10 = -3、5 は 13.1875 + 20.1875 − 10 = 23.375、6 は 3.1875。
-            // security の outline は x 264、y -11、幅 72、高さ (23.375 + 20 − (-3)) + 16 = 62.375。上のラベルの行の上端は -25 で、
-            // 3 の下端 -31.375 との間が spacing 6.375
+            // 中心の間は 10 + 6.375 + 41.1875 = 57.5625。2 (0) は 3 の上端 c − 10 と箱の下端 c + 57.5625 + 41.1875 の中点なので
+            // c = -44.375、箱の中心は 13.1875、箱の範囲は [-28, 54.375]。中の木を -28 − (-45.1875) = 17.1875 ずらす。
+            // よって 3 の上端は -54.375、4 は -13.1875 + 17.1875 − 10 = -6、5 は 13.1875 + 17.1875 − 10 = 20.375、6 は 3.1875。
+            // security の outline は x 208、y -14、幅 72、高さ (20.375 + 20 − (-6)) + 8 + 14 = 68.375。上のラベルの行の上端は -28 で、
+            // 3 の下端 -34.375 との間が spacing 6.375
             let case = example2();
             let result = check_boxed("例 2", &case);
             let rects = rects_of(&result);
-            assert_eq!((rects[&3].x, rects[&3].y), (272.0, -51.375));
-            assert_eq!((rects[&4].x, rects[&4].y), (272.0, -3.0));
-            assert_eq!((rects[&5].x, rects[&5].y), (272.0, 23.375));
-            assert_eq!((rects[&6].x, rects[&6].y), (416.0, 3.1875));
+            assert_eq!((rects[&3].x, rects[&3].y), (216.0, -54.375));
+            assert_eq!((rects[&4].x, rects[&4].y), (216.0, -6.0));
+            assert_eq!((rects[&5].x, rects[&5].y), (216.0, 20.375));
+            assert_eq!((rects[&6].x, rects[&6].y), (332.0, 3.1875));
             let security = outline(&case, &result, case.frame("security"));
             assert_eq!(
                 security,
                 Rect {
-                    x: 264.0,
-                    y: -11.0,
+                    x: 208.0,
+                    y: -14.0,
                     width: 72.0,
-                    height: 62.375
+                    height: 68.375
                 }
             );
-            assert!(rects[&6].x >= right(&security) + 80.0);
+            assert!(rects[&6].x >= right(&security) + 52.0);
             assert_eq!(labeled(security).y - bottom(&rects[&3]), 6.375);
         }
 
@@ -3520,18 +3554,18 @@ mod tests {
         fn layout_graph_framed_notation_puts_build_right_of_design_and_verification_right_of_build()
         {
             // notation_like (Q3-b): build (b) の箱は design (d) の箱の出口の単位で、d の枠の右。検証 14 は b の箱の出口の子で、b の枠の右。
-            // 深さの方向 (段 3): d の枠の右の辺 336、実装 6 は 336 + 80 = 416 で、b の枠の左の辺は 416 − 8 = 408 (d の右の辺より 72 右)。
-            // 検証は b の枠の右の辺 + 80 以上。d と b はメンバーが交わらないので重ならない (I2)
+            // 深さの方向: d の枠の右の辺 280、実装 6 は 280 + 52 = 332 で、b の枠の左の辺は 332 − 8 = 324 (d の右の辺より 44 右)。
+            // 検証は b の枠の右の辺 + 52 以上。d と b はメンバーが交わらないので重ならない (I2)
             let case = notation_like();
             let result = check_boxed("notation_like", &case);
             let rects = rects_of(&result);
             let design = outline(&case, &result, case.frame("d"));
             let build = outline(&case, &result, case.frame("b"));
-            assert_eq!(right(&design), 336.0);
-            assert_eq!(rects[&6].x, 416.0);
-            assert_eq!(build.x, 408.0);
-            assert!(build.x >= right(&design) + 72.0);
-            assert!(rects[&14].x >= right(&build) + 80.0);
+            assert_eq!(right(&design), 280.0);
+            assert_eq!(rects[&6].x, 332.0);
+            assert_eq!(build.x, 324.0);
+            assert!(build.x >= right(&design) + 44.0);
+            assert!(rects[&14].x >= right(&build) + 52.0);
             assert!(rects[&15].x > right(&rects[&14]) && rects[&16].x > right(&rects[&14]));
             assert!(!overlaps(&labeled(design), &labeled(build)));
         }
@@ -3804,17 +3838,17 @@ mod tests {
         #[test]
         fn layout_graph_framed_fallback_of_example_3_sits_below_the_frame() {
             // 例 3: 告知 5 は出口にすると閉路なので後戻りし、ルートの子の並びの末尾 (段 2)。design の枠は箱で、告知は枠の下の行。
-            // 深さの方向 (段 3) は旧と同じで、告知は 408 (画面 272 + 136)、API は 544 (告知 408 + 136)。
+            // 深さの方向は枠がないときと同じで、告知は 324 (画面 216 + 108)、API は 432 (告知 324 + 108)。
             // 外側の木は 1 → [Block(design), 5] なので、告知の上端は design の枠 (ラベルの行を含む箱) の下端より下
             let case = example3();
             let result = check_boxed("例 3", &case);
             let rects = rects_of(&result);
-            assert_eq!(rects[&5].x, 408.0);
-            assert_eq!(rects[&4].x, 544.0);
+            assert_eq!(rects[&5].x, 324.0);
+            assert_eq!(rects[&4].x, 432.0);
             let design = outline(&case, &result, case.frame("design"));
             assert!(rects[&5].y >= bottom(&design) - 0.5);
-            assert!(rects[&5].x >= right(&rects[&3]) + 80.0 - 0.5);
-            assert!(rects[&4].x >= right(&rects[&5]) + 80.0 - 0.5);
+            assert!(rects[&5].x >= right(&rects[&3]) + 52.0 - 0.5);
+            assert!(rects[&4].x >= right(&rects[&5]) + 52.0 - 0.5);
         }
 
         #[test]
@@ -3951,6 +3985,7 @@ mod tests {
                 &case.blocks,
                 &case.frames,
                 &layout_predecessors(&case.graph, &LAYOUT_DEFAULTS),
+                &Floors::default(),
             )
             .unwrap();
             let mut planned: Vec<(u32, u64)> = result
@@ -3981,7 +4016,7 @@ mod tests {
                 .map(|node| {
                     let gap = depths.gap_of[&node.id];
                     assert_eq!(result.nodes[&node.id].gap.to_bits(), gap.to_bits());
-                    (node.id, [node.height.to_bits(), (gap + 136.0).to_bits()])
+                    (node.id, [node.height.to_bits(), (gap + 108.0).to_bits()])
                 })
                 .collect();
             expected_sizes.sort_unstable();

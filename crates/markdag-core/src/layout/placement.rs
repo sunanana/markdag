@@ -2091,9 +2091,9 @@ mod tests {
     //     Placed は flextree の Placed (id、x は兄弟の方向の中心、y は深さの方向の上端、x_size、y_size)。実のノードだけを返す。
     // 入力は段 1〜3 の本物の関数 (compute_frames、frame_blocks、placement_tree、block_depths) で作る。node_size は
     // layout_graph_with_extra_spacing と同じ形 ([高さ, gap + ext]) を段 3 の gap_of で組む。
-    // 数値の約束: ノードは幅 40、高さ 20。既定の options で本体 = 40 + 8 × 2 = 56、ext = 56 + 80 = 136。
-    //     frame_padding(level) は四辺とも 8 + 22 × level、LABEL_HEIGHT は 14。
-    //     箱の兄弟の方向の大きさ = 中身 (メンバーの矩形と内側の箱) の外接 + top + LABEL_HEIGHT + bottom (level 0 なら外接 + 30)。
+    // 数値の約束: ノードは幅 40、高さ 20。既定の options で本体 = 40 + 8 × 2 = 56、ext = 56 + 52 = 108。
+    //     frame_padding(level) は下が 14 + 22 × level、ほかの三辺が 8 + 22 × level、LABEL_HEIGHT は 14。
+    //     箱の兄弟の方向の大きさ = 中身 (メンバーの矩形と内側の箱) の外接 + top + LABEL_HEIGHT + bottom (level 0 なら外接 + 36)。
     //     spacing は、断らなければ定数 SPACING (10)。
     // 箱の深さの方向の大きさ (frame_right + spacing_horizontal − start) は、段 3 が BlockDepth.end で渡す (段 4 の実装で決めた)。
     // 箱の大きさは出力に出ないので、深さの方向は「上端 + gap が planned_x」(check_placed) だけを求める
@@ -2110,6 +2110,7 @@ mod tests {
         };
         use crate::layout::placement::{PlacementTree, Slot, layout_placement, placement_tree};
         use crate::layout::project::{VisibleGraph, project};
+        use crate::layout::push::Floors;
         use crate::types::{
             GroupDef, LayoutError, LayoutInput, LayoutInputEdge, LayoutInputNode,
             LayoutInputRelation, RelationKind,
@@ -2133,11 +2134,18 @@ mod tests {
             let blocks = frame_blocks(&graph, &frames, &children_of);
             let predecessors = layout_predecessors(&graph, &LAYOUT_DEFAULTS);
             let tree = placement_tree(&graph, &children_of, &frames, &blocks, &predecessors);
-            let depths =
-                match block_depths(&graph, &options, &tree, &blocks, &frames, &predecessors) {
-                    Ok(depths) => depths,
-                    Err(error) => panic!("block_depths が誤りを返した: {}", error.message),
-                };
+            let depths = match block_depths(
+                &graph,
+                &options,
+                &tree,
+                &blocks,
+                &frames,
+                &predecessors,
+                &Floors::default(),
+            ) {
+                Ok(depths) => depths,
+                Err(error) => panic!("block_depths が誤りを返した: {}", error.message),
+            };
             let node_size: IndexMap<u32, [f64; 2]> = graph
                 .nodes
                 .iter()
@@ -2426,16 +2434,16 @@ mod tests {
         fn layout_placement_box_of_loose_example_1_covers_members_padding_and_label() {
             // 例 1: 外側の木は 1 → 2 → Block(copy) → 5 (告知)。copy の中の木は Joint(copy) の子に [3, 4]。
             // 中の木: 3 と 4 (高さ 20) の中心の間は 10 + 10 + SPACING 10 = 30 で、Joint (0) の下に -15 と 15。
-            // 中身の外接は [-25, 25]。箱は上へ top 8 + LABEL_HEIGHT 14、下へ bottom 8 広げて [-47, 33] (大きさ 80)。
-            // 外側の木は 1 つの子の鎖なので、1、2、箱、5 の中心はどれも 0。箱の範囲は [-40, 40] で、中の木を -40 − (-47) = 7 ずらす。
-            // よって 3 は -15 + 7 = -8、4 は 15 + 7 = 22、5 は 0。
-            // 深さの方向 (段 3): 2 は 136、箱の start 272 (3 と 4 は Joint の下で 272)、告知は frame_right 336 + 80 = 416
+            // 中身の外接は [-25, 25]。箱は上へ top 8 + LABEL_HEIGHT 14、下へ bottom 14 広げて [-47, 39] (大きさ 86)。
+            // 外側の木は 1 つの子の鎖なので、1、2、箱、5 の中心はどれも 0。箱の範囲は [-43, 43] で、中の木を -43 − (-47) = 4 ずらす。
+            // よって 3 は -15 + 4 = -11、4 は 15 + 4 = 19、5 は 0。
+            // 深さの方向: 2 は 108、箱の start 216 (3 と 4 は Joint の下で 216)、告知は frame_right 280 + 52 = 332
             let graph = example1_graph();
             let frames = frames_of(&graph, &["copy"], &[(3, &["copy"]), (4, &["copy"])]);
             let laid = lay(graph, frames);
             let copy = laid.input.block("copy");
-            assert_eq!(laid.input.depths.blocks[copy].start, 272.0);
-            assert_eq!(laid.input.depths.blocks[copy].frame_right, 336.0);
+            assert_eq!(laid.input.depths.blocks[copy].start, 216.0);
+            assert_eq!(laid.input.depths.blocks[copy].frame_right, 280.0);
             let xs: Vec<(u32, f64, f64)> = (1..=5)
                 .map(|id| (id, laid.at(id).x, laid.at(id).y))
                 .collect();
@@ -2443,24 +2451,24 @@ mod tests {
                 xs,
                 vec![
                     (1, 0.0, 0.0),
-                    (2, 0.0, 136.0),
-                    (3, -8.0, 272.0),
-                    (4, 22.0, 272.0),
-                    (5, 0.0, 416.0)
+                    (2, 0.0, 108.0),
+                    (3, -11.0, 216.0),
+                    (4, 19.0, 216.0),
+                    (5, 0.0, 332.0)
                 ]
             );
             // 箱の上端 (ラベルの行を含む) は、メンバーの上端 − top − LABEL_HEIGHT。下端はメンバーの下端 + bottom
-            assert_eq!(laid.top(3) - 8.0 - 14.0, -40.0);
-            assert_eq!(laid.bottom(4) + 8.0, 40.0);
+            assert_eq!(laid.top(3) - 8.0 - 14.0, -43.0);
+            assert_eq!(laid.bottom(4) + 14.0, 43.0);
         }
 
         #[test]
         fn layout_placement_box_of_loose_example_2_is_separated_from_its_upper_sibling() {
             // 例 2: 外側の木は 2 → [3, Block(security)]、Block(security) → 6 (本番反映)。中の木は Joint の子に [4, 5]。
-            // 箱は例 1 と同じ大きさ 80 で、中の木の上端は -47。3 (20) と箱 (80) の中心の間は 10 + SPACING 10 + 40 = 60。
-            // 親 2 (0) は、3 の上端 c − 10 と箱の下端 c + 60 + 40 の中点なので c = -45。3 は -45、箱の中心は 15、箱の範囲は [-25, 55]。
-            // 中の木を -25 − (-47) = 22 ずらし、4 は -15 + 22 = 7、5 は 15 + 22 = 37。6 は箱の中心 15。
-            // 深さの方向: 3、4、5 は 272、6 は frame_right 336 + 80 = 416
+            // 箱は例 1 と同じ大きさ 86 で、中の木の上端は -47。3 (20) と箱 (86) の中心の間は 10 + SPACING 10 + 43 = 63。
+            // 親 2 (0) は、3 の上端 c − 10 と箱の下端 c + 63 + 43 の中点なので c = -48。3 は -48、箱の中心は 15、箱の範囲は [-28, 58]。
+            // 中の木を -28 − (-47) = 19 ずらし、4 は -15 + 19 = 4、5 は 15 + 19 = 34。6 は箱の中心 15。
+            // 深さの方向: 3、4、5 は 216、6 は frame_right 280 + 52 = 332
             let (graph, frames) = example2();
             let laid = lay(graph, frames);
             let xs: Vec<(u32, f64, f64)> = (1..=6)
@@ -2470,11 +2478,11 @@ mod tests {
                 xs,
                 vec![
                     (1, 0.0, 0.0),
-                    (2, 0.0, 136.0),
-                    (3, -45.0, 272.0),
-                    (4, 7.0, 272.0),
-                    (5, 37.0, 272.0),
-                    (6, 15.0, 416.0)
+                    (2, 0.0, 108.0),
+                    (3, -48.0, 216.0),
+                    (4, 4.0, 216.0),
+                    (5, 34.0, 216.0),
+                    (6, 15.0, 332.0)
                 ]
             );
             // 3 の下端から箱の上端 (4 の上端 − 8 − 14) までが SPACING
@@ -2733,8 +2741,8 @@ mod tests {
         fn layout_placement_deep_tree_does_not_overflow_the_stack() {
             // 深さ 20000 の 1 本の木 (1 → 2 → … → 20000)。f = {10, 11} (境界の入力として 12 はメンバーでない)。
             // 12 は f の出口の子で、その下に 20000 までの鎖が続く。1 MiB のスタックで溢れない。
-            // どれも 1 つの子の鎖なので、兄弟の方向の中心は 0。ただし f の箱 (10 → 11) は大きさ 20 + 8 + 14 + 8 = 50 で中心 0、
-            // 上端 -25 からラベルの行と top の 22 下がメンバーの上端 -3 なので、10 と 11 の中心は 7
+            // どれも 1 つの子の鎖なので、兄弟の方向の中心は 0。ただし f の箱 (10 → 11) は大きさ 20 + 8 + 14 + 14 = 56 で中心 0、
+            // 上端 -28 からラベルの行と top の 22 下がメンバーの上端 -6 なので、10 と 11 の中心は 4
             let length = 20_000u32;
             let result = std::thread::Builder::new()
                 .stack_size(1 << 20)
@@ -2756,14 +2764,14 @@ mod tests {
                 .join()
                 .unwrap();
             assert_eq!(result.0, length as usize);
-            assert_eq!(result.1, vec![(10, 7.0), (11, 7.0)]);
+            assert_eq!(result.1, vec![(10, 4.0), (11, 4.0)]);
         }
 
         #[test]
         fn layout_placement_nested_boxes_keep_the_inner_box_inside_the_outer() {
             // nested-groups: dev (level 1) の中の木は 2 → [Block(frontend), Block(backend)]。
-            // 内側の箱の中身 (メンバーの矩形) は、外側の箱の中身の外接の中にあり、外側の箱の範囲 (中身 ± 30、上はラベルの行も) は
-            // 内側の箱の範囲 (中身 ± 8、上に 14) を含む。兄弟の方向だけを見る (深さの方向は段 3)
+            // 内側の箱の中身 (メンバーの矩形) は、外側の箱の中身の外接の中にあり、外側の箱の範囲 (中身の上 30 とラベルの行、下 36) は
+            // 内側の箱の範囲 (中身の上 8 とラベルの行、下 14) を含む。兄弟の方向だけを見る
             let graph = nested();
             let frames = nested_frames(&graph);
             let laid = lay(graph, frames);
@@ -2782,23 +2790,23 @@ mod tests {
             for inner in [&[3u32, 4, 5][..], &[6, 7, 8]] {
                 let (top, bottom) = span(inner);
                 assert!(dev_top - 30.0 - 14.0 <= top - 8.0 - 14.0 + 1e-9);
-                assert!(bottom + 8.0 <= dev_bottom + 30.0 + 1e-9);
+                assert!(bottom + 14.0 <= dev_bottom + 36.0 + 1e-9);
             }
             // frontend と backend の箱 (ラベルの行を含む) は重ならない: frontend の下端 + SPACING ≤ backend の上端
             let (_, frontend_bottom) = span(&[3, 4, 5]);
             let (backend_top, _) = span(&[6, 7, 8]);
-            assert!(frontend_bottom + 8.0 + SPACING <= backend_top - 8.0 - 14.0 + 1e-9);
+            assert!(frontend_bottom + 14.0 + SPACING <= backend_top - 8.0 - 14.0 + 1e-9);
             // 9 (メンバーでない) は dev の箱の下
-            assert!(dev_bottom + 30.0 + SPACING <= laid.top(9) + 1e-9);
+            assert!(dev_bottom + 36.0 + SPACING <= laid.top(9) + 1e-9);
         }
 
         #[test]
         fn layout_placement_same_members_nest_the_inner_box_at_the_root_of_the_outer() {
             // B-5 の入力 (nested-groups で a と b がどちらも {3, 4, 5}) と、同じメンバーで根が 2 つの箱 (1 の下に 2、3、4。a と b が {2, 3})。
             // a (level 1) の中の木の根は Block(b)。設計の段 4 の手順どおり、a の箱の兄弟の方向の大きさは、中身 (内側の箱 b の枠。
-            // ラベルの行を含む) の外接 + top 30 + LABEL_HEIGHT + bottom 30。b の枠の下端は中身の下端 + 8 なので、
-            // a の箱の下端は中身の下端 + 8 + 30 = + 38。
-            // 枠の outline (frame_outline) は中身 ± 30 で内側の枠を含むので、箱はそれより下へ 8、上へ 22 広い。
+            // ラベルの行を含む) の外接 + top 30 + LABEL_HEIGHT + bottom 36。b の枠の下端は中身の下端 + 14 なので、
+            // a の箱の下端は中身の下端 + 14 + 36 = + 50。
+            // 枠の outline (frame_outline) は中身の上 30、下 36 で内側の枠を含むので、箱はそれより下へ 14、上へ 22 広い。
             // 設計の文のとおりに求める (段 4 の実装で決めた)。
             // 3 の下の 4、5 は b の中の木で SPACING 離れ、6 (メンバーでない) は a の箱の下に SPACING 離れる
             let graph = nested();
@@ -2809,9 +2817,9 @@ mod tests {
             let b = laid.input.block("b");
             assert_eq!(laid.input.tree.inner[a].0, Slot::Block(b));
             assert_eq!(laid.bottom(4) + SPACING, laid.top(5));
-            // 外側の木: 2 → [Block(a), 6]。6 の子 7 は箱の深さの範囲 (start 272 から) に入るので、箱と 7 の輪郭が比べられ、
-            // a の下端 (5 の下端 + 38) + SPACING = 7 の上端。6 は子 7、8 の中点に置かれ、それより下
-            assert_eq!(laid.bottom(5) + 38.0 + SPACING, laid.top(7));
+            // 外側の木: 2 → [Block(a), 6]。6 の子 7 は箱の深さの範囲 (start 216 から) に入るので、箱と 7 の輪郭が比べられ、
+            // a の下端 (5 の下端 + 50) + SPACING = 7 の上端。6 は子 7、8 の中点に置かれ、それより下
+            assert_eq!(laid.bottom(5) + 50.0 + SPACING, laid.top(7));
             assert!(laid.top(6) > laid.top(7));
 
             let graph = graph_of(4, &[(1, 2), (1, 3), (1, 4)], &[], &[]);
@@ -2822,8 +2830,8 @@ mod tests {
             assert_eq!(laid.input.tree.inner[a].0, Slot::Block(b));
             assert!(matches!(laid.input.tree.inner[b].0, Slot::Joint(_)));
             assert_eq!(laid.bottom(2) + SPACING, laid.top(3));
-            // 外側の木: 1 → [Block(a), 4]。a の下端 (3 の下端 + 8 + 30) + SPACING = 4 の上端
-            assert_eq!(laid.bottom(3) + 38.0 + SPACING, laid.top(4));
+            // 外側の木: 1 → [Block(a), 4]。a の下端 (3 の下端 + 14 + 36) + SPACING = 4 の上端
+            assert_eq!(laid.bottom(3) + 50.0 + SPACING, laid.top(4));
         }
     }
 }

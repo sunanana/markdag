@@ -18,7 +18,7 @@ expect:
         tree:実装>フロント: R>L
         tree:実装>バック: R>L
         chain:要件>設計: R>L
-        chain:実装>公開: R>L
+        chain:実装>公開: R>Ls
         join:画面>実装: R>P
         join:API>実装: R>P
-        aggregate:実装: P>L
+        aggregate:実装: P>Ls

@@ -1,0 +1,12 @@
+kind: 正常
+checks: 縦に並べる枠の中で、隣のノードを越えて入る線は、隣のノードの題の上を渡り、間へ下りて、行き先の左から入る。その間だけ 19px に広がる。枠の下は通らない
+spec: [ 出る所と入る所 ]
+decisions: [ U29, U33 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        depends:要件>バック: { out: 右, out_at: 下線, into: 左, into_at: 題, under_target: false }
+    gaps: { フロント → バック: 19, バック → 監視: 5 }

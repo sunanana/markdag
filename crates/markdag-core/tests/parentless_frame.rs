@@ -513,7 +513,9 @@ fn parentless_frame_no_warning_for_frameless_groups_and_descendants() {
 
 #[test]
 fn parentless_frame_value_matching_the_outside_has_no_warning() {
-    // P9-09: LR の図の LR は並びが外と同じで、配置は書かない文書と同じ。warning も出さない
+    // P9-09: LR の図の LR は並びが外と同じで、warning も出さない。書かない文書と違うのは、
+    // 向きを書いた枠の入口の一覧にこの枠が入ることと、枠の入口の側 (左) が 8 から 32 に広がり、
+    // 枠の左の辺が親から間隔の 52 に来ること (メンバーは 52 から 84 へ、32 だけ右へ寄る)
     let shape = U4 {
         app: Some("LR"),
         ..SAMPLE
@@ -524,7 +526,17 @@ fn parentless_frame_value_matching_the_outside_has_no_warning() {
         app: None,
         ..SAMPLE
     };
-    assert_eq!(run(&u4(shape)).result, run(&u4(plain)).result);
+    let (written, unwritten) = (run(&u4(shape)), run(&u4(plain)));
+    assert_eq!(written.result.routing.frame_entries.len(), 1);
+    assert_eq!(unwritten.result.routing.frame_entries, []);
+    for label in ["新機能", "実装", "検索API", "登録API"] {
+        assert_eq!(written.rect(label), unwritten.rect(label), "{label}");
+    }
+    for label in ["一覧画面", "登録画面"] {
+        let (rect, before) = (written.rect(label), unwritten.rect(label));
+        near(rect.x, before.x + 32.0, &format!("{label} の左"));
+        near(rect.y, before.y, &format!("{label} の上"));
+    }
 }
 
 #[test]

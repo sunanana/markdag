@@ -75,6 +75,7 @@ describe('wasm の出す関数 (release)', () => {
             'check_frontmatter',
             'render_document',
             'layout_document',
+            'route_document',
             'project_and_frames',
             'project',
             'toggle_task',

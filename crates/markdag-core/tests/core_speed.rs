@@ -12,25 +12,19 @@ use markdag_core::layout::aggregate::{
     place_after_common_parent,
 };
 use markdag_core::layout::frames::{Frame, FrameBlock, FrameBlocks, compute_frames, frame_blocks};
-use markdag_core::layout::layout::{
-    LAYOUT_DEFAULTS, LayoutOptions, PlacedEdge, PlacedNode, layout_children_of,
-};
-use markdag_core::layout::pipeline::layout_document;
-use markdag_core::layout::project::{
-    VisibleEdge, VisibleEdgeKind, VisibleGraph, VisibleNode, project,
-};
-use markdag_core::layout::ranges::{
-    DirectionRange, EdgeInput, RangeTree, direction_ranges, edges_under_siblings,
-};
+use markdag_core::layout::layout::{LAYOUT_DEFAULTS, LayoutOptions, layout_children_of};
+use markdag_core::layout::pipeline::{LayoutDocumentResult, layout_document};
+use markdag_core::layout::project::project;
+use markdag_core::layout::ranges::{DirectionRange, RangeTree, direction_ranges};
 use markdag_core::model::locator::FrontmatterLocator;
 use markdag_core::model::model::{ModelOptions, build_model, format_diagnostics};
 use markdag_core::model::util::JsValue;
 use markdag_core::parse::{parse_document, parse_yaml};
 use markdag_core::types::{
     Direction, EditOp, EditSourceResult, GraphModel, GroupDef, LayoutInput, LayoutInputEdge,
-    LayoutInputNode, NodeTarget, ParsedDocument, PathStep, Rect,
+    LayoutInputNode, NodeTarget, ParsedDocument, PathStep,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 // 大きさを 4 倍にしたときに許す時間の比
 const LARGEST_RATIO: f64 = 9.0;
@@ -835,46 +829,79 @@ fn field<T: serde::de::DeserializeOwned>(case: &Value, name: &str) -> T {
     serde_json::from_value(case[name].clone()).expect("欄が読める")
 }
 
-// 期待値の一覧にある配置の全部で、答えが同じことを確かめる
-fn assert_same_layouts(expected: &str) {
-    let layouts: Value = serde_json::from_str(expected).expect("配置の一覧が読める");
-    let cases = layouts["cases"].as_array().expect("配置の一覧がある");
+// 配置の答えのうち、図に出るもの: ノードの矩形と向き、枠、図の広さ、線の点の列、合流の点
+fn drawn_result(result: &LayoutDocumentResult) -> Value {
+    let frames = result.frames.iter().map(|laid| {
+        let frame = &laid.frame;
+        json!([frame.group.id, frame.members, frame.level, laid.outline])
+    });
+    let lines = result.routing.lines.iter();
+    let lines = lines.map(|line| json!([line.edge, line.bundle, line.points]));
+    let joins = result.routing.joins.iter().map(|join| join.point);
+    let drawn = json!({
+        "rects": result.rects.iter().collect::<Vec<_>>(),
+        "directions": result.node_directions,
+        "frames": frames.collect::<Vec<_>>(),
+        "bounds": result.routing.bounds,
+        "lines": lines.collect::<Vec<_>>(),
+        "joins": joins.collect::<Vec<_>>(),
+    });
+    // 数の書き方を、記録から読んだものにそろえる
+    serde_json::from_str(&drawn.to_string()).expect("配置が読める")
+}
+
+// 記録してある配置の全部で、答えが同じことを確かめる。計算を速くしたときに、答えが変わっていないかを見るためのもの。
+// 配置の決まりを変えたときは、線と間隔のテストを通してから、MARKDAG_CORE_SPEED_WRITE=1 で書き直す
+fn assert_same_layouts(name: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/core_speed")
+        .join(format!("{name}.json"));
+    let text = std::fs::read_to_string(&path).expect("記録が読める");
+    let mut layouts: Value = serde_json::from_str(&text).expect("記録の JSON");
+    let is_writing = std::env::var("MARKDAG_CORE_SPEED_WRITE").as_deref() == Ok("1");
+    let cases = layouts["cases"].as_array_mut().expect("配置の一覧がある");
     assert!(cases.len() > 20);
-    for case in cases {
+    for case in cases.iter_mut() {
         let groups_of: Vec<(u32, Vec<String>)> = field(case, "groupsOf");
         let laid = layout_document(
             &field::<LayoutInput>(case, "input"),
             &field::<Vec<GroupDef>>(case, "groups"),
-            &groups_of.into_iter().collect::<IndexMap<_, _>>(),
+            &groups_of.into_iter().collect(),
             field::<Option<LayoutOptions>>(case, "options"),
             field::<Option<usize>>(case, "maxPasses"),
         );
-        match laid {
-            Ok(result) => {
-                let text = serde_json::to_string(&result).expect("配置が書ける");
-                let result: Value = serde_json::from_str(&text).expect("配置が読める");
-                assert_eq!(result, case["result"], "{}", case["input"]);
-            }
-            Err(error) => assert_eq!(Value::from(error.message), case["error"], "{case}"),
+        let (key, value) = match laid {
+            Ok(result) => ("result", drawn_result(&result)),
+            Err(error) => ("error", Value::from(error.message)),
+        };
+        if is_writing {
+            case[key] = value;
+        } else {
+            assert_eq!(value, case[key], "{}", case["input"]);
         }
+    }
+    if is_writing {
+        let rows: Vec<String> = cases.iter().map(Value::to_string).collect();
+        let text = format!("{{\"cases\":[\n{}\n]}}\n", rows.join(",\n"));
+        std::fs::write(&path, text).expect("記録を書ける");
     }
 }
 
 #[test]
 fn same_layout_with_nodes_out_of_reach_of_the_root() {
-    assert_same_layouts(include_str!("fixtures/core_speed/unreachable_layouts.json"));
+    assert_same_layouts("unreachable_layouts");
 }
 
 // 入口は負の大きさも受け付けるので、上の辺より下の辺が上にある枠もできる
 #[test]
 fn same_layout_with_negative_sizes() {
-    assert_same_layouts(include_str!("fixtures/core_speed/negative_sizes.json"));
+    assert_same_layouts("negative_sizes");
 }
 
 // 向きを書いた枠 (描く枠と見えない枠、入れ子、箱にできない枠)、合流の点、別の枠の見出しの下を渡る線
 #[test]
 fn same_layout_with_directions() {
-    assert_same_layouts(include_str!("fixtures/core_speed/directed_layouts.json"));
+    assert_same_layouts("directed_layouts");
 }
 
 // 文書の配置。frames は、少なくともできる枠の数
@@ -1607,7 +1634,7 @@ fn speed_directions_of_deeply_nested_frames() {
 // 同じ id のノードが 2 つある入力。図の部品は断らずに受け付けるので、並びの調べ方が変わっても答えは同じでなければならない
 #[test]
 fn same_layout_with_repeated_ids() {
-    assert_same_layouts(include_str!("fixtures/core_speed/repeated_ids.json"));
+    assert_same_layouts("repeated_ids");
 }
 
 fn frame(id: &str, members: &[u32], level: u32, boundary: bool) -> Frame {
@@ -2153,117 +2180,4 @@ fn speed_misspelled_names_with_a_long_shared_start() {
         },
         |parsed| assert!(!model_of(parsed, None).diagnostics.is_empty()),
     );
-}
-
-// 手で作った配置を、公開の関数に直に渡す。始点がとても遠いと、始点からの距離はどの見出しでも同じ値に丸まる。
-// 線が渡る見出しは、それでも重ならない。期待値は、全部の区間と比べて足していく作りの答え
-#[test]
-fn same_headings_under_a_line_from_very_far_away() {
-    // (ノードの矩形、線の端、渡る見出し)。1 から 2 へ線を引き、3 から後ろは 1 つずつ別の、上から下の範囲にいる
-    type Case = (&'static [[f64; 4]], [[f64; 2]; 2], &'static [u32]);
-    let cases: [Case; 2] = [
-        (
-            &[
-                [-1e20, -10.0, 10.0, 10.0],
-                [200.0, -10.0, 10.0, 10.0],
-                [0.0, -5.0, 30.0, 25.0],
-                [10.0, -5.0, 30.0, 55.0],
-                [100.0, -5.0, 30.0, 70.0],
-            ],
-            [[-1e20, 0.0], [200.0, 0.0]],
-            &[5, 3],
-        ),
-        (
-            &[
-                [-1e17, -20.0, 1.0, 20.0],
-                [500.0, -20.0, 1.0, 20.0],
-                [0.0, -3.0, 2.0, 5.0],
-                [1.0, -3.0, 2.0, 40.0],
-                [4.0, -3.0, 3.0, 23.0],
-            ],
-            [[-1e17, 0.0], [500.0, 0.0]],
-            &[5, 3],
-        ),
-    ];
-    for (rects, [source, target], expected) in cases {
-        let count = u32::try_from(rects.len()).expect("小さい図");
-        let visible = |id: u32| VisibleNode {
-            id,
-            label: format!("n{id}"),
-            width: rects[id as usize - 1][2],
-            height: rects[id as usize - 1][3],
-            groups: Vec::new(),
-            depth: if id == 1 { 1 } else { 2 },
-            tree_parent: (id > 1).then_some(1),
-            folded: false,
-        };
-        let edge = VisibleEdge {
-            kind: VisibleEdgeKind::Tree,
-            source: 1,
-            target: 2,
-            member_relation_indexes: Vec::new(),
-            proxied: false,
-            excluded_from_layout: false,
-        };
-        let graph = VisibleGraph {
-            root_id: 1,
-            nodes: (1..=count).map(visible).collect(),
-            edges: vec![edge.clone()],
-            layout_parent: (2..=count).map(|id| (id, 1)).collect(),
-        };
-        let nodes = (1..=count)
-            .map(|id| {
-                let [x, y, width, height] = rects[id as usize - 1];
-                let placed = PlacedNode {
-                    node: visible(id),
-                    rect: Rect {
-                        x,
-                        y,
-                        width,
-                        height,
-                    },
-                    gap: 0.0,
-                    layout_parent: (id > 1).then_some(1),
-                };
-                (id, placed)
-            })
-            .collect();
-        let stacks = (3..=count).map(|_| range(None, Direction::Tb, Some(0)));
-        let ranges = RangeTree {
-            ranges: std::iter::once(range(None, Direction::Lr, None))
-                .chain(stacks)
-                .collect(),
-            range_of: (1..=count)
-                .map(|id| (id, (id as usize).saturating_sub(2)))
-                .collect(),
-        };
-        let input = EdgeInput {
-            graph: &graph,
-            children_of: &layout_children_of(&graph),
-            options: &LAYOUT_DEFAULTS,
-            nodes: &nodes,
-            outlines: &[],
-            ranges: &ranges,
-            frames: &[],
-            blocks: &boxes(&[]),
-            aggregates: &[],
-            points: &[],
-        };
-        let placed = PlacedEdge {
-            edge,
-            source,
-            target,
-            is_layout_link: true,
-            points: None,
-            direction: Some(Direction::Lr),
-            aggregate: None,
-        };
-        let found = edges_under_siblings(&input, &[placed]).expect("調べられる");
-        let rows: Vec<u32> = found
-            .iter()
-            .flat_map(|edge| &edge.headings)
-            .flat_map(|heading| heading.row.clone())
-            .collect();
-        assert_eq!(rows, expected, "{source:?} から {target:?}");
-    }
 }

@@ -1,0 +1,20 @@
+kind: 正常
+checks: ほかの線と重なる所のある線を選ぶと、共有している部分も含めて、始点から行き先までが濃いまま残る。ほかの線は 0.1 (関係のない線) と 0.3 (ツリーの線) に薄くなる。地を押すと元に戻る
+spec: [ 色、重ね順、数字、強調, 操作, モックで起きて直した不具合 10 ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+steps:
+    - press_line: "depends:設計>案内"
+      part: own
+      expect:
+          selected:
+              lines: [ "depends:設計>案内" ]
+              faint: [ "0.1", "0.3" ]
+              has_mark: true
+    - press_ground: true
+expect:
+    diagnostics: []
+    broken: []
+    selected:
+        faint: []
+        has_mark: false

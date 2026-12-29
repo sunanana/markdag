@@ -1,0 +1,29 @@
+kind: 正常
+checks: 詳細の表示を、開いて出す、ポップオーバーで出す、の間で切り替えると、線のつながる高さが題と下線で入れ替わる。どちらも、初めからその設定で描いた図と同じ
+spec: [ 詳細を開いて表示しているノード, 操作 ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+    options: { details: hover, animate: true }
+steps:
+    - set: { details: always }
+      expect:
+          nodes:
+              絵を描く: { rule: 題 }
+              計画を立てる: { rule: 下線 }
+          lines:
+              tree:計画を立てる>絵を描く: { into_at: 題 }
+              depends:絵を描く>確かめる: { out_at: 題 }
+          broken: []
+          same_as_fresh: true
+    - set: { details: hover }
+      expect:
+          nodes:
+              絵を描く: { rule: 下線 }
+              計画を立てる: { rule: 下線 }
+          lines:
+              tree:計画を立てる>絵を描く: { into_at: 下線 }
+              depends:絵を描く>確かめる: { out_at: 下線 }
+          broken: []
+          same_as_fresh: true
+expect:
+    diagnostics: []

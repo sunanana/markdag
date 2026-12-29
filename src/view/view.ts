@@ -6,7 +6,7 @@
 // まとまりにできない枠だけ、メンバーでないノードが枠の矩形に入り込まないよう、間隔を空けて配置をやり直す (枠の分割は行わない)。
 import { visibleDiff, type DocumentDiff, type VisibleDiff } from '../diff/diff';
 import type { LayoutInput } from '../layout/input-types';
-import { boundsOf, layoutDocument, LAYOUT_DEFAULTS, type DocumentLayout, type EdgeUnderSiblings, type FrameRoom, type PlacedAggregate, type PlacedEdge, type Rect, type UnderHeading } from '../layout/layout';
+import { boundsOf, layoutDocument, LAYOUT_DEFAULTS, routeDocument, type DocumentLayout, type ExtraLine, type FrameEntry, type FrameRoom, type MeasuredTitle, type PlacedAggregate, type PlacedEdge, type Rect, type Routing } from '../layout/layout';
 import { project, type VisibleGraph } from '../layout/project';
 import type { OutlineNode, ParsedDocument } from '../parse/document';
 import { DEFAULT_TASK_CYCLE, taskMarkOf, type TaskMark } from '../parse/task';
@@ -15,7 +15,7 @@ import { Host, setHost } from './host';
 import { frameOutline, framePadding, LABEL_HEIGHT, projectAndFrames, type Frame } from './frames';
 import type { HookDecoration } from '../model/hooks';
 import { runAll } from '../run-all';
-import { type Direction, type DisplayMode, type GraphModel, type TagDisplayMode } from '../model/model';
+import { type Direction, type DisplayMode, type GraphModel, type GroupDef, type TagDisplayMode } from '../model/model';
 import { clientSpaceOf, isSameScale, parentScaleOf, spaceFrom, type ClientSpace, type ParentScale } from './client-space';
 import { hasDrawnContent } from './diff/content';
 import { GhostLayer } from './diff/ghost-layer';
@@ -30,18 +30,39 @@ import { PulseLayer } from './diff/pulses';
 import { RASTER, RasterScale } from './diff/raster';
 import { finishFades, isDiffMotion, RepeatingMotion } from './diff/repeating';
 import { DiffState } from './diff/state';
+import { arrowOf, badgeAt, besideFold, lightestOf, placeBadge, weightAt, type BadgeAround, type BadgePlace, type FoldSide, type Size } from './edges/badges';
+import { draftOf, type DraftEnd, type LinkDraft } from './edges/draft';
+import { boxesOf, drawRoutes, roomOf, type DrawnRoute, type DrawnRoutes } from './edges/drawn';
+import { drawingOrder, type DrawnItem } from './edges/order';
+import { casingDashes, linePaints, plainDashes, repaints, shownPoints, type LineLook, type LinePaint, type PaintedPart } from './edges/owners';
+import { distanceTo as distanceToLine, nearestLine } from './edges/pick';
+import { drawnRoutesOf, NO_ROUTES, type AnchorOn, type LabelShift, type Routes } from './edges/routes';
+import { cleaned, type Drawn, type Range } from './edges/polyline';
+import { aloneOf } from './edges/shares';
+import { axesOf, shiftsBetween, stretchedRoutes, withBends, withHubShifts } from './edges/stretch';
+import { Trunks, type TrunkLook, type TrunkOwner } from './edges/trunks';
 import { wrapEmoji } from './emoji';
 import { groupBands, groupLabels } from './group-parts';
 import { redrawIconMark } from './icon-mark';
 import { frameLabelParts, groupIconRefs, groupLogoHtml, IconSvgStore, legendLogoHtml, nodeIconRefs, tagLineContent, tagParts, withIconMarks, type IconRenderContext } from './icons';
+import { isPaintOnly, LabelWidths, measureTitles, rowHeightOf } from './measured';
 import { movedFrom, PanZoom } from './pan-zoom';
-import { arrowMarker, placeAfter, svgElement } from './svg';
+import { arrowMarker, placeAfter, svgElement, writeAttribute } from './svg';
 import { setSearchPort, type GroupMark, type SearchListener, type SearchMarks, type SearchPort, type ShownPlaces, type Travel } from './search-port';
 
 // 標準の配置 (レイアウト木 + flextree) の代わりに使う配置。別の方式と見比べるための差し込み口で、
 // 兄弟の並びは結果の縦の位置から決め、動きの補間はしない
 /** @internal */
 export type LayoutOverride = (graph: VisibleGraph) => { rects: Map<number, Rect>; edges: PlacedEdge[] };
+
+// 線 1 本だけに付ける見た目。書かない欄は、いつもの見た目のまま
+/** @internal */
+export interface LineStyle {
+    stroke?: string;
+    dasharray?: string;
+    linecap?: 'butt' | 'round' | 'square';
+    width?: number;
+}
 
 // ノードごとの実効の詳細の見せ方。文書の指定に、薄く表示するノードで「出さない」(never) が加わる
 type NodeDetailsMode = DisplayMode | 'never';
@@ -294,6 +315,8 @@ const BRANCH_COLORS = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#
 const NO_BRANCH_COLOR = 'var(--markdag-edge-tree)';
 // 強調した線の太さ。線と、その両端のノードの下線と開閉の円をこの太さでそろえて、1 本につながって見えるようにする
 const HIGHLIGHT_WIDTH = 3;
+// relations の線の太さ。CSS の .mdag-edge の stroke-width と同じ値
+const RELATION_WIDTH = 1.6;
 const DURATION = 350;
 // 差分の印が薄れる長さを CSS に渡す変数
 const FADE_TIME = '--mdag-diff-time';
@@ -309,30 +332,29 @@ const IMAGE_LIMIT = 500;
 const SEARCH_SHADE = '0.35';
 // 開閉の丸の外の端と、箱の外に重ねる検索の札の間 (図の要素の中の px)
 const SEARCH_LABEL_GAP = 4;
+// 箱の上の辺から、題の 1 行目の真ん中まで。測っていないノードの値で、配置の側も同じ値を既定にしている
+const TITLE_MIDDLE = 10;
 // 枠のラベルの左端の、枠の左の辺からの距離
 const FRAME_LABEL_INSET = 6;
-// 上から下の範囲で、矢じりを付ける線の先を行き先の上の辺から離す幅
+// 詳細を開いたノードの、題の右端から、題の高さの下線が始まるまでの空き
+const TITLE_GAP = 14;
+// 矢じりの先と、相手の箱の間。配置の側 (Rust の線の入る点) も同じ値を持つ
 const ARROW_GAP = 4;
-// 上から枠に入る線とラベルが重なるとき、ラベルを線の右へずらして空ける幅
-const LABEL_LINE_MARGIN = 6;
+// 詳細を開いたノードに、ツリーの線と矢印の両方が入るときに、矢印を題の高さから上げる量
+const OPEN_ARROW_LIFT = 4;
+// 線の真ん中から、押す帯の端まで (CSS の .mdag-edge-hit の太さの半分) と、帯の上にあるかを確かめるときの余裕
+const HIT_REACH = 8;
+const HIT_SLACK = 0.5;
+// 線の太さの半分が図の範囲からはみ出さないように、線の範囲に足す幅
+const LINE_ROOM = 2;
 // 集約点の丸の半径
 const AGGREGATE_POINT_RADIUS = 3;
-// 矢じりを付けた線の端から、矢じりの根元まで (markerFor の形と大きさから)
-const ARROW_BASE = 9.8;
-// 縦の通り道から横向きの矢じりへ入る曲がりの、縦の長さと、矢じりの根元の手前に残す横の幅。端の空きは ENTRY_GAP_MIN まで詰めてよい。
-// 横の幅が ENTRY_TURN_MIN も取れないときは、根元で横向きにならない
-const ENTRY_BEND = 15;
-const ENTRY_TURN = 8;
-const ENTRY_TURN_MIN = 4;
-const ENTRY_GAP_MIN = 2;
 // 開閉の丸の半径。上から下の範囲では丸の中心を下線から半径の FOLD_HANG 倍だけ下げ、丸の上の端が下線を少しまたぐ形にする。
 // 配置の側 (Rust の線の出る点) も同じ値を持つ
 const FOLD_RADIUS = 6;
 const FOLD_HANG = 0.7;
 // 開閉の丸の中心から、太くした線を含む丸の外側まで
 const FOLD_EXTENT = FOLD_RADIUS + HIGHLIGHT_WIDTH / 2;
-// 集約の 1 本が枠の外を回るときの角の丸め
-const ROUTE_CORNER = 8;
 // 入れ子の 1 段ごとに外の枠を広げる幅 (枠の余白の段の差)
 const NEST_STEP = framePadding(1).side - framePadding(0).side;
 // 集約のキー (集約の 1 本と丸の data-key) の頭
@@ -575,13 +597,33 @@ interface Sides {
 type Point = [number, number];
 // 線 1 本の要素 (集約の 1 本は別に持つ)。縁取りは関係の線だけ、押す帯は線を押せる図だけ、×N は 1 度でも束ねた線だけが持つ
 interface EdgeElements {
+    // 要素に書いてある線の形
+    drawn?: Drawn;
     path: SVGPathElement;
     casing: SVGPathElement | null;
     hit: SVGPathElement | null;
     badge: SVGTextElement | null;
 }
+// 下線の左の端、右の端、高さ
+type UnderlineEnds = [number, number, number];
+// UnderlineEnds の値ごとの、要素の属性
+const UNDERLINE_SIDES = [['x1'], ['x2'], ['y1', 'y2']];
+// ×N の置き場: 線の上の所か、開閉の丸 (fold はノードの番号) の真ん中からの差
+type PlacedBadge = BadgePlace | { fold: number; dx: number; dy: number };
 // 集約の 1 本と丸の要素。hit は線を押せる図だけ
+// 箱を 1 回測る間の、CSS の動きと書体
+interface MeasuringNow {
+    // CSS の animation か transition が動いている要素を含むノードの箱
+    animated: Set<Element>;
+    // そのうち、字の場所や大きさが変わる動きのあるもの (色や濃さだけの動きは、入れない)
+    moving: Set<Element>;
+    // 図の書体の行の高さ。初めて要るときに 1 回だけ読む
+    usualRow: () => number | null;
+}
+
 interface AggregateElements {
+    // 要素に書いてある線の形
+    drawn?: Drawn;
     casing: SVGPathElement;
     path: SVGPathElement;
     hit: SVGPathElement | null;
@@ -592,16 +634,11 @@ const rectRight = (rect: Rect): number => rect.x + rect.width;
 const rectBottom = (rect: Rect): number => rect.y + rect.height;
 const centerX = (rect: Rect): number => rect.x + rect.width / 2;
 const hasArea = ({ width, height }: { width: number; height: number }): boolean => width > 0 && height > 0;
-// 線が入る点: 左から右は下線の左端、上から下は上の辺の中央から gap だけ上
-const entryPoint = (rect: Rect, direction: Direction, gap = 0): Point => (direction === 'TB' ? [centerX(rect), rect.y - gap] : [rect.x, rectBottom(rect)]);
 // 上から下の範囲のノードの開閉の丸の中心の y と、線が出る丸の下の端の y
 const foldCenterY = (rect: Rect): number => rectBottom(rect) + FOLD_RADIUS * FOLD_HANG;
 const foldBottomY = (rect: Rect): number => foldCenterY(rect) + FOLD_RADIUS;
 // 配置の矩形の中の、ノードの箱 (横に paddingX ずつ空ける)
 const boxWithin = ({ x, y, width, height }: Rect): Rect => ({ x: x + paddingX, y, width: width - paddingX * 2, height });
-const middleOf = (values: number[]): number => (values.length === 0 ? 0 : (Math.min(...values) + Math.max(...values)) / 2);
-// 深さの方向の間隔: 左から右は spacingHorizontal、上から下はその半分
-const spacingDepth = (direction: Direction): number => (direction === 'TB' ? LAYOUT_DEFAULTS.spacingHorizontal / 2 : LAYOUT_DEFAULTS.spacingHorizontal);
 
 // 4 辺のどれかが動くときだけ矩形を作り直す (動かない辺の値を丸めで変えない)
 function withSides(outline: Rect, { left, top, right, bottom }: Sides): Rect {
@@ -618,578 +655,10 @@ const enclose = (outline: Rect, inner: Rect, margin: number): Rect =>
         bottom: Math.max(rectBottom(outline), rectBottom(inner) + margin),
     });
 
-// 角を丸めた折れ線 (集約の 1 本が枠の外を回るとき)
-function roundedPolyline(points: Point[]): string {
-    const [first, ...rest] = points;
-    if (!first) return '';
-    let d = `M${first[0]},${first[1]}`;
-    for (let index = 0; index < rest.length; index++) {
-        const corner = rest[index] as Point;
-        const before = points[index] as Point;
-        const after = rest[index + 1];
-        if (!after) {
-            d += `L${corner[0]},${corner[1]}`;
-            continue;
-        }
-        const inLength = Math.hypot(corner[0] - before[0], corner[1] - before[1]);
-        const outLength = Math.hypot(after[0] - corner[0], after[1] - corner[1]);
-        const radius = Math.min(ROUTE_CORNER, inLength / 2, outLength / 2);
-        if (radius <= 0) {
-            d += `L${corner[0]},${corner[1]}`;
-            continue;
-        }
-        const enter: Point = [corner[0] - ((corner[0] - before[0]) / inLength) * radius, corner[1] - ((corner[1] - before[1]) / inLength) * radius];
-        const leave: Point = [corner[0] + ((after[0] - corner[0]) / outLength) * radius, corner[1] + ((after[1] - corner[1]) / outLength) * radius];
-        d += `L${enter[0]},${enter[1]}Q${corner[0]},${corner[1]} ${leave[0]},${leave[1]}`;
-    }
-    return d;
-}
-
-// 線が文字を避ける。向きつきの経路の図だけで使う。
-// 線は 3 次曲線と直線のつながりとして持ち、d を作るのと、文字との当たりを調べる点の列を作るのに同じ形を使う。
-// どの部品も、横と縦のそれぞれで一方向にだけ進む (runOn が点の範囲を二分探索で決める)
-interface Piece {
-    from: Point;
-    c1: Point;
-    c2: Point;
-    to: Point;
-    // 直線 (曲げで足した縦の区間と、集約の 1 本の折れ線)
-    line?: true;
-}
-// 上から下の線がノードの文字を回る通り道と、隣のノードがないときのノードの辺からの距離
-const AVOID_MARGIN = 8;
-// 兄弟の下を回る線が、列の下の通り道を列の外まで伸ばす長さ。列の端の兄弟に入るほかの線の矢じり (長さ 11) より手前で、通り道の高さに着くようにする
-const UNDER_LEAD = 20;
-// 集約の元の項目からの線が、ふさがった高さから通り道の高さへ移る横の長さ。通り過ぎるノードのすぐ手前で移り、それまでは元の項目の下線の高さを進む
-const LANE_TURN = 20;
-// 通り道と、その下の文字の上の辺、上の文字の下線の間の最小。これより近い高さは、ふさがっているとみなす
-const LANE_TEXT_CLEAR = 1;
-const LANE_UNDERLINE_CLEAR = 2.5;
-// ×N の数の文字と自分の線の間
-const BADGE_LINE_GAP = 4;
-// 左から右の線の ×N の、ふだんの候補がどれも埋まっているか、ほかの線の方に近いときに足す候補: 線をこの数に分けた点と、線からの間隔。前の間隔ほど先に試す
-const BADGE_FINE_STEPS = 24;
-const BADGE_FINE_GAPS = [BADGE_LINE_GAP, 1.5];
-// 真ん中に近い順に並べた、線の長さの比
-const BADGE_FINE_RATIOS = Array.from({ length: BADGE_FINE_STEPS - 1 }, (_, index) => (index + 1) / BADGE_FINE_STEPS).sort((a, b) => Math.abs(a - 0.5) - Math.abs(b - 0.5));
-// 閉じた元の項目の丸のそばに置く ×N の、丸 (太くした線を含む) からの間隔と、線からの間隔の候補。前のものほど先に試す
-const FOLD_BADGE_GAPS = [0.5, 2, 3.5, 5];
-const FOLD_BADGE_LINE_GAPS = [1.5, 0.25];
-// 丸の中心から ×N の箱までの距離の上限 (丸の半径 1 つ分ほど離れた所まで)
-const FOLD_BADGE_REACH = 12.5;
-// 線を点に分ける間隔 (図の座標)
-const TRACK_STEP = 0.5;
 // 点が矩形の内側にあるとみなす、辺からの最小の距離 (辺に触れるだけのものは数えない)
 const TEXT_INSET = 0.5;
-// 線の曲げを足す回数の上限 (線 1 本で)
-const AVOID_LIMIT = 3;
-// 文字を回る通り道が枠の縦の辺に重なるか越えるときに、文字と枠の辺の間へ置き直す位置の、枠の辺からの距離
-const FRAME_SIDE_INSET = 5;
-// 置き直した通り道と文字の辺の間の最小。これより狭くなるときは文字の辺と枠の辺の真ん中に置く
-const FRAME_SIDE_TEXT_MIN = 2;
-// 親を含まない箱へ入る線の間隔 (配置の ENTRY_FAN_GAP と同じ値)
-const ENTRY_FAN_GAP = 2.4;
-// 4 分の 1 の円を 3 次曲線で近づけるときの、角へ寄せる制御点の割合
-const ARC_HANDLE = 0.5523;
-
-// 枠の outline の縦の辺 (左右の辺の x と縦の範囲)
-interface FrameSide {
-    x: number;
-    top: number;
-    bottom: number;
-}
-
-// 文字を避ける線が見る枠: 描く枠の outline、その左右の辺、外から枠へ入ってくる線の形
-interface AvoidFrames {
-    outlines: Rect[];
-    sides: FrameSide[];
-    entries: Track[];
-}
-
-const tbPiece = (from: Point, to: Point): Piece => {
-    const my = (from[1] + to[1]) / 2;
-    return { from, c1: [from[0], my], c2: [to[0], my], to };
-};
-const lrPiece = (from: Point, to: Point): Piece => {
-    const mx = (from[0] + to[0]) / 2;
-    return { from, c1: [mx, from[1]], c2: [mx, to[1]], to };
-};
-const linePiece = (from: Point, to: Point): Piece => ({ from, c1: from, c2: to, to, line: true });
-// from から to へ ratio だけ寄せた点
-const mixPoint = (from: Point, to: Point, ratio: number): Point => [from[0] + (to[0] - from[0]) * ratio, from[1] + (to[1] - from[1]) * ratio];
-
-// 始点へ動く命令を除いた d
-const commandsOf = (pieces: Piece[]): string => pieces.map(({ c1, c2, to, line }) => (line ? `L${to[0]},${to[1]}` : `C${c1[0]},${c1[1]} ${c2[0]},${c2[1]} ${to[0]},${to[1]}`)).join('');
-
-function piecesD(pieces: Piece[]): string {
-    const [first] = pieces;
-    return first ? `M${first.from[0]},${first.from[1]}${commandsOf(pieces)}` : '';
-}
-
-function boxOfPoints(points: Point[]): Rect {
-    const xs = points.map(([x]) => x);
-    const ys = points.map(([, y]) => y);
-    const [left, top] = [Math.min(...xs), Math.min(...ys)];
-    return { x: left, y: top, width: Math.max(...xs) - left, height: Math.max(...ys) - top };
-}
-
-type Axis = 0 | 1;
-
-// 部品を TRACK_STEP ごとの点に分けたときの、最後の点の番号 (最初は 0)
-function lastIndexOf({ from, c1, c2, to }: Piece): number {
-    const length = Math.hypot(c1[0] - from[0], c1[1] - from[1]) + Math.hypot(c2[0] - c1[0], c2[1] - c1[1]) + Math.hypot(to[0] - c2[0], to[1] - c2[1]);
-    return Math.max(1, Math.ceil(length / TRACK_STEP));
-}
-
-// index 番目の点の、横 (0) か縦 (1) の位置
-function valueAt({ from, c1, c2, to }: Piece, axis: Axis, index: number, last: number): number {
-    const t = index / last;
-    const u = 1 - t;
-    return u * u * u * from[axis] + 3 * u * u * t * c1[axis] + 3 * u * t * t * c2[axis] + t * t * t * to[axis];
-}
-
-function samplePiece(piece: Piece): Point[] {
-    const last = lastIndexOf(piece);
-    return Array.from({ length: last + 1 }, (_, index): Point => [valueAt(piece, 0, index, last), valueAt(piece, 1, index, last)]);
-}
-
-// 範囲。strict なら両端を含まない
-interface Span {
-    low: number;
-    high: number;
-    strict?: true;
-}
-
-// 点の番号の範囲 (両端を含む)。入る点がなければ first > last
-interface Run {
-    first: number;
-    last: number;
-}
-
-// 部品の点のうち、横 (0) か縦 (1) の位置が span に入るもの。位置は番号の順に一方向に進むので、入る点は続いた番号になる。
-// 長い線の点を全部作らずに済むよう、端の番号を二分探索で決める
-function runOn(piece: Piece, last: number, axis: Axis, { low, high, strict }: Span): Run {
-    const rising = piece.to[axis] >= piece.from[axis];
-    const aboveLow = (value: number): boolean => (strict ? value > low : value >= low);
-    const belowHigh = (value: number): boolean => (strict ? value < high : value <= high);
-    const [entered, staying] = rising ? [aboveLow, belowHigh] : [belowHigh, aboveLow];
-    // test が真になる最初の番号 (真になったあとは真のまま)。なければ last + 1
-    const firstOf = (test: (value: number) => boolean): number => {
-        let [from, to] = [0, last + 1];
-        while (from < to) {
-            const middle = (from + to) >> 1;
-            if (test(valueAt(piece, axis, middle, last))) to = middle;
-            else from = middle + 1;
-        }
-        return from;
-    };
-    return { first: firstOf(entered), last: firstOf((value) => !staying(value)) - 1 };
-}
-
-// 部品の点のうち、横と縦の位置がどちらも範囲に入るもの
-function runInside(piece: Piece, last: number, across: Span, down: Span): Run {
-    const [a, b] = [runOn(piece, last, 0, across), runOn(piece, last, 1, down)];
-    return { first: Math.max(a.first, b.first), last: Math.min(a.last, b.last) };
-}
-
-// 描く線の形。線の点 (samplePiece) は覚えない (同じ枠へ入る長い線が何百本もあると、点の列だけでメモリを使い切る)
-interface Track {
-    readonly box: Rect;
-    readonly pieces: Piece[];
-}
-
-const trackOf = (pieces: Piece[]): Track => ({ box: boxOfPoints(pieces.flatMap(({ from, c1, c2, to }) => [from, c1, c2, to])), pieces });
-
-// 横の範囲 across (と、あれば縦の範囲 down) に入る線の点の、縦の位置の最小と最大。入る点がなければ null
-function rowsWithin(track: Track, across: Span, down?: Span): [number, number] | null {
-    const ys = track.pieces.flatMap((piece) => {
-        const last = lastIndexOf(piece);
-        const run = down ? runInside(piece, last, across, down) : runOn(piece, last, 0, across);
-        return run.first > run.last ? [] : [valueAt(piece, 1, run.first, last), valueAt(piece, 1, run.last, last)];
-    });
-    return ys.length > 0 ? [Math.min(...ys), Math.max(...ys)] : null;
-}
 
 const meets = (a: Rect, b: Rect): boolean => a.x <= rectRight(b) && rectRight(a) >= b.x && a.y <= rectBottom(b) && rectBottom(a) >= b.y;
-// 2 つの矩形が縦横とも TEXT_INSET より広く重なるか (辺が触れるだけ、かすめるだけは重ならないとみる)
-const overlaps = (a: Rect, b: Rect): boolean => Math.min(rectRight(a), rectRight(b)) - Math.max(a.x, b.x) > TEXT_INSET && Math.min(rectBottom(a), rectBottom(b)) - Math.max(a.y, b.y) > TEXT_INSET;
-// 矩形の辺から TEXT_INSET より内側の、横と縦の範囲
-const textSpans = (rect: Rect): [Span, Span] => [
-    { low: rect.x + TEXT_INSET, high: rectRight(rect) - TEXT_INSET, strict: true },
-    { low: rect.y + TEXT_INSET, high: rectBottom(rect) - TEXT_INSET, strict: true },
-];
-
-// 部品 (両端を対角とする矩形の外へ出ないもの) の点が最初に入る文字の矩形。同じ点で 2 つに入れば texts の先のもの。
-// 線ごとに図の全部の文字を相手にするので、点を順に見ずに、文字ごとに入る点の番号を引いて比べる。両端の矩形に触れるだけの文字
-// (終点と同じ段に並ぶ兄弟など) は先に外す
-function firstTextOn(piece: Piece, texts: Rect[]): Rect | undefined {
-    const box = boxOfPoints([piece.from, piece.to]);
-    const last = lastIndexOf(piece);
-    let found: Rect | undefined;
-    let reached = last + 1;
-    for (const text of texts) {
-        const [across, down] = textSpans(text);
-        if (across.low >= rectRight(box) || across.high <= box.x || down.low >= rectBottom(box) || down.high <= box.y) continue;
-        const run = runInside(piece, last, across, down);
-        if (run.first <= run.last && run.first < reached) [found, reached] = [text, run.first];
-    }
-    return found;
-}
-
-// 上から下の線 (start → end) が、ノードの文字の矩形 (texts) を通るなら、最初に当たる矩形 O の横の通り道を縦の直線で通るよう点を 2 つ足す。
-// 通る側は終点のある側 (同じなら右。入ってくる線があれば下の決まり)、通り道は隣のノードとの中点か O の辺から AVOID_MARGIN。通り道が枠の縦の辺 (sides) に重なるか越えるときは、
-// O の辺といちばん近いその枠の辺の間に置き直す。O を囲むいちばん内側の枠へ外から入ってくる線が O の横を通るときは、その反対側を通る。
-// 足した区間にまだ当たれば、同じ曲げを重ねる (budget の回数まで)
-// side を渡すと、当たった文字の中央と side の x が違うときは side の側を通る (兄弟の右の外を回る線の外の部分)
-function avoidTexts(start: Point, end: Point, texts: Rect[], frames: AvoidFrames, budget: { left: number }, side?: number): Piece[] {
-    const curve = tbPiece(start, end);
-    if (budget.left <= 0) return [curve];
-    const obstacle = firstTextOn(curve, texts);
-    if (!obstacle) return [curve];
-    const down = end[1] >= start[1];
-    const [nearY, farY] = down ? [obstacle.y, rectBottom(obstacle)] : [rectBottom(obstacle), obstacle.y];
-    if (down ? start[1] > nearY || end[1] < farY : start[1] < nearY || end[1] > farY) return [curve];
-    const toRight = side !== undefined && Math.abs(side - centerX(obstacle)) > TEXT_INSET ? side > centerX(obstacle) : (enteredSide(obstacle, frames) ?? end[0] >= centerX(obstacle));
-    const beside = texts.filter((rect) => rect !== obstacle && rect.y < rectBottom(obstacle) && rectBottom(rect) > obstacle.y && (toRight ? rect.x >= rectRight(obstacle) : rectRight(rect) <= obstacle.x));
-    const passage = toRight
-        ? beside.length > 0
-            ? (rectRight(obstacle) + Math.min(...beside.map((rect) => rect.x))) / 2
-            : rectRight(obstacle) + AVOID_MARGIN
-        : beside.length > 0
-          ? (obstacle.x + Math.max(...beside.map(rectRight))) / 2
-          : obstacle.x - AVOID_MARGIN;
-    const x = clearOfFrameSides(passage, toRight ? rectRight(obstacle) : obstacle.x, toRight, obstacle, frames.sides);
-    budget.left -= 1;
-    const [enter, leave]: [Point, Point] = [
-        [x, nearY],
-        [x, farY],
-    ];
-    return [...avoidTexts(start, enter, texts, frames, budget, side), linePiece(enter, leave), ...avoidTexts(leave, end, texts, frames, budget, side)];
-}
-
-const flipPoint = ([x, y]: Point): Point => [y, x];
-const flipRect = ({ x, y, width, height }: Rect): Rect => ({ x: y, y: x, width: height, height: width });
-
-// 左から右の線 (start → end) の avoidTexts。縦と横を入れ替えて同じ決まりを当て、最初に当たる矩形の上か下を横の直線で通る。
-// 兄弟の下を回る線の、兄弟の列の外の部分だけで使う (ほかの左から右の線で文字を避けるのは、下の SourceLane の集約の線だけ)
-function avoidTextsAcross(start: Point, end: Point, texts: Rect[], outlines: Rect[], budget: { left: number }, side: number): Piece[] {
-    const sides = outlines.flatMap((outline) => [outline.y, rectBottom(outline)].map((x) => ({ x, top: outline.x, bottom: rectRight(outline) })));
-    return avoidTexts(flipPoint(start), flipPoint(end), texts.map(flipRect), { outlines: [], sides, entries: [] }, budget, side).map((piece) => ({
-        ...piece,
-        from: flipPoint(piece.from),
-        c1: flipPoint(piece.c1),
-        c2: flipPoint(piece.c2),
-        to: flipPoint(piece.to),
-    }));
-}
-
-// 集約の元の項目から集約点への左から右の線が、右にいるノードの文字を避けて渡る横の通り道。
-// 止まったあとの配置で 1 回決め、避ける相手をキーで覚える。形は毎こまの矩形から作るので、動きの途中で通る所が替わらない
-interface SourceLane {
-    // 通り道を上と下から挟むもの。元の項目の下線の高さのまま渡れる線では null
-    gap: { above: string[]; below: string[] } | null;
-    // 通り道の高さへ移る前に通り過ぎるもの (元の項目より幅の広い兄弟) と、移り終えておく相手
-    beside: string[];
-    ahead: string[];
-    // 集約点へ曲がる前に通り過ぎるもの
-    past: string[];
-}
-
-// 通り道の高さ: 上のもの (下の端 low) と下のもの (上の端 high) の間で、元の高さ (from) にいちばん近い所。どちらからも AVOID_MARGIN (狭ければ真ん中) 離す
-function laneHeight(from: number, low: number, high: number): number {
-    const margin = Math.min(AVOID_MARGIN, (high - low) / 2);
-    return Math.min(Math.max(from, low + margin), high - margin);
-}
-
-// 左から右の線 (start → end) の通り道を、図の中のもの (boxes。ノードの矩形と、枠のラベルの行と下の辺) から決める。
-// 曲線 1 本がノードの文字を通らず、下線にも沿わないなら null。room は集約点を置く枠の縦の範囲で、通り道をその外に置かない
-function planSourceLane(start: Point, end: Point, boxes: Map<string, Rect>, isNode: (key: string) => boolean, room: [number, number]): SourceLane | null {
-    const inRange = [...boxes].filter(([, box]) => rectRight(box) > start[0] + TEXT_INSET && box.x < end[0] - TEXT_INSET);
-    const nodes = inRange.filter(([key]) => isNode(key));
-    const touched = samplePiece(lrPiece(start, end)).some(([x, y]) =>
-        nodes.some(([, box]) => x > box.x + TEXT_INSET && x < rectRight(box) - TEXT_INSET && y > box.y + TEXT_INSET && y < rectBottom(box) + LANE_UNDERLINE_CLEAR),
-    );
-    if (!touched) return null;
-    const between = (a: number, b: number) => (box: Rect): boolean => box.y - LANE_TEXT_CLEAR < Math.max(a, b) && rectBottom(box) + LANE_UNDERLINE_CLEAR > Math.min(a, b);
-    const keysIn = (entries: Array<[string, Rect]>, test: (box: Rect) => boolean): string[] => entries.filter(([, box]) => test(box)).map(([key]) => key);
-    const past = (y: number): string[] => keysIn(nodes, between(y, end[1]));
-    if (!inRange.some(([, box]) => between(start[1], start[1])(box))) return { gap: null, beside: [], ahead: [], past: past(start[1]) };
-    // 上から順に見て、すき間 (それまでに出たものの下の端と、次のものの上の端の間) を集める
-    const gaps: Array<{ low: number; high: number }> = [];
-    let low = room[0];
-    for (const [, box] of [...inRange].sort(([, a], [, b]) => a.y - b.y)) {
-        if (box.y - low >= LANE_TEXT_CLEAR + LANE_UNDERLINE_CLEAR) gaps.push({ low, high: box.y });
-        low = Math.max(low, rectBottom(box));
-    }
-    if (room[1] - low >= LANE_TEXT_CLEAR + LANE_UNDERLINE_CLEAR) gaps.push({ low, high: room[1] });
-    const lanes = gaps
-        .filter((gap) => gap.low >= room[0] && gap.high <= room[1])
-        .map((gap) => ({ ...gap, y: laneHeight(start[1], gap.low, gap.high) }))
-        .sort((a, b) => Math.abs(a.y - start[1]) - Math.abs(b.y - start[1]));
-    for (const { low: top, high: bottom, y } of lanes) {
-        const crossed = between(start[1], y);
-        const beside = keysIn(nodes, (box) => crossed(box) && box.x <= start[0]);
-        const ahead = keysIn(inRange, (box) => crossed(box) && box.x > start[0]);
-        const leave = Math.max(start[0], ...beside.map((key) => rectRight(boxes.get(key) as Rect)));
-        const reach = Math.min(end[0], ...ahead.map((key) => (boxes.get(key) as Rect).x));
-        // 高さを移る所がない (右へ通り過ぎる前に次のノードが始まる) 通り道は使わない
-        if (reach - leave <= TEXT_INSET) continue;
-        return { gap: { above: keysIn(inRange, (box) => rectBottom(box) <= top), below: keysIn(inRange, (box) => box.y >= bottom) }, beside, ahead, past: past(y) };
-    }
-    return null;
-}
-
-// 決めた通り道を、このこまの矩形 (boxes) に当てはめた線。下線の高さを進む → 通り道の高さへ移る → 横に渡る → 集約点へ曲がる
-function sourceLanePieces(lane: SourceLane, start: Point, end: Point, boxes: Map<string, Rect>, room: [number, number]): Piece[] {
-    const edgesOf = (keys: string[], edge: (box: Rect) => number): number[] => keys.flatMap((key) => boxes.get(key) ?? []).map(edge);
-    const pieces: Piece[] = [];
-    let at = start;
-    if (lane.gap) {
-        const y = laneHeight(start[1], Math.max(room[0], ...edgesOf(lane.gap.above, rectBottom)), Math.min(room[1], ...edgesOf(lane.gap.below, (box) => box.y)));
-        const leave = Math.max(start[0], ...edgesOf(lane.beside, rectRight));
-        const reach = Math.max(leave, Math.min(end[0], ...edgesOf(lane.ahead, (box) => box.x)));
-        const turn: Point = [Math.max(leave, reach - LANE_TURN), start[1]];
-        if (turn[0] > start[0]) pieces.push(linePiece(start, turn));
-        at = [reach, y];
-        pieces.push(lrPiece(turn, at));
-    }
-    const last: Point = [Math.min(end[0], Math.max(at[0], ...edgesOf(lane.past, rectRight))), at[1]];
-    if (last[0] > at[0]) pieces.push(linePiece(at, last));
-    pieces.push(lrPiece(last, end));
-    return pieces;
-}
-
-// 候補のうち、点 (score。前の項ほど重い) がいちばん少ないもの。同じなら tie の少ないもの、それも同じなら先の候補。
-// これより少なくならない候補が出たら、残りの候補は作らない。tie は点が並んだときだけ数える
-function leastScored<T>(first: T, rest: Iterable<T>, score: (candidate: T) => number[], tie: (candidate: T) => number = () => 0): T {
-    let chosen = first;
-    let best = score(first);
-    let bestTie: number | undefined;
-    const isLeast = (): boolean => best.every((value) => value === 0) && (bestTie ??= tie(chosen)) === 0;
-    if (isLeast()) return chosen;
-    for (const candidate of rest) {
-        const scored = score(candidate);
-        const index = scored.findIndex((value, at) => value !== best[at]);
-        if (index >= 0) {
-            if ((scored[index] as number) > (best[index] as number)) continue;
-            [chosen, best, bestTie] = [candidate, scored, undefined];
-        } else {
-            const candidateTie = tie(candidate);
-            if (candidateTie >= (bestTie ??= tie(chosen))) continue;
-            [chosen, bestTie] = [candidate, candidateTie];
-        }
-        if (isLeast()) break;
-    }
-    return chosen;
-}
-
-// O を囲むいちばん内側の枠の中で、外から入ってくる線が O の縦の範囲を通るなら、その点の x の平均の反対側 (右なら true) を返す。
-// そういう線がなければ undefined (通る側は線の終点のある側で決める)
-function enteredSide(obstacle: Rect, frames: AvoidFrames): boolean | undefined {
-    if (frames.entries.length === 0) return undefined;
-    const holders = frames.outlines.filter((outline) => outline.x <= obstacle.x && rectRight(outline) >= rectRight(obstacle) && outline.y <= obstacle.y && rectBottom(outline) >= rectBottom(obstacle));
-    if (holders.length === 0) return undefined;
-    const room = holders.reduce((inner, outline) => (outline.width * outline.height < inner.width * inner.height ? outline : inner));
-    const across: Span = { low: room.x, high: rectRight(room), strict: true };
-    const down: Span = { low: obstacle.y + TEXT_INSET, high: rectBottom(obstacle) - TEXT_INSET, strict: true };
-    let [sum, count] = [0, 0];
-    for (const track of frames.entries) {
-        if (!meets(track.box, room)) continue;
-        for (const piece of track.pieces) {
-            const last = lastIndexOf(piece);
-            const run = runInside(piece, last, across, down);
-            for (let index = run.first; index <= run.last; index++) {
-                const x = valueAt(piece, 0, index, last);
-                if (x >= obstacle.x && x <= rectRight(obstacle)) continue;
-                sum += x;
-                count += 1;
-            }
-        }
-    }
-    return count === 0 ? undefined : sum / count < centerX(obstacle);
-}
-
-// 文字の辺 (edge) から通り道 (passage) までの間 (通り道を含む) に、O の縦の範囲にかかる枠の縦の辺があれば、
-// 文字の辺にいちばん近いその辺から FRAME_SIDE_INSET 内側 (文字の辺との間が狭ければ真ん中) を返す。なければ passage のまま
-function clearOfFrameSides(passage: number, edge: number, toRight: boolean, obstacle: Rect, sides: FrameSide[]): number {
-    const sign = toRight ? 1 : -1;
-    const reach = (passage - edge) * sign + TEXT_INSET;
-    const blocking = sides
-        .filter((side) => side.top < rectBottom(obstacle) && side.bottom > obstacle.y)
-        .map((side) => (side.x - edge) * sign)
-        .filter((gap) => gap > TEXT_INSET && gap <= reach);
-    if (blocking.length === 0) return passage;
-    const gap = Math.min(...blocking);
-    const offset = gap - FRAME_SIDE_INSET >= FRAME_SIDE_TEXT_MIN ? gap - FRAME_SIDE_INSET : gap / 2;
-    return edge + offset * sign;
-}
-
-// 帯 [top, bottom] の中を通る線の x の区間 (帯を出入りするたびに分ける)
-function spansInBand(track: Track, top: number, bottom: number): Array<[number, number]> {
-    if (track.box.y > bottom || rectBottom(track.box) < top) return [];
-    const spans: Array<[number, number]> = [];
-    let span: [number, number] | null = null;
-    const close = (): void => {
-        if (span) spans.push(span);
-        span = null;
-    };
-    for (const piece of track.pieces) {
-        const last = lastIndexOf(piece);
-        const run = runOn(piece, last, 1, { low: top, high: bottom });
-        if (run.first > 0 || run.first > run.last) close();
-        if (run.first > run.last) continue;
-        const xs = [valueAt(piece, 0, run.first, last), valueAt(piece, 0, run.last, last)];
-        const before: [number, number] | null = span;
-        span = [Math.min(...xs, ...(before ?? [])), Math.max(...xs, ...(before ?? []))];
-        if (run.last < last) close();
-    }
-    close();
-    return spans;
-}
-
-// 線の形 (line) のどこかの点が矩形 (box) の中 (辺を含む) にあるか
-const crossesBox = ({ track }: LineShape, box: Rect): boolean => entersBox(track, box, { low: box.x, high: rectRight(box) }, { low: box.y, high: rectBottom(box) });
-
-// 線の形のどこかの点が、文字の矩形 (box) の内側 (辺から TEXT_INSET より中) にあるか
-const crossesText = ({ track }: LineShape, box: Rect): boolean => entersBox(track, box, ...textSpans(box));
-
-function entersBox(track: Track, box: Rect, across: Span, down: Span): boolean {
-    if (!meets(track.box, box)) return false;
-    return track.pieces.some((piece) => {
-        const run = runInside(piece, lastIndexOf(piece), across, down);
-        return run.first <= run.last;
-    });
-}
-
-// 枠の辺 (outline の 4 辺) が矩形 (box) を通るか
-function crossesOutline(outline: Rect, box: Rect): boolean {
-    if (!overlaps(outline, box)) return false;
-    const within = (value: number, from: number, to: number): boolean => value > from + TEXT_INSET && value < to - TEXT_INSET;
-    return [outline.x, rectRight(outline)].some((x) => within(x, box.x, rectRight(box))) || [outline.y, rectBottom(outline)].some((y) => within(y, box.y, rectBottom(box)));
-}
-
-// 線の形の、始点からの長さの比 (ratio) の所の点
-const pointAlong = (track: Track, ratio: number): Point => alongTrack(track)(ratio);
-
-// 同じ線の pointAlong を何度も引くときに、点に分けるのを 1 回で済ませる
-function alongTrack(track: Track): (ratio: number) => Point {
-    const along = track.pieces.flatMap(samplePiece);
-    const lengths = [0];
-    for (let index = 1; index < along.length; index++) {
-        const [a, b] = [along[index - 1] as Point, along[index] as Point];
-        lengths.push((lengths[index - 1] as number) + Math.hypot(b[0] - a[0], b[1] - a[1]));
-    }
-    const total = lengths[lengths.length - 1] as number;
-    return (ratio) => along[Math.max(0, lengths.findIndex((length) => length >= total * ratio))] as Point;
-}
-
-// 点から線のいちばん近い点までの距離。within を渡すと、その距離までの点だけを見る (なければ Infinity)
-function distanceTo({ track }: LineShape, [x, y]: Point, within = Infinity): number {
-    const [across, down]: [Span, Span] = [
-        { low: x - within, high: x + within },
-        { low: y - within, high: y + within },
-    ];
-    let nearest = Infinity;
-    for (const piece of track.pieces) {
-        const last = lastIndexOf(piece);
-        const run = within === Infinity ? { first: 0, last } : runInside(piece, last, across, down);
-        for (let index = run.first; index <= run.last; index++) nearest = Math.min(nearest, Math.hypot(valueAt(piece, 0, index, last) - x, valueAt(piece, 1, index, last) - y));
-    }
-    return nearest <= within ? nearest : Infinity;
-}
-
-// 箱の真ん中から、自分の線より近い所を通るほかの線の数 (数が自分の線のものに見えるかを決める)。
-// 箱は自分の線のそばに置くので、まず近くの点だけを見る。ほかの線も、自分の線より近い点だけを見る
-function nearerLines(box: Rect, own: LineShape, others: LineShape[]): number {
-    const center: Point = [box.x + box.width / 2, box.y + box.height / 2];
-    const beside = distanceTo(own, center, box.width + box.height);
-    const reach = beside === Infinity ? distanceTo(own, center) : beside;
-    const area: Rect = { x: center[0] - reach, y: center[1] - reach, width: reach * 2, height: reach * 2 };
-    return others.filter((line) => meets(line.track.box, area) && distanceTo(line, center, reach) < reach).length;
-}
-
-// 描いた線の形 (d と、文字を避ける計算に使う形)
-interface LineShape {
-    d: string;
-    // 線の両端 (×N を中点に置く)。兄弟の下を回る線と、通り道を渡る集約の線では null で、線の真ん中の点に置く
-    ends: [Point, Point] | null;
-    // 線の向きが上から下 (文字を避ける曲げと、線の横に置く ×N を当てる線)
-    tb: boolean;
-    track: Track;
-}
-
-// 線の形を曲線と直線のつながりから作る
-const shapeOf = (pieces: Piece[], tb: boolean, ends: [Point, Point] | null = null): LineShape => ({ d: piecesD(pieces), ends, tb, track: trackOf(pieces) });
-
-// 角を丸めた折れ線 (points) に、その先の曲線と直線 (tail) をつないだ形
-function polylineThen(points: Point[], tail: Piece[]): LineShape {
-    const lines = points.slice(1).map((point, index) => linePiece(points[index] as Point, point));
-    const [start, end] = [points[0] as Point, (tail[tail.length - 1] as Piece).to];
-    return { d: `${roundedPolyline(points)}${commandsOf(tail)}`, ends: [start, end], tb: false, track: trackOf([...lines, ...tail]) };
-}
-
-// 列の横の通り道から、下線の端へ横に入る部分: 通り道の始まり (gate) から縦に下り、角を丸めて near へ。bottom は曲がり始めてよい高さ。
-// 矢じりを付ける端 (arrow) では、矢じりの根元の手前で曲がり終え、根元のまん中へ横向きに入る。根元までの間が狭ければ、near まで曲がり続ける
-function passageInto(gate: Point, bottom: number, near: Point, arrow: boolean): Piece[] {
-    const straight = arrow && gate[0] - near[0] - ARROW_BASE >= ENTRY_TURN_MIN;
-    const base: Point = straight ? [near[0] + ARROW_BASE, near[1]] : near;
-    const corner: Point = [gate[0], near[1]];
-    const bend: Point = [gate[0], straight ? Math.max(bottom, near[1] - Math.max(ENTRY_BEND, corner[0] - base[0])) : bottom];
-    const turn: Piece = { from: bend, c1: mixPoint(bend, corner, ARC_HANDLE), c2: mixPoint(base, corner, ARC_HANDLE), to: base };
-    return [linePiece(gate, bend), turn, ...(straight ? [linePiece(base, near)] : [])];
-}
-
-// 列の横の通り道 x から、右の端が edge のノードへ矢じりで入る線の端。矢じりの手前で曲がり終える幅が足りなければ、端の空きを詰める
-// (詰めても足りないほど狭ければ詰めない)
-function sideEntryX(edge: number, x: number): number {
-    const room = x - edge - ARROW_BASE;
-    const gap = room - ENTRY_GAP_MIN < ENTRY_TURN_MIN ? ARROW_GAP : Math.max(ENTRY_GAP_MIN, room - ENTRY_TURN);
-    return edge + Math.min(ARROW_GAP, gap, (x - edge) / 2);
-}
-
-// 線が見出しを通り過ぎる所の、見出しの横の範囲と、線の高さ
-interface HeadingLane {
-    left: number;
-    right: number;
-    y: number;
-}
-
-// 見出しの並び (線の進む順) を、それぞれの高さで通り過ぎて終点へ入る線。高さは見出しの手前で替え終える。
-// bend は見出しの横の範囲の外の区間の形
-function headingLanePieces(start: Point, lanes: HeadingLane[], end: Point, bend = (from: Point, to: Point): Piece[] => [to[1] === from[1] ? linePiece(from, to) : lrPiece(from, to)]): Piece[] {
-    const pieces: Piece[] = [];
-    const ahead = end[0] < start[0] ? -1 : 1;
-    let at = start;
-    const go = (to: Point, parts: Piece[]): void => {
-        pieces.push(...parts);
-        at = to;
-    };
-    for (const { left, right, y } of lanes) {
-        const [near, far] = ahead > 0 ? [left, right] : [right, left];
-        const enter: Point = [near - Math.max(0, Math.min(UNDER_LEAD, ((near - at[0]) * ahead) / 2)) * ahead, y];
-        if (y !== at[1]) go(enter, bend(at, enter));
-        if (y !== end[1]) go([far, y], [linePiece(at, [far, y])]);
-    }
-    go(end, bend(at, end));
-    return pieces;
-}
-
-// 別の枠の見出しの通り道と、行き先の上の見出しの通り道を、左から順に。横の範囲が重なれば別の枠の方だけを残す
-function withLanes(others: HeadingLane[], own: HeadingLane[]): HeadingLane[] {
-    const apart = own.filter((lane) => others.every((other) => lane.right <= other.left || other.right <= lane.left));
-    return [...others, ...apart].sort((a, b) => a.left - b.left);
-}
-
-// ×N の数の文字を置く目安: 線の両端の中点か、線の真ん中の点。真ん中の点は線を点に分けて長さを測るので、×N を置くときだけ求める
-const middleOfEnds = ({ ends, track }: LineShape): Point => (ends ? [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2] : pointAlong(track, 1 / 2));
-// 矢じりを付ける線の先を、行き先から離す幅 (木の線は矢じりを持たない)
-// 兄弟の親から親を含まない箱の根へ入る木の線 (配置が中継点 [出る点, 入口, 角, 入る点] を返す) なら箱の向き、ほかの線は null。
-// 向きは角から入る点への進み方 (縦なら上から下、横なら左から右) で読む。根がさらに内側の範囲にいて、根のいる範囲の向きが箱と違うことがある
-function siblingEntryDirection({ points, direction, aggregate }: PlacedEdge): Direction | null {
-    const [, , corner, end] = points ?? [];
-    if (points?.length !== 4 || !corner || !end || direction === undefined || aggregate !== undefined) return null;
-    return Math.abs(corner[0] - end[0]) < Math.abs(corner[1] - end[1]) ? 'TB' : 'LR';
-}
 const isTreeLine = ({ edge }: PlacedEdge): boolean => edge.kind === 'tree';
 const setDiffMark = (element: SVGElement, mark: EdgeMark | undefined): void => {
     // 変わらないときは触らない。dataset を通すと、WebKit は style の属性をその場で書き出し、差分のない図でも属性の並びが変わる
@@ -1197,13 +666,7 @@ const setDiffMark = (element: SVGElement, mark: EdgeMark | undefined): void => {
     if (mark === undefined) delete element.dataset.diff;
     else element.dataset.diff = mark;
 };
-const arrowGapOf = (placed: PlacedEdge): number => (placed.edge.kind === 'tree' ? 0 : ARROW_GAP);
 
-// ×N の数の文字を、今の箱 (from) から to へ動かす
-function moveBadge(badge: SVGTextElement, from: Rect, to: Rect): void {
-    badge.setAttribute('x', String(Number(badge.getAttribute('x')) + to.x - from.x));
-    badge.setAttribute('y', String(Number(badge.getAttribute('y')) + to.y - from.y));
-}
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 const ease = (t: number): number => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 // 初めが速い緩急。押してすぐに、行き先の方へ動いたことが分かる
@@ -1269,6 +732,8 @@ export class MarkdagView {
     private nodeLevels = new Map<number, number>();
     // カーソルを重ねている線。押せることが分かるよう、選んだときと同じ太さで描く
     private hoveredEdge: string | null = null;
+    // カーソルのある押す帯 (か丸) のキー。何本かの帯が重なる所では、太く描く線 (hoveredEdge) と違うことがある
+    private hoveredHit: string | null = null;
     // 選んでいるグループ。枠の中のノードと、そこに出入りする線だけを残す。線は太くしない
     private groupChoice: GroupChoice = { ids: [] };
     private thicken = false;
@@ -1299,23 +764,42 @@ export class MarkdagView {
     // ノードごとのいちばん内側の範囲の向き、集約、集約点を置くために枠を広げた量
     private nodeDirections = new Map<number, Direction>();
     private aggregates: PlacedAggregate[] = [];
-    // 兄弟の下を回る線ごとの、間の兄弟 (止まったあとの配置で決まる。開閉の動きの途中で替わらない)
-    private underSiblings = new Map<PlacedEdge, EdgeUnderSiblings>();
-    // 矩形の組ごとの、別の枠の見出しの下の通り道
-    private laneMemo = new WeakMap<Map<number, Rect>, Map<UnderHeading, HeadingLane | null>>();
-    // 集約の元の項目から集約点への線が文字を避けて渡る通り道 (止まったあとの配置で決まる。避けない線は持たない)
-    private sourceLanes = new Map<PlacedEdge, SourceLane>();
+    // 配置の計算が決めた線の道筋 (止まったあとの形) と、向きを書いた、親を含まない枠への入口
+    private routes: Routes = NO_ROUTES;
+    // 止まったあとの枠の矩形。枝の開閉の動きの間、線のずれを求めるのに使う。動かすときに初めて作る (null は作る前)
+    private settledOutlines: Map<Frame, Rect | null> | null = null;
+    // 今の動きで新しく現れるノード (前の図にいなかったもの)
+    private entering: ReadonlySet<number> = new Set();
+    // 止まったあとの線の形 (角を丸めた形)。配置のたびに、初めに描くときに作る (null は作る前)
+    private settledRoutes: DrawnRoutes | null = null;
+    // 線が横に出るノードと下へ出るノード。配置のたびに、初めに描くときに求める (null は求める前)
+    private exits: ReturnType<MarkdagView['exitSides']> | null = null;
+    // 今の配置で最後に描いた下線の要素と、そのノード。動きの間は、作り直さずに端を動かす。まだ描いていなければ null
+    private underlines: Array<{ id: number; element: SVGLineElement; ends: UnderlineEnds }> | null = null;
+    // 最後に描いたこまの線 (角を丸めた形)
+    private drawnRoutes: DrawnRoutes = drawRoutes(NO_ROUTES);
+    // ×N の置き場。線のキーで引く。道筋が替わったら、次に描くときに決め直す (null)
+    private badgePlaces: Map<string, PlacedBadge> | null = null;
+    // ツリーの線の、親の色で描く側
+    private readonly trunks = new Trunks();
+    // 線と幹を描いた順 (集約の 1 本は、このあと)
+    private lineOrder: DrawnItem[] = [];
+    // 最後に線の重なりを描き分けたときの、線ごとの見た目、描く順、まとまりごとのツリーの線
+    private painted: { looks: Map<string, LineLook>; parts: PaintedPart[]; trunks: Map<number, Array<TrunkLook & { key: string }>>; paints: Map<string, LinePaint>; routes: DrawnRoutes } | null = null;
+    // 線かグループを選んでいるか、検索をしていて、残りの線を薄くしているか。選択が替わっても、線の要素の濃さは強調を付け直すまで
+    // 前のままなので、要素に付けた濃さと一緒に替える
+    private dimsLines = false;
+    private frameEntries: readonly FrameEntry[] = [];
+    // 配置に渡した、題の 1 行目の場所 (残像の番号でも引く) と、枠のラベルの幅の控え
+    private titles: ReadonlyMap<number, MeasuredTitle> = new Map();
+    private readonly labelWidths = new LabelWidths();
+    // 前の配置に渡した、枠のラベルの幅 (groups の並びの番号ごと)
+    private labels: ReadonlyMap<number, number> = new Map();
     private frameRooms = new Map<Frame, FrameRoom>();
     // 枠ごとの、内側に含む枠 (outline を広げるときに含める枠)。room のある図だけ
     private nestedFrames = new Map<Frame, Frame[]>();
     // 止まったときの Rust の outline と描く側の式の差 (一部共有のずらしなど)。毎こまの式の outline に足す
     private frameResiduals = new Map<Frame, Sides>();
-    // 集約点の、毎こまの式に足す差。枠のない集約では行き先の入る点からの差
-    private pointResiduals = new Map<string, Point>();
-    // 同じ枠の同じ側に、元の項目の集まりが違う組が並ぶ集約 (集約点を共通の親の線にそろえず、組ごとに置く) のキー
-    private separatePoints = new Set<string>();
-    // 枠の外を回る集約の 1 本の、枠の辺から通り道までの距離 (集約のキーごと)
-    private gutters = new Map<string, number>();
     private aggregateElements = new Map<string, AggregateElements>();
     // 線のキーごとの要素。線の層にある線の要素といつも同じにそろえる (片方にだけある要素を作らない)。
     // 描画の毎コマとホバーのたびに全部の線で引くので、線の層を探さずに済ませるために持つ
@@ -1360,9 +844,7 @@ export class MarkdagView {
     // 描いた枠の要素 (描いた順)。attachOverlay の { group } の相手を読むのに使う。label は枠のラベルの文字とロゴ
     private drawnFrames: Array<{ id: string; frame: Frame; outline: SVGElement; label: SVGElement[] }> = [];
     private press: Press | null = null;
-    // 最後に描いたこまの線の形 (向きつきの経路の図だけ。枠のラベルと ×N を線から離すのに使う)
-    private drawnLines: LineShape[] = [];
-    // ×N の文字の大きさを測る文字 (badgeBox が初めて測るときに作る) と、このコマで測った大きさ
+    // ×N の文字の大きさを測る文字 (初めて測るときに作る) と、置き場を決めたときに測った大きさ
     private badgeRuler: SVGTextElement | null = null;
     private readonly badgeSizes = new Map<string, { top: number; width: number; height: number }>();
     // 重ね置きの層 (attachOverlay が初めて呼ばれたときに作る) と、重ねた要素 (重ねた順)
@@ -1409,6 +891,10 @@ export class MarkdagView {
     private resharing = false;
     // 残像へ入る線。線の層 (edges) とは別に持ち、外へ渡さない
     private ghostEdges: PlacedEdge[] = [];
+    // 差分の消した線のうち、道筋を求めて描くもの
+    private goneLines: readonly ExtraLine[] = [];
+    // 1 本だけ見た目を変えた線 (setLineLook)
+    private readonly lineLooks = new Map<string, LineStyle>();
     // 配置上の親。残像があるときは、残像も入る (graph のものは、ドキュメントのノードだけ)
     private layoutParents: ReadonlyMap<number, number> = new Map();
     // 受け取ったドキュメントの数
@@ -1463,7 +949,7 @@ export class MarkdagView {
             (event) => {
                 this.releaseFrame();
                 this.press = this.pressOf(event);
-                const target = this.canvasTargetOf(event.target);
+                const target = this.canvasTargetOf(event);
                 if (target) this.hooks.onCanvasPointerDown?.(event, target);
             },
             { capture: true },
@@ -1532,6 +1018,16 @@ export class MarkdagView {
                 { capture: true, signal },
             );
         }
+
+        // 遅れて届いた書体で、枠のラベルの幅が変わることがある
+        document.fonts?.addEventListener(
+            'loadingdone',
+            () => {
+                this.labelWidths.refresh();
+                this.scheduleUpdate();
+            },
+            { signal },
+        );
 
         this.host = new Host(root, () => this.destroy());
         setHost(this, this.host);
@@ -1687,7 +1183,7 @@ export class MarkdagView {
         this.hidePopover();
         // 閉じた知らせの受け口が、図を片付けたか、もっと新しい文書に替えた
         if (isStale()) return;
-        this.hoveredEdge = null;
+        this.hoveredEdge = this.hoveredHit = null;
         // 前の図から引き継ぐ値は、前のノードを外す前に読む。外す途中のアプリのコードは、図を替えずに値だけを変えることがある
         const sameShape =
             parsed.nodes.length === this.nodes.length && parsed.nodes.every((node, index) => node.parent === this.nodes[index]?.parent);
@@ -1727,11 +1223,20 @@ export class MarkdagView {
         // 線と集約の要素は控えにあれば作り直さないので、DOM から外したら控えも空にする
         this.edgeElements.clear();
         this.aggregateElements.clear();
+        this.lineLooks.clear();
         this.elements.clear();
         this.boxes.clear();
         this.decorations.clear();
         this.lastSizes.clear();
         this.seenSizes.clear();
+        this.labelWidths.clear();
+        this.trunks.clear();
+        this.routes = NO_ROUTES;
+        this.settledRoutes = null;
+        this.exits = null;
+        this.underlines = null;
+        this.painted = null;
+        this.drawnRoutes = drawRoutes(NO_ROUTES);
         this.displayed.clear();
         this.drawGround(this.displayed);
 
@@ -1979,6 +1484,7 @@ export class MarkdagView {
         const { ghosts } = this;
         this.ghosts = null;
         this.ghostEdges = [];
+        this.goneLines = [];
         runAll([() => ghosts?.remove(), () => this.dropDrawnLayers()]);
     }
 
@@ -2023,7 +1529,7 @@ export class MarkdagView {
             isReduced ? [] : lines.moves.flatMap(({ ghost, node }) => {
                 const [from, to] = [rects.get(ghost), rects.get(node)].map((rect) => (rect ? boxWithin(rect) : undefined));
                 const body = this.elements.get(node);
-                return from && to && body ? [{ node, body, box: to, path: movePath(from, this.directionOf(ghost), to, this.directionOf(node)) }] : [];
+                return from && to && body ? [{ node, body, box: to, path: movePath(from, to, this.directionOf(node)) }] : [];
             }),
         );
     }
@@ -2130,11 +1636,12 @@ export class MarkdagView {
     // 図の領域の押下の相手。ノードの箱と開閉の円は null (図の領域の押下として扱わない)。枠は押せるもの (data-group を持つもの) だけ。
     // 押下を先に受けたもの (GUI 編集の入力を決めるなど) が図を描き直すと、押した枠の要素はもう図の中にない。
     // そのときだけ、要素に残っている data-group で見分ける
-    private canvasTargetOf(element: EventTarget | null): CanvasTarget | null {
-        const target = element instanceof Element ? element : null;
+    private canvasTargetOf(event: PointerEvent): CanvasTarget | null {
+        const target = event.target instanceof Element ? event.target : null;
         if (target?.closest('.mdag-box, .mdag-fold')) return null;
         const hit = target?.closest<SVGElement>('.mdag-edge-hit, .mdag-aggregate-point[data-pressable]');
-        const key = hit?.dataset.key ?? null;
+        const own = hit?.dataset.key ?? null;
+        const key = own !== null && hit?.matches('.mdag-edge-hit') ? this.pickAt(event, own) : own;
         const edge = hit ? this.find(key) : undefined;
         if (edge && key !== null && this.aggregateByKey(key)) return { kind: 'edge', edge, aggregate: key };
         if (edge) return { kind: 'edge', edge };
@@ -2699,20 +2206,24 @@ export class MarkdagView {
             const outline = this.outlineOf(frame, this.targets);
             return outline ? [{ ...outline, y: outline.y - LABEL_HEIGHT, height: outline.height + LABEL_HEIGHT }] : [];
         });
-        return boundsOf([...[...this.targets].map(([id, rect]) => this.withGap(id, rect)), ...framed, ...this.shiftedLabelRects()]);
+        // 線は、ノードと枠の外を回ることがある
+        const lines = roomOf(this.routes, LINE_ROOM);
+        return boundsOf([...[...this.targets].map(([id, rect]) => this.withGap(id, rect)), ...framed, ...this.shiftedLabelRects(), ...(lines ? [lines] : [])]);
     }
 
-    // 線の右へずらした枠のラベルの矩形 (動き終えたあとの配置で。ずらしのない図では空)
+    // 入ってくる線を避けてずらした枠のラベルの矩形 (動き終えたあとの配置で。ずらしのない図では空)
     private shiftedLabelRects(): Rect[] {
-        if (this.nodeDirections.size === 0) return [];
-        const { edges, routes } = this.lineShapes(this.targets, true);
-        const lines = [...edges.values(), ...routes.values()];
         return this.frames.flatMap((frame) => {
-            const outline = this.outlineOf(frame, this.targets);
-            if (!outline) return [];
-            const { x, width } = this.frameLabelSpan(frame, outline, lines, this.iconContext());
-            return x === outline.x + FRAME_LABEL_INSET ? [] : [{ x, y: outline.y - LABEL_HEIGHT, width, height: LABEL_HEIGHT }];
+            const shift = this.labelShiftOf(frame);
+            const outline = shift && this.outlineOf(frame, this.targets);
+            return outline ? [this.labelRectOf(frame, outline)] : [];
         });
+    }
+
+    // 枠のラベルの矩形。outline は枠の矩形
+    private labelRectOf(frame: Frame, outline: Rect): Rect {
+        const group = this.model?.groups.findIndex(({ id }) => id === frame.group.id) ?? -1;
+        return { x: outline.x + (this.labelShiftOf(frame)?.dx ?? FRAME_LABEL_INSET), y: outline.y - LABEL_HEIGHT, width: this.labels.get(group) ?? 0, height: LABEL_HEIGHT };
     }
 
     // 図の内容の範囲を、図の領域から inset を除いた所の中央に収める (動きなしで替える)。少し余白を残し、
@@ -2822,6 +2333,34 @@ export class MarkdagView {
         return { x: (cx - rect.x - paddingX) * k, y: (cy - rect.y) * k };
     }
 
+    // 線を引くドラッグの途中に出す線。sources のそれぞれから、重ねている相手のノードか、マウスカーソルの位置まで。
+    // 座標は nodeRects と同じ。相手のノードが見えていなければ null
+    /** @internal */
+    linkDraft(sources: readonly number[], end: DraftEnd): LinkDraft | null {
+        // 最上位のノードは、矢印が入るとルートからの線が消える
+        const keepsTreeLine = (id: number): boolean => (this.nodes[id - 1]?.depth ?? 0) > 2;
+        return draftOf(sources, end, {
+            transform: this.getTransform(),
+            rects: this.displayed,
+            padding: paddingX,
+            direction: this.model?.direction ?? 'LR',
+            groups: this.model?.groups ?? [],
+            groupsOf: this.model?.groupsOf ?? new Map(),
+            directionOf: (id) => this.directionOf(id),
+            parentOf: (id) => this.layoutParents.get(id),
+            edges: this.edges,
+            entryOf: (id, rect, direction) => this.arrowEntryOf(id, rect, direction, keepsTreeLine(id)),
+            titleOf: (id, rect) => this.titleMiddleOf(id, rect),
+        });
+    }
+
+    // 矢印の先が入る点。左から右は題の高さ、上から下は上の辺の中央の少し上。
+    // 詳細を開いたノードはツリーの線も題の高さに入るので、両方が入るなら矢印を少し上げる
+    private arrowEntryOf(id: number, rect: Rect, direction: Direction, meetsTreeLine: boolean): Point {
+        if (direction === 'TB') return [centerX(rect), rect.y - ARROW_GAP];
+        return [rect.x, this.titleMiddleOf(id, rect) - (meetsTreeLine && this.joinsAtTitle(id) ? OPEN_ARROW_LIFT : 0)];
+    }
+
     // ノードのいる範囲の向き (直近の配置の結果)。向きつきの経路に入らない図と、配置にないノード (閉じた枝の中、文書にない id) は 'LR'
     /** @internal */
     nodeDirection(id: number): Direction {
@@ -2834,38 +2373,13 @@ export class MarkdagView {
     }
 
     // 直近の配置の、親を含まない枠 (兄弟だけを囲み、外と違う向きで並ぶ範囲) の根たちと枠の中の向き。
-    // 兄弟の親から根へ入る木の線が配置の中継点 (入口) を持つ。同じ枠の根への入口は、枠の向きの方向には同じ位置で、
-    // 直角の方向に ENTRY_FAN_GAP 以下の間隔で並ぶので、同じ親でそう並ぶ入口の線の終点を 1 つの枠の根とみなす (枠のないグループも含む)
+    // 根が 2 つ以上あるかは残像も入れて数え、残像は根に入れない
     /** @internal */
     siblingFrames(): Array<{ roots: number[]; direction: Direction }> {
-        const lines = new Map<string, Array<{ target: number; along: number; direction: Direction }>>();
-        // 間に残像がいても同じ枠とみなせるように、残像への入口も並びに入れて数え、根には入れない
-        for (const placed of [...this.edges, ...this.ghostEdges]) {
-            const gate = placed.points?.[1];
-            const inner = siblingEntryDirection(placed);
-            if (!gate || inner === null) continue;
-            const [fixed, along] = inner === 'TB' ? [gate[0], gate[1]] : [gate[1], gate[0]];
-            const key = `${placed.edge.source}:${inner}:${fixed}`;
-            const group = lines.get(key) ?? [];
-            group.push({ target: placed.edge.target, along, direction: inner });
-            lines.set(key, group);
-        }
-        const frames: Array<{ roots: number[]; direction: Direction }> = [];
-        for (const group of lines.values()) {
-            const sorted = [...group].sort((a, b) => a.along - b.along);
-            const clusters: Array<Set<number>> = [];
-            let last = -Infinity;
-            for (const line of sorted) {
-                if (clusters.length === 0 || line.along - last > ENTRY_FAN_GAP + 1e-6) clusters.push(new Set());
-                clusters[clusters.length - 1]?.add(line.target);
-                last = line.along;
-            }
-            for (const cluster of clusters) {
-                const roots = group.filter((line) => line.target > 0 && cluster.has(line.target)).map((line) => line.target);
-                if (roots.length > 0) frames.push({ roots, direction: group[0]?.direction ?? 'LR' });
-            }
-        }
-        return frames;
+        return this.frameEntries.flatMap(({ roots, direction, outerDirection }) => {
+            const own = roots.filter((id) => id > 0);
+            return roots.length > 1 && direction !== outerDirection && own.length > 0 ? [{ roots: own, direction }] : [];
+        });
     }
 
     // 直近の配置の、join の集約のキー (集約の 1 本の選択が描き直したあとも図にあるかを確かめる)
@@ -3044,35 +2558,65 @@ export class MarkdagView {
         return true;
     }
 
+    // 線の道筋と枠の入口を受け取る。配置を外の関数が決めた図 (null) には道筋がない
+    // edges は、道筋の計算の線の番号が指す並び。gone は、道筋を求めるために渡した消した線で、同じ両端を結ぶ関係の線が図にあれば描かない
+    private takeRoutes(routing: Routing, edges: ReadonlyArray<PlacedEdge | undefined>, gone: readonly ExtraLine[] = []): void {
+        this.badgePlaces = null;
+        const linked = new Set(this.edges.filter((placed) => !isTreeLine(placed)).map(({ edge }) => `${edge.source}>${edge.target}`));
+        const extraLines = gone.map((line) => (linked.has(`${line.source}>${line.target}`) ? undefined : line));
+        this.goneLines = extraLines.flatMap((line) => line ?? []);
+        this.frameEntries = routing.frameEntries;
+        this.settledOutlines = null;
+        this.settledRoutes = null;
+        this.exits = null;
+        this.underlines = null;
+        this.routes = withBends(drawnRoutesOf(routing, { edges, aggregates: this.aggregates, ghostEdges: this.ghostEdges, extraLines }));
+        this.edges = this.withDrawnPoints(this.edges);
+    }
+
+    // 描いた道筋の点を入れた線。どの知らせでも同じ値を渡す。
+    // points は角を丸める前の点で、集約に入る線では集約点を通って行き先まで。source と target はその両端
+    private withDrawnPoints(edges: readonly PlacedEdge[]): PlacedEdge[] {
+        const { lines, joins } = this.routes;
+        return edges.map((placed) => {
+            const route = lines.get(this.edgeKey(placed));
+            const aggregate = this.aggregateOfEdge(placed);
+            const rest = aggregate && joins.get(aggregate.key);
+            const points = [...cleaned(route?.points ?? []), ...cleaned(rest?.points ?? []).slice(1)];
+            const [source, target] = [points[0], points.at(-1)];
+            return source && target ? { ...placed, source, target, points } : placed;
+        });
+    }
+
+    // 動いている途中の矩形に合わせて伸び縮みさせた道筋。道筋は考え直さない
+    private routesAt(rects: Map<number, Rect>): Routes {
+        const settled = (this.settledOutlines ??= new Map(this.frames.map((frame) => [frame, this.outlineOf(frame, this.targets)])));
+        const rectOf = (on: AnchorOn, nodes: Map<number, Rect>, outlineOf: (frame: Frame) => Rect | null | undefined): Rect | undefined => {
+            if ('node' in on) return nodes.get(on.node);
+            const frame = 'frame' in on ? this.frames.find((item) => this.isFrameAt(item, on.frame)) : undefined;
+            return (frame && outlineOf(frame)) ?? undefined;
+        };
+        const shiftOf = withHubShifts(
+            this.routes,
+            shiftsBetween(
+                (on) => rectOf(on, this.targets, (frame) => settled.get(frame)),
+                (on) => rectOf(on, rects, (frame) => this.outlineOf(frame, rects)),
+            ),
+        );
+        return stretchedRoutes(this.routes, shiftOf, this.entering);
+    }
+
     // 配置の結果のうち向きつきの経路の図だけの値を受け取り、毎こまの式に足す差を、止まったときの矩形 (targets) で覚える。
     // ほかの図 (nodeDirections が空) と、配置を外の関数が決めた図 (null) では全部空にする
     private takeDirected(result: DocumentLayout | null): void {
         this.nodeDirections = result?.nodeDirections ?? new Map();
         this.aggregates = result?.aggregates ?? [];
-        this.underSiblings = new Map();
-        this.sourceLanes = new Map();
         this.frameRooms = new Map();
         this.nestedFrames = new Map();
         this.frameResiduals = new Map();
-        this.pointResiduals = new Map();
-        this.separatePoints = new Set();
-        this.gutters = new Map();
         this.outlineMemo = null;
-        this.laneMemo = new WeakMap();
         if (!result || this.nodeDirections.size === 0) return;
         const { frames } = result;
-        // 同じ見出しの下を渡る線どうしで、通り道の計算を分け合う
-        const headings = new Map<string, UnderHeading>();
-        const shared = (heading: UnderHeading): UnderHeading => {
-            const key = `${heading.across.join()}|${heading.row.join()}`;
-            const known = headings.get(key) ?? heading;
-            headings.set(key, known);
-            return known;
-        };
-        for (const under of result.underSiblings) {
-            const placed = result.edges[under.edge];
-            if (placed) this.underSiblings.set(placed, under.headings ? { ...under, headings: under.headings.map(shared) } : under);
-        }
         for (const frame of frames) if (frame.room) this.frameRooms.set(frame, frame.room);
         if (this.frameRooms.size > 0) {
             for (const frame of frames) {
@@ -3096,24 +2640,6 @@ export class MarkdagView {
             if (Object.values(sides).some((value) => Math.abs(value) > 1e-6)) this.frameResiduals.set(frame, sides);
         }
         this.outlineMemo = null;
-        const bySide = new Map<string, PlacedAggregate[]>();
-        for (const aggregate of this.aggregates) {
-            const outline = aggregate.frame === undefined ? null : frames[aggregate.frame]?.outline;
-            if (!outline) continue;
-            const side = `${aggregate.frame}:${aggregate.inner}`;
-            bySide.set(side, [...(bySide.get(side) ?? []), aggregate]);
-            const [, turn] = aggregate.route;
-            if (aggregate.inner !== aggregate.outer && turn) this.gutters.set(aggregate.key, aggregate.outer === 'TB' ? turn[1] - rectBottom(outline) : turn[0] - rectRight(outline));
-        }
-        for (const list of bySide.values()) {
-            if (new Set(list.map(({ sources }) => sources.join())).size > 1) for (const { key } of list) this.separatePoints.add(key);
-        }
-        for (const aggregate of this.aggregates) {
-            const base = this.aggregateBase(aggregate, this.targets, formula);
-            const [px, py] = aggregate.point;
-            if (base && Number.isFinite(px) && Number.isFinite(py)) this.pointResiduals.set(aggregate.key, [px - base[0], py - base[1]]);
-        }
-        this.sourceLanes = this.planSourceLanes();
     }
 
     // 向きつきの図の枠の outline を、描く側の式で作る: frameOutline から始め、room のある図では内側の枠の outline を
@@ -3158,41 +2684,6 @@ export class MarkdagView {
         return this.outlineMemo;
     }
 
-    // 集約点を置く枠 (枠のない集約では undefined)
-    private frameOfAggregate(aggregate: PlacedAggregate): Frame | undefined {
-        return aggregate.frame === undefined ? undefined : this.frames[aggregate.frame];
-    }
-
-    // 集約点を式で求めた値 (止まったときの差を足す前)。枠のある集約は配置と同じ式 (深さの方向は中身の端 + room / 2、
-    // 兄弟の方向は中と外の向きが同じなら共通の親の線の点、違うか、同じ枠の同じ側に元の項目の集まりが違う組が並べば元の項目の線の点の中点)。
-    // 枠のない集約は行き先の入る点 (差を足すと、行き先の手前の点になる)
-    private aggregateBase(aggregate: PlacedAggregate, rects: Map<number, Rect>, outlines: Map<Frame, Rect | null>): Point | null {
-        const { inner, outer } = aggregate;
-        const frame = this.frameOfAggregate(aggregate);
-        if (!frame) {
-            const target = rects.get(aggregate.target);
-            if (!target) return null;
-            const line = this.linePoint(aggregate.target, target, outer);
-            return outer === 'TB' ? [line, target.y] : [target.x, line];
-        }
-        const room = LAYOUT_DEFAULTS.spacingHorizontal / 2;
-        const nested = (this.nestedFrames.get(frame) ?? []).flatMap((inner) => outlines.get(inner) ?? []);
-        const content = [...frame.members.flatMap((id) => rects.get(id) ?? []), ...nested];
-        const lines = aggregate.sources.flatMap((id) => {
-            const rect = rects.get(id);
-            return rect ? [this.linePoint(id, rect, inner)] : [];
-        });
-        if (content.length === 0 || lines.length === 0) return null;
-        const parent = inner === outer && !this.separatePoints.has(aggregate.key) ? rects.get(aggregate.commonParent) : undefined;
-        const along = parent ? this.linePoint(aggregate.commonParent, parent, inner) : middleOf(lines);
-        return inner === 'TB' ? [along, Math.max(...content.map(rectBottom)) + room / 2] : [Math.max(...content.map(rectRight)) + room / 2, along];
-    }
-
-    // ノードの線の点: 上から下は矩形の中央の x、左から右は下線の高さ
-    private linePoint(id: number, rect: Rect, direction: Direction): number {
-        return direction === 'TB' ? centerX(rect) : rectBottom(rect) + this.lineWidthOf(id) / 2;
-    }
-
     // 開閉の丸を持つノードか (Markdown の子がいる)
     private hasFold(id: number): boolean {
         return (this.childrenOf.get(id) ?? []).length > 0;
@@ -3203,39 +2694,19 @@ export class MarkdagView {
         return this.nodeDirections.get(id) === 'TB' && this.hasFold(id) ? foldBottomY(rect) : rectBottom(rect);
     }
 
-    // 線が出る点: 左から右は下線の右端、上から下は下線の中央 (exitY の高さ)
-    private exitPoint(id: number, rect: Rect, direction: Direction): Point {
-        return direction === 'TB' ? [centerX(rect), this.exitY(id, rect)] : [rectRight(rect), rectBottom(rect)];
+    // 横から出入りする線を、下線ではなく題の高さでつなぐノードか (左から右の範囲で、詳細を開いているノードと残像)
+    private joinsAtTitle(id: number): boolean {
+        return this.titles.get(id)?.open === true && this.directionOf(id) === 'LR';
     }
 
-    private lineWidthOf(id: number): number {
-        return LAYOUT_DEFAULTS.lineWidth(this.nodes[id - 1]?.depth ?? 1);
+    // 題の 1 行目の真ん中の高さ
+    private titleMiddleOf(id: number, rect: Rect): number {
+        return rect.y + (this.titles.get(id)?.middle ?? TITLE_MIDDLE);
     }
 
-    // この矩形の組で描く集約点
-    private aggregatePointOf(aggregate: PlacedAggregate, rects: Map<number, Rect>): Point | null {
-        const base = this.aggregateBase(aggregate, rects, this.directedOutlines(rects).formula);
-        const residual = this.pointResiduals.get(aggregate.key);
-        if (!base || !residual) return null;
-        return [base[0] + residual[0], base[1] + residual[1]];
-    }
-
-    // 集約点から行き先までの経路。枠の中と外の向きが違えば枠の outline の外の gutter を回る 4 点、
-    // 同じか枠がなければ 2 点。上から入る 1 本は矢じりのぶん上で止める
-    private aggregateRouteOf(aggregate: PlacedAggregate, point: Point, rects: Map<number, Rect>): Point[] | null {
-        const target = rects.get(aggregate.target);
-        if (!target) return null;
-        const entry = entryPoint(target, aggregate.outer, ARROW_GAP);
-        const frame = this.frameOfAggregate(aggregate);
-        const outline = frame && aggregate.inner !== aggregate.outer ? this.outlineOf(frame, rects) : null;
-        if (!outline) return [point, entry];
-        const gutter = this.gutters.get(aggregate.key) ?? spacingDepth(aggregate.outer) / 2;
-        if (aggregate.outer === 'TB') {
-            const y = rectBottom(outline) + gutter;
-            return [point, [point[0], y], [entry[0], y], entry];
-        }
-        const x = rectRight(outline) + gutter;
-        return [point, [x, point[1]], [x, entry[1]], entry];
+    // 横から出入りする線をつなぐ高さ
+    private joinHeightOf(id: number, rect: Rect): number {
+        return this.joinsAtTitle(id) ? this.titleMiddleOf(id, rect) : rectBottom(rect);
     }
 
     // 描く枠の矩形。見えているメンバーが 1 つだけの枠も描き、見えているメンバーがなければ描かない (null)
@@ -3438,11 +2909,16 @@ export class MarkdagView {
     }
 
     private sizesChanged(): boolean {
-        const animated = this.animatedBoxes();
-        return [...this.measuredIds()].some((id) => {
-            const box = this.boxOf(id);
-            return box !== undefined && this.lastSizes.get(id) !== this.sizeOf(box, animated).join('x');
-        });
+        // 測り直しは 1 度きりなので、箱の大きさが変わっていても済ませておく
+        const isRelabeled = this.labelWidths.settle(this.labelWidthOf);
+        const now = this.measuringNow();
+        return (
+            isRelabeled ||
+            [...this.measuredIds()].some((id) => {
+                const box = this.boxOf(id);
+                return box !== undefined && this.lastSizes.get(id) !== this.sizeKeyOf(id, box, now);
+            })
+        );
     }
 
     // 箱の大きさを、前の配置のとき (changed) と、前に確かめたとき (grown) と比べ、今の大きさを覚える。
@@ -3450,12 +2926,14 @@ export class MarkdagView {
     private compareSizes(): { changed: boolean; grown: boolean; byImages: boolean; remaining: boolean } {
         const measured = this.measuredIds();
         const { arrived, remaining } = this.lookAtImages(measured);
-        const animated = this.animatedBoxes();
-        const result = { changed: false, grown: false, byImages: true, remaining };
+        const now = this.measuringNow();
+        // 枠のラベルの幅の変化は、画像によるものではないので待たない
+        const isRelabeled = this.labelWidths.settle(this.labelWidthOf);
+        const result = { changed: isRelabeled, grown: isRelabeled, byImages: !isRelabeled, remaining };
         for (const id of measured) {
             const box = this.boxOf(id);
             if (!box) continue;
-            const size = this.sizeOf(box, animated).join('x');
+            const size = this.sizeKeyOf(id, box, now);
             const last = this.lastSizes.get(id);
             if (size !== last) result.changed = true;
             if (size === (this.seenSizes.get(id) ?? last)) continue;
@@ -3486,21 +2964,59 @@ export class MarkdagView {
         return { arrived, remaining };
     }
 
-    // CSS の animation か transition が動いている要素を含むノードの箱
-    private animatedBoxes(): Set<Element> {
-        const boxes = new Set<Element>();
+    private measuringNow(): MeasuringNow {
+        const [animated, moving] = [new Set<Element>(), new Set<Element>()];
         for (const animation of this.measuredLayers().flatMap((layer) => layer.getAnimations({ subtree: true }))) {
-            const box = animation.effect instanceof KeyframeEffect ? animation.effect.target?.closest('.mdag-box') : null;
-            if (box && !(this.drawnDiff !== null && isDiffMotion(animation))) boxes.add(box);
+            const { effect } = animation;
+            if (!(effect instanceof KeyframeEffect) || (this.drawnDiff !== null && isDiffMotion(animation))) continue;
+            const box = effect.target?.closest('.mdag-box');
+            if (!box) continue;
+            animated.add(box);
+            if (!isPaintOnly(effect)) moving.add(box);
         }
-        return boxes;
+        let row: number | null | undefined;
+        return { animated, moving, usualRow: () => (row === undefined ? (row = rowHeightOf(this.nodeLayer)) : row) };
     }
 
     // ノードの箱の大きさ (はみ出した中身を含み、図の拡大縮小の影響を受けない整数の px)。中で CSS の動きが続く箱は、
     // 読む時刻ではみ出しが変わって配置のやり直しのたびに大きさが変わるので、はみ出しを含まない箱そのものの大きさを使う
-    private sizeOf(box: HTMLElement, animated: Set<Element>): [number, number] {
+    private sizeOf(box: HTMLElement, { animated }: MeasuringNow): [number, number] {
         return animated.has(box) ? [box.offsetWidth, box.offsetHeight] : [box.scrollWidth, box.scrollHeight];
     }
+
+    // 配置のやり直しがいるかを比べる文字。詳細を開いているノードと、1 行目が高いノードでは、箱の大きさが同じでも題の場所が変わると
+    // 線のつなぎ方が変わるので、題の場所も入れる
+    // title は、もう測った題の場所 (既定と同じなら null)。省けばここで測る
+    private sizeKeyOf(id: number, box: HTMLElement, now: MeasuringNow, title: MeasuredTitle | null = this.titlesOf([[id, box]], now).get(id) ?? null): string {
+        const size = this.sizeOf(box, now).join('x');
+        return title && (title.open || title.middle !== TITLE_MIDDLE) ? `${size}@${title.middle},${title.right}` : size;
+    }
+
+    // 題の 1 行目の場所。残像は、箱の真ん中の高さで線につなぐ
+    private titlesOf(boxes: Iterable<readonly [number, HTMLElement]>, { moving, usualRow }: MeasuringNow): Map<number, MeasuredTitle> {
+        const targets = [...boxes].flatMap(([id, box]) => (id > 0 ? [{ id, box, open: this.opensDetails(id, box), isMoving: moving.has(box) }] : []));
+        return measureTitles(targets, usualRow);
+    }
+
+    // 詳細をノードの中に出しているか (差分で丸ごと消えた詳細も、出していれば含める)
+    private opensDetails(id: number, box: HTMLElement): boolean {
+        const node = this.nodes[id - 1];
+        return node !== undefined && this.detailsModeOf(node) === 'always' && box.querySelector('.mdag-details') !== null;
+    }
+
+    // 枠のラベルの幅を、groups の並びの番号ごとに。初めて測った幅は、描いた直後で書体がそろっていないことがあるので、次のコマで測り直す
+    private measureLabels({ groups }: GraphModel): Map<number, number> {
+        const context = this.iconContext();
+        const labels = groups.flatMap((group, index): Array<[number, string]> => (group.boundary ? [[index, `${group.label}\n${frameLabelParts(group, 0, 0, '', context).textX}`]] : []));
+        const widths = this.labelWidths.widthsOf(labels, this.labelWidthOf);
+        if (this.labelWidths.hasFresh) this.scheduleUpdate();
+        return widths;
+    }
+
+    private readonly labelWidthOf = (index: number): number => {
+        const group = this.model?.groups[index];
+        return group ? this.measureFrameLabel(group, 0, 0, this.iconContext()).width : 0;
+    };
 
     // 閉じていたノードの DOM は、初めて表示されるときに作る。閉じたあとは消さずに display: none で残す。
     // 層に入れるのは呼んだ側 (文書の順の所に置く)
@@ -3714,6 +3230,7 @@ export class MarkdagView {
         this.showMotion(this.displayed, this.animation === 0);
         // 枠と凡例は、そのロゴを使うグループがあるときだけ作り直す。枠は今表示している位置で描き直す
         if (groupIconRefs(model).has(ref)) {
+            this.labelWidths.refresh();
             this.syncLegend();
             this.drawFrames(this.displayed);
             this.drawGround(this.displayed);
@@ -4114,16 +3631,17 @@ export class MarkdagView {
         const seen = part === null ? null : this.seenOf(part);
         const countedParents = (seen && this.marks?.showChips(seen, this.boxes)) ?? new Set<number>();
         const ghosts = seen && this.showGhosts(seen, override === null);
-        const animated = this.animatedBoxes();
-        const measure = (id: number, box: HTMLElement | undefined): [number, number] => {
-            const [width, height] = box ? this.sizeOf(box, animated) : [0, 0];
-            if (box) this.lastSizes.set(id, `${width}x${height}`);
-            return [width, height];
-        };
+        const now = this.measuringNow();
+        const boxes = [...this.measuredIds()].flatMap((id): Array<[number, HTMLElement]> => {
+            const box = this.boxOf(id);
+            return box ? [[id, box]] : [];
+        });
+        const sizes = new Map(boxes.map(([id, box]) => [id, this.sizeOf(box, now)]));
+        const sizeOf = (id: number): [number, number] => sizes.get(id) ?? [0, 0];
         const input: LayoutInput = {
             name: 'view',
             nodes: this.nodes.map((node) => {
-                const [width, height] = measure(node.id, visible.has(node.id) ? this.boxes.get(node.id) : undefined);
+                const [width, height] = sizeOf(node.id);
                 return { id: node.id, label: node.refText, width, height, groups: node.groups };
             }),
             treeEdges: this.nodes.flatMap((node) => (node.parent === null ? [] : [{ source: node.parent, target: node.id }])),
@@ -4132,8 +3650,18 @@ export class MarkdagView {
             folded: [...this.folded],
         };
 
+        const titles = this.titlesOf(boxes, now);
+        for (const [id, box] of boxes) this.lastSizes.set(id, this.sizeKeyOf(id, box, now, titles.get(id) ?? null));
         this.seenSizes.clear();
         this.lookAtImages(this.measuredIds());
+        // 残像には下線がないので、線は箱の真ん中の高さでつなぐ
+        for (const id of ghosts?.shown ?? []) {
+            const [width, height] = sizeOf(id);
+            titles.set(id, { middle: height / 2, right: width, open: true, boxed: true });
+        }
+        this.titles = titles;
+        this.labels = this.measureLabels(model);
+        const measured = { titles, labels: this.labels };
 
         const started = performance.now();
         let graph: VisibleGraph;
@@ -4141,8 +3669,10 @@ export class MarkdagView {
         if (override === null) {
             // 射影、枠のまとまり、枠の配置は Rust が 1 回の呼び出しで行う。まとまりにできる枠は箱として 1 回で置く。
             // まとまりにできない枠があるときだけ、前回の張り出しのぶんだけ間隔を空けて上限の回数まで配置し直し、入り込みの一番少ない回を採る
-            const options = model.direction === undefined ? {} : { direction: model.direction };
-            const withGhosts = ghosts && layoutWithGhosts(input, model, options, ghosts.placed, { shown: ghosts.shown, sizeOf: ({ id }) => measure(id, ghosts.boxOf(id)) });
+            // 消した線は、残った線の道筋が決まったあとに、位置を動かさずに道筋だけを求める
+            const gone = (seen && this.drawnDiff?.lines.goneIn(seen, (id) => visible.has(id) || (ghosts?.shown.has(id) ?? false))) ?? [];
+            const options = { ...(model.direction === undefined ? {} : { direction: model.direction }), measured, ...(gone.length === 0 ? {} : { extraLines: gone }) };
+            const withGhosts = ghosts && layoutWithGhosts(input, model, options, ghosts.placed, { shown: ghosts.shown, sizeOf: ({ id }) => sizeOf(id) });
             const result = withGhosts?.layout ?? layoutDocument(input, model, options);
             graph = result.graph;
             this.layoutParents = withGhosts?.layoutParent ?? graph.layoutParent;
@@ -4152,10 +3682,7 @@ export class MarkdagView {
             this.gaps = result.gaps;
             this.edges = result.edges;
             this.takeDirected(result);
-            for (const under of withGhosts?.ghostUnderSiblings ?? []) {
-                const placed = this.ghostEdges[under.edge];
-                if (placed) this.underSiblings.set(placed, under);
-            }
+            this.takeRoutes(result.routing, this.edges, gone);
             this.frameShifts = this.nodeDirections.size === 0 ? MarkdagView.shiftsOf(result.frames, result.rects) : new Map();
         } else {
             graph = project(input);
@@ -4174,6 +3701,12 @@ export class MarkdagView {
             this.frames = projectAndFrames(input, model, siblings).frames;
             this.frameShifts = new Map();
             this.takeDirected(null);
+            const placedOf = new Map(result.edges.map((placed) => [this.edgeKey(placed), placed]));
+            const direction = model.direction === undefined ? {} : { direction: model.direction };
+            this.takeRoutes(
+                routeDocument(input, model, result.rects, { ...direction, measured }),
+                graph.edges.map((edge) => placedOf.get(this.edgeKey({ edge }))),
+            );
         }
         const layoutMs = performance.now() - started;
         this.graph = graph;
@@ -4232,6 +3765,7 @@ export class MarkdagView {
             edges: this.edges.map(keyed),
             aggregates: this.aggregates,
             ghostEdges: this.ghostEdges.filter(isTreeLine).map(keyed),
+            gone: this.goneLines,
             isPlaced: (id) => this.targets.has(id),
         });
     }
@@ -4274,7 +3808,7 @@ export class MarkdagView {
         }
     }
 
-    private edgeKey = (placed: PlacedEdge): string => `${placed.edge.kind}:${placed.edge.source}>${placed.edge.target}`;
+    private edgeKey = (placed: Pick<PlacedEdge, 'edge'>): string => `${placed.edge.kind}:${placed.edge.source}>${placed.edge.target}`;
 
     // 矢印の色は線ごとに変わるので、色ごとに marker を作る。色は枝の色の一覧に限られるので、数は増え続けない
     private markerFor(color: string): string {
@@ -4322,6 +3856,7 @@ export class MarkdagView {
             // 押せるかは文書の指定と interaction で決まり、interaction を切り替えたら足すか外す
             if (pressable && !elements.hit) {
                 elements.hit = this.createEdgeHit(key, this.edgeTitleOf(placed));
+                elements.drawn = undefined;
             } else if (!pressable && elements.hit) {
                 elements.hit.remove();
                 elements.hit = null;
@@ -4335,35 +3870,47 @@ export class MarkdagView {
                 ? 'var(--markdag-edge-excluded)'
                 : (this.colorOf.get(aggregate ? aggregate.commonParent : isTree ? edge.target : edge.source) ?? NO_BRANCH_COLOR);
             path.style.stroke = color;
-            path.style.strokeWidth = isTree ? String(LAYOUT_DEFAULTS.lineWidth(this.nodes[edge.target - 1]?.depth ?? 1)) : '';
+            path.style.strokeWidth = isTree ? String(this.plainWidthOf(placed)) : '';
             const mark = this.drawnDiff?.lines.markOf(key);
             setDiffMark(path, mark);
             if (!isTree && !aggregate) path.setAttribute('marker-end', this.arrowFor(color, mark));
             else if (aggregate) path.removeAttribute('marker-end');
 
             const members = edge.memberRelationIndexes.length;
-            if (members > 1 && !elements.badge) {
-                elements.badge = svgElement('text', 'mdag-edge-badge');
-                elements.badge.dataset.key = key;
-            }
-            if (elements.badge) {
+            if (members > 1) {
+                if (!elements.badge) {
+                    elements.badge = svgElement('text', 'mdag-edge-badge');
+                    elements.badge.dataset.key = key;
+                }
                 elements.badge.style.fill = color;
-                elements.badge.textContent = members > 1 ? `×${members}` : '';
+                elements.badge.textContent = `×${members}`;
                 setDiffMark(elements.badge, mark);
+            } else if (elements.badge) {
+                elements.badge.remove();
+                elements.badge = null;
             }
         }
         this.syncAggregateElements(pressable);
+        this.trunks.sync(this.trunkOwners());
         this.arrangeEdges();
         // 重ねている線は、押す帯がページにある線だけを指す (帯がなくなると、カーソルが離れた知らせは来ない)
-        if (this.hoveredEdge !== null && !(this.edgeElements.get(this.hoveredEdge) ?? this.aggregateElements.get(this.hoveredEdge))?.hit) this.hoveredEdge = null;
+        const isGone = (key: string | null): boolean => key !== null && !(this.edgeElements.get(key) ?? this.aggregateElements.get(key))?.hit;
+        if (isGone(this.hoveredHit) || isGone(this.hoveredEdge)) this.hoveredHit = this.hoveredEdge = null;
         this.applyHighlight();
     }
 
-    // 線の層の並び。線 1 本ごとに縁取り、線、押す帯、×N、そのあとに集約 1 つごとに縁取り、線、押す帯、丸。
+    // 線の層の並び。線 1 本ごとに縁取り、線、押す帯、×N が隣り合い、まとまりの幹がその前か後ろに入る。そのあとに集約 1 つごとに縁取り、線、押す帯、丸。
     // 線を押す帯は線のすぐ後ろ、集約の丸は入ってくる線の全部より後ろになる
     private arrangeEdges(): void {
-        const lines = this.edges.flatMap((placed) => {
-            const elements = this.edgeElements.get(this.edgeKey(placed));
+        this.lineOrder = drawingOrder(
+            this.edges.map((placed) => {
+                const key = this.edgeKey(placed);
+                return { key, source: placed.edge.source, isTree: isTreeLine(placed), width: this.plainWidthOf(placed), bundle: this.routes.lines.get(key)?.bundle };
+            }),
+        );
+        const lines = this.lineOrder.flatMap((item): ReadonlyArray<Element | null> => {
+            if ('trunk' in item) return this.trunks.elementsOf(item.trunk);
+            const elements = this.edgeElements.get(item.line);
             return elements ? [elements.casing, elements.path, elements.hit, elements.badge] : [];
         });
         const joins = this.aggregateKeys().flatMap((key) => {
@@ -4377,6 +3924,169 @@ export class MarkdagView {
             if (element === null) continue;
             placeAfter(this.edgeLayer, previous, element);
             previous = element;
+        }
+    }
+
+    // 強調していないときの線の太さ。ツリーの線は子の深さで決まり、relations の線は CSS に書いた太さと同じ
+    private plainWidthOf({ edge }: PlacedEdge): number {
+        return edge.kind === 'tree' ? LAYOUT_DEFAULTS.lineWidth(this.nodes[edge.target - 1]?.depth ?? 1) : RELATION_WIDTH;
+    }
+
+    // 幹のあるまとまりごとの、親とその色
+    private trunkOwners(): Map<number, TrunkOwner> {
+        return new Map(
+            this.edges.filter(isTreeLine).flatMap((placed) => {
+                const route = this.routes.lines.get(this.edgeKey(placed));
+                const { source: parent } = placed.edge;
+                return route ? [[route.bundle, { parent, color: this.colorOf.get(parent) ?? NO_BRANCH_COLOR }] as const] : [];
+            }),
+        );
+    }
+
+    // 図の線の、今の見た目
+    private lookOf(line: DrawnRoute): LineLook | null {
+        const { key } = line.route;
+        const elements = this.edgeElements.get(key) ?? this.aggregateElements.get(key);
+        if (!elements) return null;
+        const { path, casing } = elements;
+        // 差分の印は、選択と検索の強調に譲る
+        const mark = this.dimsLines ? undefined : this.drawnDiff?.lines.markOf(key);
+        const opacity = path.style.opacity === '' ? 1 : Number(path.style.opacity);
+        return {
+            line,
+            opacity,
+            // Firefox は単位を付けて返す
+            width: path.style.strokeWidth === '' ? RELATION_WIDTH : Number.parseFloat(path.style.strokeWidth),
+            isSelected: this.edgeLevels.get(key) === 2,
+            isMarked: mark !== undefined,
+            // ほかの線を選んでいて薄くした間は、選んだ線に譲る
+            isWhole: opacity === 1 && this.lineLooks.has(key),
+            isAside: mark === 'added' && this.diff.shown !== null,
+            hasCasing: casing !== null && casing.style.opacity !== '0',
+            arrow: path.getAttribute('marker-end'),
+        };
+    }
+
+    // 線 1 本だけの見た目を変える。key は線か集約の data-key で、null を渡すと元に戻す。指定した線は、ほかの線と重なる所も、
+    // 始点から行き先までの全部をその見た目で描く。開閉などで描き直しても残り、線がなくなっている間は
+    // 何もしない。key はノードの番号なので、ドキュメントを差し替えると消える
+    /** @internal */
+    setLineLook(key: string, look: LineStyle | null): void {
+        if (look === null) this.lineLooks.delete(key);
+        else this.lineLooks.set(key, look);
+        const elements = this.edgeElements.get(key) ?? this.aggregateElements.get(key);
+        if (look === null && elements) Object.assign(elements.path.style, { strokeDasharray: '', strokeLinecap: '' });
+        // 色と太さは、線の要素をそろえ直すと元に戻る
+        this.syncEdgeElements();
+        this.applyHighlight();
+    }
+
+    // 1 本だけ変えた見た目を、線の要素に付ける
+    private dressLines(): void {
+        for (const [key, { stroke, dasharray, linecap, width }] of this.lineLooks) {
+            const { style } = (this.edgeElements.get(key) ?? this.aggregateElements.get(key))?.path ?? {};
+            if (!style) continue;
+            if (stroke !== undefined) style.stroke = stroke;
+            if (dasharray !== undefined) style.strokeDasharray = dasharray;
+            if (linecap !== undefined) style.strokeLinecap = linecap;
+            if (width !== undefined) style.strokeWidth = String(width);
+        }
+    }
+
+    // 重なりの中で濃さや色の違う線があり、1 か所を 1 本だけに描かせる図か
+    private isShaded(): boolean {
+        return this.dimsLines || this.drawnDiff !== null || this.lineLooks.size > 0;
+    }
+
+    // 線の重なりを、今の見た目に合わせて描き分ける: 線ごとの描かない所、幹、縁取り、矢じり、集約点の丸。
+    // 線の形か見た目が変わるたびに呼ぶ。新しい配置をまだ描いていなければ、すぐあとに描くときに任せる。
+    // onlyHover なら、前に描き分けたときから見た目の変わった線のまわりだけを描き分け直す
+    private refreshShares(onlyHover = false): void {
+        if (this.settledRoutes === null) return;
+        this.dressLines();
+        const { lines, joins, bundles } = this.drawnRoutes;
+        const looks = new Map([...lines, ...joins].flatMap(([key, line]) => {
+            const look = this.lookOf(line);
+            return look ? [[key, look] as const] : [];
+        }));
+        const partsOf = (part: PaintedPart['part'], keys: readonly string[]): PaintedPart[] => keys.flatMap((key) => looks.get(key) ?? []).map((look) => ({ look, part }));
+        const treesOf = (bundle: number): string[] => (bundles.get(bundle) ?? []).flatMap(({ route }) => (route.role === 'tree' ? [route.key] : []));
+        const parts = [
+            ...this.lineOrder.flatMap((item) => ('trunk' in item ? partsOf('trunk', treesOf(item.trunk)) : partsOf('line', [item.line]))),
+            ...partsOf('line', this.aggregates.map(({ key }) => key)),
+        ];
+        const trunks = new Map([...bundles.keys()].map((bundle) => [
+            bundle,
+            treesOf(bundle).flatMap((key) => {
+                const path = this.edgeElements.get(key)?.path;
+                return path ? [{ key, opacity: path.style.opacity, width: path.style.strokeWidth, mark: this.drawnDiff?.lines.markOf(key) }] : [];
+            }),
+        ]));
+        const isSettled = this.drawnRoutes === this.settledRoutes;
+        const known = onlyHover && isSettled && this.painted?.routes === this.drawnRoutes ? this.painted : null;
+        const fresh = known ? repaints(parts, this.isShaded(), known.looks) : linePaints(parts, this.isShaded());
+        const paints = known ? new Map([...known.paints, ...fresh]) : fresh;
+        this.painted = { looks, parts, trunks, paints, routes: this.drawnRoutes };
+        for (const [key, { dashes, casingDashes, showsArrow }] of fresh) {
+            const elements = this.edgeElements.get(key) ?? this.aggregateElements.get(key);
+            if (!elements) continue;
+            writeAttribute(elements.path, 'stroke-dasharray', dashes);
+            if (elements.casing) writeAttribute(elements.casing, 'stroke-dasharray', casingDashes);
+            const color = this.lineLooks.get(key)?.stroke;
+            const markerEnd = !showsArrow ? 'none' : color !== undefined && elements.path.hasAttribute('marker-end') ? this.markerFor(color) : '';
+            if (elements.path.style.markerEnd !== markerEnd) elements.path.style.markerEnd = markerEnd;
+        }
+        for (const [bundle, lines] of trunks) if (!known || lines.some(({ key }) => fresh.has(key))) this.paintTrunk(bundle, (key) => paints.get(key)?.trunk);
+        this.showPoints();
+    }
+
+    // 動きの続きのコマで、見た目の変わっていない線の、形で変わる分だけを描き分け直す。before は前のコマの線。
+    // 濃さや色の違う線がある図では、だれが描くかが形で替わるので使わない
+    private followShares(before: DrawnRoutes): void {
+        if (!this.painted) return;
+        const { looks, parts, trunks } = this.painted;
+        const { lines, joins, bundles } = this.drawnRoutes;
+        for (const [key, look] of looks) {
+            const line = lines.get(key) ?? joins.get(key);
+            if (!line) continue;
+            const { until, drawn } = look.line;
+            look.line = line;
+            const path = (this.edgeElements.get(key) ?? this.aggregateElements.get(key))?.path;
+            if (path && (line.until !== until || line.drawn.length !== drawn.length)) writeAttribute(path, 'stroke-dasharray', plainDashes(line));
+        }
+        for (const [key, dashes] of casingDashes(parts)) {
+            const casing = (this.edgeElements.get(key) ?? this.aggregateElements.get(key))?.casing;
+            if (casing) writeAttribute(casing, 'stroke-dasharray', dashes);
+        }
+        for (const bundle of trunks.keys()) if (bundles.get(bundle) !== before.bundles.get(bundle)) this.paintTrunk(bundle);
+        this.showPoints();
+    }
+
+    // まとまりの幹を描く。rangesOf は、描く所を線ごとに絞るとき
+    private paintTrunk(bundle: number, rangesOf?: (key: string) => Range[] | undefined): void {
+        this.trunks.paint(
+            bundle,
+            (this.painted?.trunks.get(bundle) ?? []).flatMap(({ key, ...look }) => {
+                const line = this.drawnRoutes.lines.get(key);
+                return line && line.until > 0 ? [{ ...look, line: { drawn: line.drawn, until: line.until, ranges: rangesOf?.(key) } }] : [];
+            }),
+        );
+    }
+
+    // 元の項目が同じ集約は、集約点が 1 か所に重なる。丸は 1 つだけを見せ、押すのもその丸で受ける
+    private showPoints(): void {
+        const shown = shownPoints(
+            this.aggregates.flatMap(({ key }) => {
+                const [elements, line] = [this.aggregateElements.get(key), this.drawnRoutes.joins.get(key)];
+                if (!elements || !line) return [];
+                const { opacity } = elements.point.style;
+                const isAdded = !this.dimsLines && this.drawnDiff?.lines.markOf(key) === 'added';
+                return [{ key, place: line.route.points[0]?.join() ?? key, isAdded, isSelected: this.edgeLevels.get(key) === 2, opacity: opacity === '' ? 1 : Number(opacity) }];
+            }),
+        );
+        for (const [key, { point }] of this.aggregateElements) {
+            const visibility = shown.has(key) ? '' : 'hidden';
+            if (point.style.visibility !== visibility) point.style.visibility = visibility;
         }
     }
 
@@ -4403,7 +4113,8 @@ export class MarkdagView {
                 for (const element of [casing, path, point]) element.dataset.key = key;
                 path.dataset.kind = 'aggregate';
                 point.setAttribute('r', String(AGGREGATE_POINT_RADIUS));
-                this.listenEdgePress(point, key);
+                // 丸は、見せているものの線を選ぶ
+                this.listenEdgePress(point, key, () => key);
                 elements = { casing, path, hit: null, point };
                 this.aggregateElements.set(key, elements);
             }
@@ -4413,6 +4124,7 @@ export class MarkdagView {
                 if (title) title.textContent = text;
             } else if (pressable) {
                 elements.hit = this.createEdgeHit(key, text);
+                elements.drawn = undefined;
             } else if (!pressable && elements.hit) {
                 elements.hit.remove();
                 elements.hit = null;
@@ -4457,30 +4169,72 @@ export class MarkdagView {
         const title = svgElement('title');
         title.textContent = text;
         hit.append(title);
-        this.listenEdgePress(hit, key);
+        this.listenEdgePress(hit, key, (event) => this.pickAt(event, key));
         return hit;
     }
 
-    // 線を押す帯 (と集約点の丸) の、重ねたときの太さと押したときの選択
-    private listenEdgePress(hit: SVGElement, key: string): void {
-        hit.addEventListener('pointerenter', () => {
-            this.hoveredEdge = key;
-            this.applyHighlight();
-        });
+    private titleOfKey(key: string): string {
+        const aggregate = this.aggregateByKey(key);
+        if (aggregate) return this.aggregateTitleOf(aggregate);
+        const placed = this.find(key);
+        return placed ? this.edgeTitleOf(placed) : '';
+    }
+
+    // 押せる線を、描いた順に
+    private *pressableLines(): Generator<{ key: string; drawn: Drawn }> {
+        for (const item of this.lineOrder) {
+            const line = 'line' in item && this.edgeElements.get(item.line)?.hit ? this.drawnRoutes.lines.get(item.line) : undefined;
+            if (line) yield { key: line.route.key, drawn: line.drawn };
+        }
+        for (const { key } of this.aggregates) {
+            const line = this.aggregateElements.get(key)?.hit ? this.drawnRoutes.joins.get(key) : undefined;
+            if (line) yield { key, drawn: line.drawn };
+        }
+    }
+
+    // own の帯の上の、この場所で選ぶ線。押す帯は隣の線の上まで広がり、共有している所では重なるので、いちばん近い線を選び、
+    // 同じ近さなら上に見えている線にする。own の線から遠い場所 (場所のない合成のイベント) では own のまま
+    private pickAt({ clientX, clientY }: MouseEvent, own: string): string {
+        const line = this.drawnRoutes.lines.get(own) ?? this.drawnRoutes.joins.get(own);
+        const { x, y } = this.clientSpace().point(clientX, clientY);
+        const at = this.getTransform();
+        const point: Point = [(x - at.x) / at.k, (y - at.y) / at.k];
+        if (!line || !(distanceToLine(point, line.drawn) <= HIT_REACH + HIT_SLACK)) return own;
+        return nearestLine(point, this.pressableLines(), HIT_REACH) ?? own;
+    }
+
+    // カーソルのある帯と、そこで選ばれる線を替える。帯の名前の表示も、選ばれる線のものにする
+    private hoverEdge(hit: { element: SVGElement; key: string } | null, edge: string | null): void {
+        this.hoveredHit = hit?.key ?? null;
+        const title = edge === null ? null : hit?.element.querySelector('title');
+        const text = edge === null ? '' : this.titleOfKey(edge);
+        if (title && title.textContent !== text) title.textContent = text;
+        if (this.hoveredEdge === edge) return;
+        this.hoveredEdge = edge;
+        this.applyHighlight(true);
+    }
+
+    // 線を押す帯 (と集約点の丸) の、重ねたときの太さと押したときの選択。pick は、その場所で選ぶ線
+    private listenEdgePress(hit: SVGElement, key: string, pick: (event: MouseEvent) => string): void {
+        const follow = (event: PointerEvent): void => this.hoverEdge({ element: hit, key }, pick(event));
+        hit.addEventListener('pointerenter', follow);
+        hit.addEventListener('pointermove', follow);
         hit.addEventListener('pointerleave', () => {
-            if (this.hoveredEdge !== key) return;
-            this.hoveredEdge = null;
-            this.applyHighlight();
+            const title = hit.querySelector('title');
+            if (title) title.textContent = this.titleOfKey(key);
+            if (this.hoveredHit === key) this.hoverEdge(null, null);
         });
         // 図をドラッグして動かしたときに、離した場所の線を選んでしまわないようにする。GUI 編集では選択を変えず、押したことだけを知らせる
-        let down: { x: number; y: number } | null = null;
-        hit.addEventListener('pointerdown', (event) => (down = { x: event.clientX, y: event.clientY }));
+        // 選ぶ線は押した場所で決める。click の場所は整数に丸められていて、乗せたときに太くした線と違う線になることがある
+        let down: { x: number; y: number; picked: string } | null = null;
+        hit.addEventListener('pointerdown', (event) => (down = { x: event.clientX, y: event.clientY, picked: pick(event) }));
         hit.addEventListener('click', (event) => {
             const moved = movedFrom(down, event);
+            const picked = down?.picked ?? pick(event);
             down = null;
             if (moved) return;
-            if (this.options.interaction !== 'edit') this.applySelectEdge(this.selectedEdge === key ? null : key, true);
-            const current = this.find(key);
+            if (this.options.interaction !== 'edit') this.applySelectEdge(this.selectedEdge === picked ? null : picked, true);
+            const current = this.find(picked);
             if (current) this.hooks.onEdgeClick?.(current, event);
         });
     }
@@ -4613,7 +4367,8 @@ export class MarkdagView {
         return this.searchMarks?.dim === true;
     }
 
-    private applyHighlight(): void {
+    // onlyHover は、前に付けたときから、重ねている線だけが変わったとき
+    private applyHighlight(onlyHover = false): void {
         const selected = this.find(this.selectedEdge);
         this.nodeLevels.clear();
         this.edgeLevels.clear();
@@ -4657,7 +4412,7 @@ export class MarkdagView {
             const level = this.edgeLevels.get(key);
             const isTree = placed.edge.kind === 'tree';
             // 木の線の太さは深さで決まっているので、強調のときだけ下限を上げる
-            const base = isTree ? LAYOUT_DEFAULTS.lineWidth(this.nodes[placed.edge.target - 1]?.depth ?? 1) : 1.6;
+            const base = this.plainWidthOf(placed);
             const hovered = hoveredKeys.has(key);
             const strong = level === 1 || level === 2;
             // グループを選んだときは、線の太さは変えずに、ほかを薄くするだけにする
@@ -4694,6 +4449,8 @@ export class MarkdagView {
             point.style.opacity = path.style.opacity;
             point.setAttribute('r', String(bold ? AGGREGATE_POINT_RADIUS + 1 : AGGREGATE_POINT_RADIUS));
         }
+        this.dimsLines = dim || searching;
+        this.refreshShares(onlyHover);
         this.applyNodeHighlight();
         this.applyFrameHighlight();
         // 線を選んでいる間は図の要素にも示す。code の地をより透かして、強調した線を地の下でもたどれるようにするため (CSS が見る)。
@@ -4801,36 +4558,41 @@ export class MarkdagView {
     private animateToTargets(animate: boolean): void {
         cancelAnimationFrame(this.animation);
         const from = new Map<number, Rect>();
+        this.entering = new Set([...this.targets.keys()].filter((id) => !this.displayed.has(id)));
         for (const [id, target] of this.targets) {
             const current = this.displayed.get(id);
             if (current) {
                 from.set(id, current);
                 continue;
             }
-            // 新しく現れるノードは、配置上の親の今の位置から出てくる。親の開閉の丸の所 (左から右の範囲は右下、
-            // 上から下の範囲は下線の中央の下に下げた丸の下の端。丸のない親は下線の中央) で、上から下では起点の矩形の中心をそこに置く
+            // 新しく現れるノードは、配置上の親の今の位置から出てくる。左から右の範囲では親の右端で、線をつなぐ高さが親と同じになる所、
+            // 上から下の範囲では、起点の矩形の中心が、下線の中央の下に下げた丸の下の端 (丸のない親は下線の中央) に来る所
             const parent = this.layoutParents.get(id);
             const origin = parent === undefined ? undefined : (this.displayed.get(parent) ?? this.targets.get(parent));
             if (origin && parent !== undefined && this.nodeDirections.get(parent) === 'TB') {
                 from.set(id, { ...target, x: centerX(origin) - target.width / 2, y: this.exitY(parent, origin) - target.height / 2 });
                 continue;
             }
-            from.set(id, origin ? { ...target, x: origin.x + origin.width, y: origin.y + origin.height - target.height } : target);
+            const height = origin && parent !== undefined ? this.joinHeightOf(parent, origin) : 0;
+            from.set(id, origin ? { ...target, x: rectRight(origin), y: height - (this.joinHeightOf(id, target) - target.y) } : target);
         }
         const started = performance.now();
         const isOver = this.watchDocument();
         const step = (now: number): void => {
             const t = animate ? Math.min(1, (now - started) / DURATION) : 1;
             const eased = ease(t);
-            const rects = new Map<number, Rect>();
-            for (const [id, target] of this.targets) {
-                const start = from.get(id) ?? target;
-                rects.set(id, {
-                    x: lerp(start.x, target.x, eased),
-                    y: lerp(start.y, target.y, eased),
-                    width: lerp(start.width, target.width, eased),
-                    height: lerp(start.height, target.height, eased),
-                });
+            // 着いたら、計算の誤差の残らない行き先の値にする
+            const rects = new Map<number, Rect>(this.targets);
+            if (t < 1) {
+                for (const [id, target] of this.targets) {
+                    const start = from.get(id) ?? target;
+                    rects.set(id, {
+                        x: lerp(start.x, target.x, eased),
+                        y: lerp(start.y, target.y, eased),
+                        width: lerp(start.width, target.width, eased),
+                        height: lerp(start.height, target.height, eased),
+                    });
+                }
             }
             this.displayed = rects;
             this.draw(rects, t === 1);
@@ -4841,510 +4603,82 @@ export class MarkdagView {
         step(started);
     }
 
-    // 開閉の丸の中心。左から右の範囲は下線の右端、上から下の範囲は下線の中央の下 (半径の FOLD_HANG 倍下げる)
+    // 開閉の丸の中心。左から右の範囲は下線の右端 (詳細を開いたノードは題の高さ)、上から下の範囲は下線の中央の下 (半径の FOLD_HANG 倍下げる)
     private foldCenterOf(id: number, rect: Rect): Point {
-        return this.nodeDirections.get(id) === 'TB' ? [centerX(rect), foldCenterY(rect)] : [rect.x + rect.width, rect.y + rect.height];
+        if (this.nodeDirections.get(id) === 'TB') return [centerX(rect), foldCenterY(rect)];
+        return [rectRight(rect), this.joinHeightOf(id, rect)];
     }
 
-    // この矩形の組で描く線の形 (線のキーごと)、集約の 1 本の形 (集約のキーごと)、集約点。
-    // 集約点は毎こま、そのこまの枠の outline と元の項目の矩形から作り直す (動きの途中も線から離れない)。
-    // 向きつきの経路の図では、上から下の線 (集約に入る線と 2 点の集約の 1 本を含む) がノードの文字を通るときだけ曲げを足す。
-    // 全体が上から下の図の、集約点への左から右の線は、決めておいた通り道 (sourceLanes) を渡る
-    private lineShapes(
-        rects: Map<number, Rect>,
-        settled: boolean,
-    ): { edges: Map<string, LineShape>; ghosts: Map<string, LineShape>; routes: Map<string, LineShape>; points: Map<string, Point> } {
-        const texts = this.nodeDirections.size > 0 ? [...rects.values()].filter(hasArea) : [];
-        const outlines: Rect[] = texts.length > 0 ? this.frames.flatMap((frame) => this.outlineOf(frame, rects) ?? []) : [];
-        const points = new Map<string, Point>();
-        for (const aggregate of this.aggregates) {
-            const point = this.aggregatePointOf(aggregate, rects);
-            if (point) points.set(aggregate.key, point);
-        }
-        // 残像へ入る木の線も同じ作り方。文字を避ける線がその枠の入口を避けるのも、残像が本物のノードだったときと同じ
-        const drawn = [...this.edges, ...this.ghostEdges.filter(isTreeLine)];
-        // 兄弟の親から親を含まない箱の根へ入る木の線は文字を避けないので、先に作って文字を避ける線の通る側に使う
-        const entryShapes = new Map<PlacedEdge, LineShape>();
-        for (const placed of drawn) {
-            const source = rects.get(placed.edge.source);
-            const target = rects.get(placed.edge.target);
-            const aggregate = this.aggregateOfEdge(placed);
-            if (!source || !target || (aggregate && points.has(aggregate.key)) || siblingEntryDirection(placed) === null) continue;
-            entryShapes.set(placed, this.siblingEntryShape(placed, source, target));
-        }
-        const frames: AvoidFrames = {
-            outlines,
-            sides: outlines.flatMap((outline) => [outline.x, rectRight(outline)].map((x) => ({ x, top: outline.y, bottom: rectBottom(outline) }))),
-            entries: [...entryShapes.values()].map(({ track }) => track),
-        };
-        const tbShape = (start: Point, end: Point): LineShape => shapeOf(avoidTexts(start, end, texts, frames, { left: AVOID_LIMIT }), true, [start, end]);
-        const lrShape = (start: Point, end: Point): LineShape => shapeOf([lrPiece(start, end)], false, [start, end]);
-        const polyline = (route: Point[], d: string, tb: boolean): LineShape => ({
-            d,
-            ends: [route[0] as Point, route[route.length - 1] as Point],
-            tb,
-            track: trackOf(route.slice(1).map((point, index) => linePiece(route[index] as Point, point))),
-        });
-        // 配置が返した中継点を結ぶ折れ線 (止まったあとだけ)
-        const relayed = (route: Point[], ends: [Point, Point], tb: boolean): LineShape => ({ ...polyline(route, route.map(([x, y], index) => `${index === 0 ? 'M' : 'L'}${x},${y}`).join(''), tb), ends });
-        const [shapes, ghosts] = [new Map<string, LineShape>(), new Map<string, LineShape>()];
-        for (const placed of drawn) {
-            const source = rects.get(placed.edge.source);
-            const target = rects.get(placed.edge.target);
-            if (!source || !target) continue;
+    // 線 (残像へ入る線も) が、横に出るノードと、下へ出るノード
+    private exitSides(): { sideways: ReadonlySet<number>; down: ReadonlySet<number> } {
+        const [sideways, down] = [new Set<number>(), new Set<number>()];
+        for (const placed of [...this.edges, ...this.ghostEdges]) {
             const key = this.edgeKey(placed);
-            const edges = placed.edge.target > 0 ? shapes : ghosts;
-            const aggregate = this.aggregateOfEdge(placed);
-            const point = aggregate ? points.get(aggregate.key) : undefined;
-            if (aggregate && point) {
-                // 集約に入る線は points を使わず、元の項目から集約点まで、集約点のいる範囲の向き (inner) の曲線 (止まったあとも曲線のまま)
-                const start = this.exitPoint(placed.edge.source, source, aggregate.inner);
-                const lane = this.sourceLanes.get(placed);
-                if (aggregate.inner === 'TB') edges.set(key, tbShape(start, point));
-                else if (lane) edges.set(key, this.sourceLaneShape(lane, aggregate, start, point, rects));
-                else edges.set(key, lrShape(start, point));
-            } else if (entryShapes.has(placed)) {
-                edges.set(key, entryShapes.get(placed) as LineShape);
-            } else if (placed.direction === 'TB') {
-                const outside = this.outsideRoute(placed, source, target, rects, texts, frames);
-                if (outside) {
-                    edges.set(key, outside);
-                    continue;
-                }
-                // 上から下の線は下線の中央 (始点が上から下の範囲にいれば、その下に下げた開閉の丸の下の端) から出て
-                // 上の辺の中央に入る。矢じりを付ける線は、矢じりの先を上の辺から離す。
-                // 終点が始点より上にある線 (上へ戻る線) は、始点の上の辺の中央から出て、終点の出る点の下から入る
-                const gap = arrowGapOf(placed);
-                const ends: [Point, Point] =
-                    rectBottom(target) < source.y
-                        ? [entryPoint(source, 'TB'), [centerX(target), this.exitY(placed.edge.target, target) + gap]]
-                        : [this.exitPoint(placed.edge.source, source, 'TB'), entryPoint(target, 'TB', gap)];
-                edges.set(key, settled && placed.points ? relayed(placed.points, ends, true) : tbShape(...ends));
-            } else {
-                // 左から右の線は下線の右の端から出て、下線の左の端に入る。後ろへ戻る線は、左の端から出て右の端に入る
-                const ends: [Point, Point] = this.goesBack(placed)
-                    ? [entryPoint(source, 'LR'), this.exitPoint(placed.edge.target, target, 'LR')]
-                    : [this.exitPoint(placed.edge.source, source, 'LR'), entryPoint(target, 'LR')];
-                const under = this.underSiblings.get(placed);
-                if (under) edges.set(key, this.underRoute(placed, under, ends, rects, texts, outlines));
-                else edges.set(key, settled && placed.points ? relayed(placed.points, ends, false) : lrShape(...ends));
-            }
+            const [axis] = axesOf((this.routes.lines.get(key) ?? this.routes.ghosts.get(key))?.points ?? []);
+            if (axis) (axis === 'y' ? sideways : down).add(placed.edge.source);
         }
-        const routes = new Map<string, LineShape>();
-        for (const aggregate of this.aggregates) {
-            const point = points.get(aggregate.key);
-            const route = point ? this.aggregateRouteOf(aggregate, point, rects) : null;
-            if (!route) continue;
-            const [start, end] = [route[0] as Point, route[route.length - 1] as Point];
-            if (route.length > 2) routes.set(aggregate.key, this.trunkAroundSiblings(aggregate, route, rects, texts, frames) ?? polyline(route, roundedPolyline(route), false));
-            else routes.set(aggregate.key, this.straightTrunkAroundSiblings(aggregate, start, end, rects, texts, frames) ?? (aggregate.outer === 'TB' ? tbShape(start, end) : lrShape(start, end)));
-        }
-        return { edges: shapes, ghosts, routes, points };
+        return { sideways, down };
     }
 
-    // 文字を避けて通り道を渡る集約の線と、その通り道。当てるのは、全体が上から下の図の、左から右の範囲にいる集約だけ
-    private planSourceLanes(): Map<PlacedEdge, SourceLane> {
-        const lanes = new Map<PlacedEdge, SourceLane>();
-        if (this.model?.direction !== 'TB') return lanes;
-        const boxes = this.laneBoxes(this.targets);
-        for (const placed of this.edges) {
-            const aggregate = this.aggregateOfEdge(placed);
-            const source = this.targets.get(placed.edge.source);
-            const point = aggregate?.inner === 'LR' ? this.aggregatePointOf(aggregate, this.targets) : null;
-            if (!aggregate || !source || !point) continue;
-            const lane = planSourceLane(this.exitPoint(placed.edge.source, source, 'LR'), point, boxes, (key) => key.startsWith('node:'), this.laneRoom(aggregate, this.targets));
-            if (lane) lanes.set(placed, lane);
+    // ノードの下線の、左の端、右の端、高さ。詳細を開いて横から線をつなぐノードは箱の下に引かず、題の右から、右へ出る線か丸まで
+    // 題の高さに引く (何も出なければ引かない)。下へも線が出るなら、その線をつなぐために箱の下にも引く
+    private underlinesOf(id: number, rect: Rect, { sideways, down }: ReturnType<MarkdagView['exitSides']>): UnderlineEnds[] {
+        const below: UnderlineEnds = [rect.x, rectRight(rect), rectBottom(rect)];
+        if (!this.joinsAtTitle(id)) return [below];
+        const start = rect.x + paddingX + (this.titles.get(id)?.right ?? rect.width) + TITLE_GAP;
+        const reaches = (sideways.has(id) || (this.folded.has(id) && this.hasFold(id))) && start < rectRight(rect);
+        return [...(reaches ? [[start, rectRight(rect), this.titleMiddleOf(id, rect)] as UnderlineEnds] : []), ...(down.has(id) ? [below] : [])];
+    }
+
+    // 下線を、このコマの矩形に合わせる。動きの間は、前のコマの要素の端を動かす。要素を作り直したら true
+    private drawUnderlines(rects: Map<number, Rect>, settled: boolean): boolean {
+        const exits = (this.exits ??= this.exitSides());
+        const wanted: Array<{ id: number; ends: UnderlineEnds }> = [];
+        for (const [id, rect] of rects) {
+            if (this.nodes[id - 1] && rect.width !== 0) for (const ends of this.underlinesOf(id, rect, exits)) wanted.push({ id, ends });
         }
-        return lanes;
-    }
-
-    private sourceLaneShape(lane: SourceLane, aggregate: PlacedAggregate, start: Point, end: Point, rects: Map<number, Rect>): LineShape {
-        return shapeOf(sourceLanePieces(lane, start, end, this.laneBoxes(rects), this.laneRoom(aggregate, rects)), false);
-    }
-
-    // 通り道が重ならないようにするもの: ノードの矩形と、枠のラベルの行 (下の端は枠の上の辺) と枠の下の辺
-    private laneBoxes(rects: Map<number, Rect>): Map<string, Rect> {
-        const boxes = new Map<string, Rect>();
-        for (const [id, rect] of rects) if (hasArea(rect)) boxes.set(`node:${id}`, rect);
-        this.frames.forEach((frame, index) => {
-            const outline = this.outlineOf(frame, rects);
-            if (!outline) return;
-            boxes.set(`label:${index}`, { ...outline, y: outline.y - LABEL_HEIGHT, height: LABEL_HEIGHT });
-            boxes.set(`base:${index}`, { ...outline, y: rectBottom(outline), height: 0 });
+        const { underlines } = this;
+        if (!settled && wanted.length === underlines?.length && wanted.every(({ id }, index) => underlines[index]?.id === id)) {
+            wanted.forEach(({ ends }, index) => {
+                const underline = underlines[index];
+                if (!underline) return;
+                UNDERLINE_SIDES.forEach((names, side) => {
+                    if (underline.ends[side] !== ends[side]) for (const name of names) underline.element.setAttribute(name, String(ends[side]));
+                });
+                underline.ends = ends;
+            });
+            return false;
+        }
+        for (const element of this.edgeLayer.querySelectorAll('.mdag-underline')) element.remove();
+        this.underlines = wanted.map(({ id, ends }) => {
+            const element = svgElement('line', 'mdag-underline');
+            element.dataset.id = String(id);
+            UNDERLINE_SIDES.forEach((names, side) => names.forEach((name) => element.setAttribute(name, String(ends[side]))));
+            const mark = this.diffStatusOf(id);
+            if (mark !== undefined) element.dataset.diff = mark;
+            element.style.stroke = this.colorOf.get(id) ?? '';
+            element.style.strokeWidth = String(LAYOUT_DEFAULTS.lineWidth(this.nodes[id - 1]?.depth ?? 1));
+            this.edgeLayer.prepend(element);
+            return { id, element, ends };
         });
-        return boxes;
+        return true;
     }
 
-    // 集約点を置く枠の縦の範囲 (枠のない集約では限らない)
-    private laneRoom(aggregate: PlacedAggregate, rects: Map<number, Rect>): [number, number] {
-        const frame = this.frameOfAggregate(aggregate);
-        const outline = frame ? this.outlineOf(frame, rects) : null;
-        return outline ? [outline.y, rectBottom(outline)] : [-Infinity, Infinity];
-    }
-
-    // 兄弟の右の外を回る線。左から右の範囲で上に兄弟がいるノード N へ入る上から下の線と、N から上へ戻る線は、
-    // N と上の兄弟の列の右の外の通り道 x を縦に通り、N の下線の右の端で出入りする (配置の source / target と同じ条件)。
-    // 列の外の部分 (出どころ側) は文字を避け、当たれば線の始点の側を通る。当たらない線は null
-    private outsideRoute(placed: PlacedEdge, source: Rect, target: Rect, rects: Map<number, Rect>, texts: Rect[], frames: AvoidFrames): LineShape | null {
-        const up = rectBottom(target) < source.y;
-        const [id, node, farId, farNode] = up ? [placed.edge.source, source, placed.edge.target, target] : [placed.edge.target, target, placed.edge.source, source];
-        return this.routeBeside(id, node, this.exitPoint(farId, farNode, 'TB'), up, arrowGapOf(placed), rects, texts, frames);
-    }
-
-    // outsideRoute の形。node は下線の右の端で出入りするノード、exit はもう一方の端の出る点、up は node から exit へ上へ戻る線か
-    private routeBeside(id: number, node: Rect, exit: Point, up: boolean, gap: number, rects: Map<number, Rect>, texts: Rect[], frames: AvoidFrames): LineShape | null {
-        const passage = this.passageBeside(id, node, rects, texts, frames);
-        if (!passage) return null;
-        const { x, top, bottom } = passage;
-        if (exit[1] > top) return null;
-        const far: Point = up ? [exit[0], exit[1] + gap] : exit;
-        const arrow = !up && gap > 0;
-        const near: Point = [arrow ? sideEntryX(rectRight(node), x) : rectRight(node), rectBottom(node)];
-        const gate: Point = [x, top];
-        const inward = passageInto(gate, bottom, near, arrow);
-        const budget = { left: AVOID_LIMIT };
-        const pieces = up
-            ? [...inward.reverse().map(({ from, c1, c2, to, line }): Piece => ({ from: to, c1: c2, c2: c1, to: from, ...(line ? { line } : {}) })), ...avoidTexts(gate, far, texts, frames, budget, gate[0])]
-            : [...avoidTexts(far, gate, texts, frames, budget, far[0]), ...inward];
-        return shapeOf(pieces, true, up ? [near, far] : [far, near]);
-    }
-
-    // 左から右の範囲で上に兄弟がいるノードの、上の兄弟の列の右の外の通り道: x と、縦の範囲 (列のいちばん上の兄弟の上の辺から、いちばん下の兄弟の下線まで)。
-    // 右に隣の文字があればその間の真ん中、なければ列の辺から AVOID_MARGIN。上に兄弟がいなければ null
-    private passageBeside(id: number, node: Rect, rects: Map<number, Rect>, texts: Rect[], frames: AvoidFrames): { x: number; top: number; bottom: number } | null {
-        const uppers = this.upperSiblings(id, node, rects);
-        if (uppers.length === 0) return null;
-        const column = boxOfPoints([...uppers, node].flatMap((rect): Point[] => [
-            [rect.x, rect.y],
-            [rectRight(rect), rectBottom(rect)],
-        ]));
-        return {
-            x: this.besideColumn(column, new Set([...uppers, node]), true, texts, frames),
-            top: Math.min(...uppers.map((rect) => rect.y)),
-            bottom: Math.max(...uppers.map(rectBottom)),
-        };
-    }
-
-    // 列 (members の外接) の右か左の外を縦に通る x: 隣の文字があればその間の真ん中、なければ列の辺から AVOID_MARGIN
-    private besideColumn(column: Rect, members: Set<Rect>, toRight: boolean, texts: Rect[], frames: AvoidFrames): number {
-        const edge = toRight ? rectRight(column) : column.x;
-        const level = texts.filter((rect) => !members.has(rect) && rect.y < rectBottom(column) && rectBottom(rect) > column.y);
-        const next = toRight ? Math.min(...level.map((rect) => rect.x).filter((x) => x >= edge)) : Math.max(...level.map(rectRight).filter((x) => x <= edge));
-        const passage = Number.isFinite(next) ? (edge + next) / 2 : edge + (toRight ? AVOID_MARGIN : -AVOID_MARGIN);
-        return clearOfFrameSides(passage, edge, toRight, column, frames.sides);
-    }
-
-    // 集約の 1 本が枠の外の通り道を渡ったあと、行き先までの間に行き先の兄弟か上の見出しがいるときの形。集約しない線と同じ決まりで
-    // 兄弟の外を回る: 外が上から下なら列の右の外を下りて下線の右の端へ、左から右なら兄弟の下を渡って下線の左の端へ入る。
-    // 兄弟がいなくて、上の見出しを貫くときは、上から下なら見出しの横を回り、左から右なら見出しを通り過ぎる高さを替える。
-    // route は集約点から行き先までの 4 点。どちらもいなければ null
-    private trunkAroundSiblings(aggregate: PlacedAggregate, route: Point[], rects: Map<number, Rect>, texts: Rect[], frames: AvoidFrames): LineShape | null {
-        const target = rects.get(aggregate.target);
-        const [point, turn, , end] = route;
-        if (!target || !point || !turn || !end) return null;
-        const budget = { left: AVOID_LIMIT };
-        if (aggregate.outer === 'TB') {
-            const passage = this.passageBeside(aggregate.target, target, rects, texts, frames);
-            if (!passage || turn[1] > passage.top) {
-                // 横に渡るうちに見出しの横まで来て、見出しを過ぎてから行き先の真上へ寄る。見出しへ入る線の矢じりにも重ならない
-                const headings = this.headingsUnderTrunk(aggregate).flatMap((id) => rects.get(id) ?? []);
-                if (headings.length === 0) return null;
-                const column = boxOfPoints(headings.flatMap((rect): Point[] => [
-                    [rect.x, rect.y],
-                    [rectRight(rect), rectBottom(rect)],
-                ]));
-                const x = this.besideColumn(column, new Set(headings), turn[0] >= end[0], texts, frames);
-                const gate: Point = [x, Math.max(turn[1], rectBottom(column))];
-                const knee: Point = [x, Math.min(turn[1] + ROUTE_CORNER * 2, gate[1])];
-                return polylineThen([point, turn, [x, turn[1]], knee], [...avoidTexts(knee, gate, texts, frames, budget, x), ...avoidTexts(gate, end, texts, frames, budget, x)]);
-            }
-            const { x, top, bottom } = passage;
-            const near: Point = [sideEntryX(rectRight(target), x), rectBottom(target)];
-            const gate: Point = [x, top];
-            const knee: Point = [x, Math.min(turn[1] + ROUTE_CORNER * 2, top)];
-            return polylineThen([point, turn, [x, turn[1]], knee], [...avoidTexts(knee, gate, texts, frames, budget, x), ...passageInto(gate, bottom, near, true)]);
-        }
-        const placed = this.edges[aggregate.edges[0] ?? -1];
-        const under = placed ? this.underSiblings.get(placed) : undefined;
-        const enter = under ? this.underRun(aggregate.target, end, under.target, -1, rects, frames.outlines) : null;
-        const others = this.otherFrameLanes(under, rects, frames.outlines);
-        if (!enter) {
-            // 枠の外の通り道からは、もう行き先の高さを進む。見出しにかかるときだけ高さを替える
-            const lanes = withLanes(others, this.headingLanes(aggregate, under, end, rects, frames.outlines));
-            const [first] = lanes;
-            if (!first || lanes.every(({ y }) => y === end[1])) return null;
-            const knee: Point = [Math.min(turn[0] + ROUTE_CORNER * 2, Math.max(turn[0], first.left)), first.y];
-            return polylineThen([point, turn, [turn[0], first.y], knee], headingLanePieces(knee, lanes, end));
-        }
-        const y = enter.dip[1];
-        const gate: Point = [enter.far - Math.max(0, Math.min(UNDER_LEAD, (enter.far - turn[0]) / 2)), y];
-        const from = others[0]?.y ?? y;
-        const knee: Point = [Math.min(turn[0] + ROUTE_CORNER * 2, Math.max(turn[0], others[0]?.left ?? gate[0])), from];
-        const outside = headingLanePieces(knee, others, gate, (a, b) => avoidTextsAcross(a, b, texts, frames.outlines, budget, y));
-        return polylineThen([point, turn, [turn[0], from], knee], [...outside, linePiece(gate, enter.dip), lrPiece(enter.dip, end)]);
-    }
-
-    // 枠の外の通り道から行き先へ真下に下りる 1 本が貫く、行き先の上の見出し (配置上の祖先)。止まったあとの配置で見る
-    private headingsUnderTrunk(aggregate: PlacedAggregate): number[] {
-        const point = this.aggregatePointOf(aggregate, this.targets);
-        const route = point ? this.aggregateRouteOf(aggregate, point, this.targets) : null;
-        const [, , corner, end] = route ?? [];
-        if (!corner || !end || !this.graph) return [];
-        const trunk = linePiece(corner, end);
-        const headings: number[] = [];
-        const seen = new Set([aggregate.target]);
-        for (let id = this.layoutParents.get(aggregate.target); id !== undefined && !seen.has(id); id = this.layoutParents.get(id)) {
-            seen.add(id);
-            const rect = this.targets.get(id);
-            if (rect && hasArea(rect) && firstTextOn(trunk, [{ ...rect, height: rect.height + FOLD_RADIUS }])) headings.push(id);
-        }
-        return headings;
-    }
-
-    // 向きが変わらない集約の 1 本 (start は集約点、end は兄弟がいないときの端) の、間に行き先の兄弟がいるときの形。
-    // 集約点を始点とする集約しない線と同じ形。間に兄弟がいなければ null
-    private straightTrunkAroundSiblings(aggregate: PlacedAggregate, start: Point, end: Point, rects: Map<number, Rect>, texts: Rect[], frames: AvoidFrames): LineShape | null {
-        const target = rects.get(aggregate.target);
-        if (aggregate.outer === 'TB') return target ? this.routeBeside(aggregate.target, target, start, false, ARROW_GAP, rects, texts, frames) : null;
-        const placed = this.edges[aggregate.edges[0] ?? -1];
-        const under = placed ? this.underSiblings.get(placed) : undefined;
-        if (placed && under && under.target.length > 0) return this.underRoute(placed, under, [start, end], rects, texts, frames.outlines);
-        const lanes = withLanes(this.otherFrameLanes(under, rects, frames.outlines), this.headingLanes(aggregate, under, end, rects, frames.outlines));
-        return lanes.length > 0 ? shapeOf(headingLanePieces(start, lanes, end), false) : null;
-    }
-
-    // 左から右の集約の 1 本が、行き先の上の見出し (配置上の祖先のうち、線が右へ進み始める所と行き先の間にいるもの) を通り過ぎる所の、横の範囲と高さ。
-    // 右へ進み始める所は、枠の外の通り道を渡る線なら通り道、ほかは集約点。
-    // ふだんの形 (通り道からは行き先の高さの直線、集約点からは曲線 1 本。別の枠の見出しの下を渡るなら、渡ったあとの形) が
-    // 見出しの文字か開閉の丸、見出しへ入る線の矢じりにかかるときだけ、見出しの手前から行き先の下線の高さを進む (かからなければ空)。
-    // その高さが見出しの文字か開閉の丸にかかるときは、見出しのすぐ下 (行き先が見出しより上なら、すぐ上) を通る。
-    // どちらを通るかは止まったあとの配置で決め、動きの途中で替わらないようにする
-    private headingLanes(aggregate: PlacedAggregate, under: EdgeUnderSiblings | undefined, end: Point, rects: Map<number, Rect>, outlines: Rect[]): HeadingLane[] {
-        const point = this.aggregatePointOf(aggregate, this.targets);
-        const target = this.targets.get(aggregate.target);
-        const lanes: HeadingLane[] = [];
-        const route = point ? this.aggregateRouteOf(aggregate, point, this.targets) : null;
-        if (!route || !target || !this.graph) return lanes;
-        const from = (route.length > 2 ? route[2] : route[0]) as Point;
-        const row = rectBottom(target);
-        const seen = new Set([aggregate.target]);
-        const reaches: Rect[] = [];
-        for (let id = this.layoutParents.get(aggregate.target); id !== undefined && !seen.has(id); id = this.layoutParents.get(id)) {
-            seen.add(id);
-            const [settled, rect] = [this.targets.get(id), rects.get(id)];
-            if (!settled || !rect || settled.x <= from[0]) break;
-            // 上から下の範囲の見出しは行き先の上にいて、間を塞がない
-            if (rectRight(settled) > target.x) continue;
-            const blocked = row > settled.y - LANE_TEXT_CLEAR && row < rectBottom(settled) + FOLD_RADIUS;
-            const above = row < settled.y + settled.height / 2;
-            reaches.push({ x: settled.x - UNDER_LEAD, y: settled.y, width: settled.width + UNDER_LEAD + FOLD_RADIUS, height: settled.height + FOLD_RADIUS });
-            lanes.unshift({ left: rect.x, right: rectRight(rect), y: !blocked ? end[1] : above ? rect.y - this.roomBeside(id, rect, true, rects, outlines) : rectBottom(rect) + this.roomBeside(id, rect, false, rects, outlines) });
-        }
-        const others = this.otherFrameLanes(under, this.targets, this.frames.flatMap((frame) => this.outlineOf(frame, this.targets) ?? []));
-        const start: Point = [from[0], route.length > 2 ? (others[0]?.y ?? from[1]) : from[1]];
-        return headingLanePieces(start, others, entryPoint(target, 'LR')).some((piece) => firstTextOn(piece, reaches)) ? lanes : [];
-    }
-
-    // ノードのすぐ上かすぐ下を横に通る線の、ノードの辺からの距離: いちばん近いもの (ノードの文字、枠の上か下の辺) までの半分で、AVOID_MARGIN まで
-    private roomBeside(id: number, rect: Rect, above: boolean, rects: Map<number, Rect>, outlines: Rect[]): number {
-        const distance = (other: Rect, edge: number): number => (other.x < rectRight(rect) && rectRight(other) > rect.x ? (above ? rect.y - edge : edge - rectBottom(rect)) : 0);
-        const nodes = [...rects].filter(([other, box]) => other !== id && hasArea(box)).map(([, box]) => distance(box, above ? rectBottom(box) : box.y));
-        const sides = outlines.map((outline) => distance(outline, above ? outline.y : rectBottom(outline)));
-        return Math.min(AVOID_MARGIN, ...[...nodes, ...sides].filter((room) => room > 0).map((room) => room / 2));
-    }
-
-    // 左から右の範囲にいるノードの、同じ配置上の親の兄弟のうち真上にいるもの (下の辺が上の辺より上で、横の範囲が重なる) の矩形
-    private upperSiblings(id: number, rect: Rect, rects: Map<number, Rect>): Rect[] {
-        const parent = this.layoutParents.get(id);
-        if (this.nodeDirections.get(id) !== 'LR' || parent === undefined) return [];
-        const found: Rect[] = [];
-        for (const [other, otherParent] of this.layoutParents) {
-            const upper = other !== id && otherParent === parent ? rects.get(other) : undefined;
-            if (!upper || !hasArea(upper)) continue;
-            if (rectBottom(upper) <= rect.y + TEXT_INSET && Math.min(rectRight(upper), rectRight(rect)) - Math.max(upper.x, rect.x) > 0) found.push(upper);
-        }
-        return found;
-    }
-
-    // 後ろへ戻る線か (配置の source / target と同じ条件)。止まったあとの配置で見て、動きの途中で端が替わらないようにする
-    private goesBack(placed: PlacedEdge): boolean {
-        const { source, target } = placed.edge;
-        if (placed.direction !== 'LR' || placed.aggregate !== undefined || (this.nodeDirections.get(source) !== 'TB' && this.nodeDirections.get(target) !== 'TB')) return false;
-        const [from, to] = [this.targets.get(source), this.targets.get(target)];
-        return !!from && !!to && rectRight(to) < from.x;
-    }
-
-    // 兄弟か、別の枠の見出しの下を回る線。端のノードと間の兄弟の列、別の枠の見出しの下の通り道を横に通り、端は曲線 1 本のときと同じ下線の端。
-    // 兄弟の下を回る線では、列の外の部分は文字を避け、当たれば線の始点の側を通る
-    private underRoute(placed: PlacedEdge, under: EdgeUnderSiblings, [start, end]: [Point, Point], rects: Map<number, Rect>, texts: Rect[], outlines: Rect[]): LineShape {
-        const ahead = this.goesBack(placed) ? -1 : 1;
-        const leave = this.underRun(placed.edge.source, start, under.source, ahead, rects, outlines);
-        const enter = this.underRun(placed.edge.target, end, under.target, -ahead, rects, outlines);
-        // 通り道は列の外へ UNDER_LEAD まで出す (向こうの端か列との間が狭ければその半分)
-        const reach = ((enter?.far ?? end[0]) - (leave?.far ?? start[0])) * ahead;
-        const lead = Math.max(0, Math.min(UNDER_LEAD, reach / 2)) * ahead;
-        const gateOut: Point = leave ? [leave.far + lead, leave.dip[1]] : start;
-        const gateIn: Point = enter ? [enter.far - lead, enter.dip[1]] : end;
-        const budget = { left: AVOID_LIMIT };
-        const bend = leave || enter ? (from: Point, to: Point): Piece[] => avoidTextsAcross(from, to, texts, outlines, budget, gateOut[1]) : undefined;
-        const pieces = [
-            ...(leave ? [lrPiece(start, leave.dip), linePiece(leave.dip, gateOut)] : []),
-            ...headingLanePieces(gateOut, this.otherFrameLanes(under, rects, outlines), gateIn, bend),
-            ...(enter ? [linePiece(gateIn, enter.dip), lrPiece(enter.dip, end)] : []),
-        ];
-        return shapeOf(pieces, false);
-    }
-
-    // 兄弟の列の下の通り道: 線の端 (out) から side の側 (1 は右、-1 は左) へ、下線の下へ下り終える点 (dip) と、列の向こうの端の x (far)。
-    private underRun(id: number, out: Point, siblings: number[], side: number, rects: Map<number, Rect>, outlines: Rect[]): { dip: Point; far: number } | null {
-        const beside = siblings.flatMap((sibling) => rects.get(sibling) ?? []);
-        const node = rects.get(id);
-        if (beside.length === 0 || !node) return null;
-        const lowest = Math.max(...beside.map(rectBottom));
-        const [left, right] = [Math.min(node.x, ...beside.map((rect) => rect.x)), Math.max(rectRight(node), ...beside.map(rectRight))];
-        const y = this.rowPassage([id, ...siblings], left, right, rects, outlines);
-        // 下りる曲線は、端と隣の兄弟の間と、同じだけ兄弟の下へ入った所まで。兄弟の方が下まであるときは、兄弟の手前で下り終える
-        const near = side > 0 ? Math.min(...beside.map((rect) => rect.x)) : Math.max(...beside.map(rectRight));
-        const gap = Math.max(0, (near - out[0]) * side);
-        const inner = rectBottom(node) >= lowest - TEXT_INSET ? Math.min(gap, AVOID_MARGIN) : 0;
-        const x = out[0] + (gap + inner) * side;
-        return { dip: [x, y], far: side > 0 ? Math.max(right, x) : Math.min(left, x) };
-    }
-
-    // 別の枠の見出しの下を渡る所。どの見出しの下を渡るかは配置が決める
-    private otherFrameLanes(under: EdgeUnderSiblings | undefined, rects: Map<number, Rect>, outlines: Rect[]): HeadingLane[] {
-        return (under?.headings ?? []).flatMap((heading) => this.headingLaneOf(heading, rects, outlines) ?? []);
-    }
-
-    // 同じ見出しの下は何本もの線が渡るので、同じ矩形の組では 1 度だけ計算する
-    private headingLaneOf(heading: UnderHeading, rects: Map<number, Rect>, outlines: Rect[]): HeadingLane | null {
-        const lanes = this.laneMemo.get(rects) ?? new Map<UnderHeading, HeadingLane | null>();
-        this.laneMemo.set(rects, lanes);
-        const known = lanes.get(heading);
-        if (known !== undefined) return known;
-        const { row, across } = heading;
-        const ends = across.flatMap((id) => rects.get(id) ?? []);
-        let lane: HeadingLane | null = null;
-        if (ends.length > 0 && row.some((id) => rects.has(id))) {
-            const [left, right] = [Math.min(...ends.map((rect) => rect.x)), Math.max(...ends.map(rectRight))];
-            lane = { left, right, y: this.rowPassage(row, left, right, rects, outlines) };
-        }
-        lanes.set(heading, lane);
-        return lane;
-    }
-
-    // 横に並ぶノードの列の下の通り道の高さ: 列の下の辺とその下にいちばん近いもの (ノードの文字、枠の下の辺) の真ん中 (下線から AVOID_MARGIN まで)。
-    // 列の子が下にいるときは、開閉の丸を離して列と子の真ん中を通る。閉じた列は丸だけが残り、丸は枠の下の辺より下まで届くので、
-    // 丸の下の端から測り、下にあるほかの枠のラベルの行とも真ん中を取る。left から right までの横の範囲にいるものだけを見る
-    private rowPassage(ids: number[], left: number, right: number, rects: Map<number, Rect>, outlines: Rect[]): number {
-        const beside = ids.flatMap((id) => {
-            const rect = rects.get(id);
-            return rect ? [{ id, rect }] : [];
-        });
-        const bottom = Math.max(...beside.map(({ rect }) => rectBottom(rect)));
-        const row = new Set(ids);
-        let aboveChildren = Infinity;
-        for (const [other, rect] of rects) {
-            if (row.has(other) || !hasArea(rect) || rect.x >= right || rectRight(rect) <= left) continue;
-            if (row.has(this.layoutParents.get(other) ?? 0)) aboveChildren = Math.min(aboveChildren, (rect.y - bottom) / 2);
-        }
-        const base = aboveChildren === Infinity ? Math.max(...beside.map(({ id, rect }) => this.exitY(id, rect))) : bottom;
-        let room = AVOID_MARGIN;
-        for (const [other, rect] of rects) {
-            if (row.has(other) || !hasArea(rect) || rect.x >= right || rectRight(rect) <= left || row.has(this.layoutParents.get(other) ?? 0)) continue;
-            const half = (rect.y - base) / 2;
-            if (half > 0) room = Math.min(room, half);
-        }
-        for (const outline of outlines) {
-            if (outline.x >= right || rectRight(outline) <= left) continue;
-            const edges = base > bottom ? [rectBottom(outline), outline.y - LABEL_HEIGHT] : [rectBottom(outline)];
-            for (const edge of edges) if (edge > base) room = Math.min(room, (edge - base) / 2);
-        }
-        return aboveChildren === Infinity ? base + room : bottom + Math.max(room, aboveChildren);
-    }
-
-    // 兄弟の親から親を含まない箱の根へ入る木の線。配置の中継点 [出る点, 入口, 角, 入る点] の形を、このこまの矩形に当てはめる。
-    // 出る点から入口までは外の向き (線の向き) の曲線、入口から角の手前までは直線、角は丸めて入る点へ箱の向きで入る。
-    // 入口は終点の矩形といっしょに動かす (箱は動きの途中も形を変えずに動くため)。
-    // 根がさらに内側の向きの違う範囲にいると、入る点は箱の端から遠い。角をその距離の半径で丸めると手前の根へ入る線と交わるので、
-    // 角の手前で曲がり始める所は根の矩形の中 (上から下の箱は中央から左の辺まで、左から右の箱は高さ) に収める
-    private siblingEntryShape(placed: PlacedEdge, source: Rect, target: Rect): LineShape {
-        const [, gate0, , end0] = placed.points as [Point, Point, Point, Point];
-        const down = siblingEntryDirection(placed) === 'TB';
-        const start = this.exitPoint(placed.edge.source, source, placed.direction ?? 'LR');
-        const end = entryPoint(target, down ? 'TB' : 'LR');
-        const gate: Point = [end[0] + gate0[0] - end0[0], end[1] + gate0[1] - end0[1]];
-        const corner: Point = down ? [end[0], gate[1]] : [gate[0], end[1]];
-        const run = Math.hypot(corner[0] - gate[0], corner[1] - gate[1]);
-        const own = this.nodeDirections.get(placed.edge.target) === (down ? 'TB' : 'LR') ? Infinity : down ? target.width / 2 : target.height;
-        const radius = Math.min(Math.hypot(end[0] - corner[0], end[1] - corner[1]), run, own);
-        const turn: Point = run > 0 ? [corner[0] + ((gate[0] - corner[0]) / run) * radius, corner[1] + ((gate[1] - corner[1]) / run) * radius] : corner;
-        const pieces: Piece[] = [placed.direction === 'TB' ? tbPiece(start, gate) : lrPiece(start, gate)];
-        if (run > radius) pieces.push(linePiece(gate, turn));
-        pieces.push({ from: turn, c1: mixPoint(turn, corner, ARC_HANDLE), c2: mixPoint(end, corner, ARC_HANDLE), to: end });
-        return shapeOf(pieces, down, [start, end]);
-    }
-
-    // 上から下の線の ×N の数の文字を、線の横に置く。両端の中点の高さで線の右、線の左、
-    // 線の長さの 1/3 と 2/3 の点の高さで同じ 2 つの順に試し、ほかの線、開閉の丸、ノードの文字と重ならない最初の所に置く。
-    // どこも重なれば最初の候補 (中点の高さで線の右)
-    private placeBadgeBeside(badge: SVGTextElement, own: LineShape, rects: Map<number, Rect>): void {
-        badge.style.textAnchor = 'start';
-        badge.setAttribute('x', '0');
-        badge.setAttribute('y', '0');
-        const measured = this.badgeBox(badge);
-        const { track } = own;
-        const [middleX, middleY] = middleOfEnds(own);
-        if (!hasArea(measured)) {
-            badge.setAttribute('x', String(middleX));
-            badge.setAttribute('y', String(middleY - 4));
-            return;
-        }
-        const { width, height } = measured;
-        const heights = [middleY, pointAlong(track, 1 / 3)[1], pointAlong(track, 2 / 3)[1]];
-        const candidates: Rect[] = heights.flatMap((y) => {
-            const top = y - height / 2;
-            const spans = spansInBand(track, top, top + height);
-            if (spans.length === 0) return [];
-            const left = Math.min(...spans.map(([low]) => low));
-            const right = Math.max(...spans.map(([, high]) => high));
-            return [
-                { x: right + BADGE_LINE_GAP, y: top, width, height },
-                { x: left - BADGE_LINE_GAP - width, y: top, width, height },
-            ];
-        });
-        const texts = [...rects.values()].filter(hasArea);
-        const circles = this.foldReaches(rects);
-        const others = this.drawnLines.filter((line) => line !== own);
-        const free = (box: Rect): boolean => !texts.some((rect) => meets(rect, box)) && !circles.some((rect) => meets(rect, box)) && !others.some((line) => crossesBox(line, box));
-        const chosen = candidates.find(free) ?? candidates[0];
-        if (!chosen) {
-            badge.setAttribute('x', String(middleX - measured.x - width / 2));
-            badge.setAttribute('y', String(middleY - measured.y - height / 2));
-            return;
-        }
-        badge.setAttribute('x', String(chosen.x - measured.x));
-        badge.setAttribute('y', String(chosen.y - measured.y));
-    }
-
-    // ×N の文字が占める矩形 (図の座標)。横は字の送り幅、縦は書体の高さで、縁取りを含まない。
-    // 大きさは、図の拡大縮小が掛からない所に置いた文字で測る。図の層の文字の getBBox は、描いたときの倍率に合わせて丸めた高さを
+    // ×N の文字の大きさ。top は文字の基準の線から上の辺まで。横は字の送り幅、縦は書体の高さで、縁取りを含まない。
+    // 図の拡大縮小が掛からない所に置いた文字で測る。図の層の文字の getBBox は、描いたときの倍率に合わせて丸めた高さを
     // 答えるブラウザ (WebKit) や、左右に余白を足すブラウザ (Firefox) があり、置き場がブラウザと倍率で変わるため
-    private badgeBox(badge: SVGTextElement): Rect {
+    private badgeSizeOf(badge: SVGTextElement): Size & { top: number } {
         const text = badge.textContent ?? '';
-        let size = this.badgeSizes.get(text);
-        if (!size) {
-            const ruler = (this.badgeRuler ??= this.createBadgeRuler());
-            if (this.badgeSizes.size === 0) ruler.style.font = getComputedStyle(badge).font;
-            ruler.textContent = text;
-            const { y, height } = ruler.getBBox();
-            size = { top: y, width: ruler.getComputedTextLength(), height };
-            this.badgeSizes.set(text, size);
-            ruler.textContent = '';
-        }
-        const { top, width, height } = size;
-        const x = Number(badge.getAttribute('x'));
-        return { x: badge.style.textAnchor === 'start' ? x : x - width / 2, y: Number(badge.getAttribute('y')) + top, width, height };
+        const known = this.badgeSizes.get(text);
+        if (known) return known;
+        const ruler = (this.badgeRuler ??= this.createBadgeRuler());
+        if (this.badgeSizes.size === 0) ruler.style.font = getComputedStyle(badge).font;
+        ruler.textContent = text;
+        const { y, height } = ruler.getBBox();
+        const size = { top: y, width: ruler.getComputedTextLength(), height };
+        this.badgeSizes.set(text, size);
+        ruler.textContent = '';
+        return size;
     }
 
     private createBadgeRuler(): SVGTextElement {
@@ -5367,230 +4701,145 @@ export class MarkdagView {
         });
     }
 
-    // 向きつきの経路の図の左から右の線の ×N を、ほかの線、ノードの文字、枠のラベル、開閉の丸、先に置いた ×N と重ならない所へ動かす
-    // (線は曲げない)。候補は、動かす前の位置 (両端の中点の上)、線の長さの 1/2、1/3、2/3 の点の上と下の順で、
-    // どの線の数か分かるように、自分の線がいちばん近い所に限る。どれも重なるか、ほかの線の方が近ければ、
-    // 線を細かく分けた点の上と下 (真ん中に近い順。線からの間隔も詰める) を足し、×N どうし、文字と丸、通る線、
-    // 自分の線より近いほかの線の数の順に少ない候補 (同じなら先の候補)。
-    // 枠のラベルの置き場は ×N を見ないので、枠を描いたあとに呼ぶ。上から下の線の ×N (placeBadgeBeside) と、
-    // 丸のそばの ×N (placeFoldBadges。ここで先に置く) は動かさず、先に置いた ×N として見る
-    private placeLrBadges(shapes: Map<string, LineShape>, rects: Map<number, Rect>): void {
-        const texts = this.badgeObstacles(rects);
-        const beside = this.placeFoldBadges(shapes, rects, texts);
-        const placed: Rect[] = [...beside.values()];
-        for (const placedEdge of this.edges) {
-            const key = this.edgeKey(placedEdge);
-            const shape = shapes.get(key);
-            if (beside.has(key)) continue;
-            const badge = this.edgeElements.get(key)?.badge;
-            if (!shape || !badge || !badge.textContent) continue;
-            const current = this.badgeBox(badge);
-            if (!hasArea(current)) continue;
-            if (shape.tb) {
-                placed.push(current);
-                continue;
-            }
-            const { width, height } = current;
-            const { track } = shape;
-            let pointAt: ((ratio: number) => Point) | undefined;
-            // 線の長さの比の点の、線の上と下。候補は順に 1 つずつ作り、決まったら残りを作らない
-            function* besideLine(ratios: number[], gap: number): Generator<Rect> {
-                for (const ratio of ratios) {
-                    const [x, y] = (pointAt ??= alongTrack(track))(ratio);
-                    const left = x - width / 2;
-                    const [high, low] = rowsWithin(track, { low: left, high: left + width }) ?? [y, y];
-                    yield { x: left, y: high - gap - height, width, height };
-                    yield { x: left, y: low + gap, width, height };
-                }
-            }
-            function* fineSpots(): Generator<Rect> {
-                for (const gap of BADGE_FINE_GAPS) yield* besideLine(BADGE_FINE_RATIOS, gap);
-            }
-            const others = this.drawnLines.filter((line) => line !== shape);
-            // どの候補も自分の線のそばなので、重なりを見る相手は、線を囲む矩形の周りのものだけでよい
-            const [reachX, reachY] = [width + BADGE_LINE_GAP, height + BADGE_LINE_GAP];
-            const area: Rect = { x: track.box.x - reachX, y: track.box.y - reachY, width: track.box.width + reachX * 2, height: track.box.height + reachY * 2 };
-            const [textsNear, linesNear] = [texts.filter((rect) => meets(rect, area)), others.filter((line) => meets(line.track.box, area))];
-            const score = (box: Rect): number[] => [
-                placed.filter((rect) => overlaps(rect, box)).length,
-                textsNear.filter((rect) => overlaps(rect, box)).length,
-                linesNear.filter((line) => crossesText(line, box)).length,
-            ];
-            const nearer = (box: Rect): number => nearerLines(box, shape, others);
-            let chosen = leastScored(current, besideLine([1 / 2, 1 / 3, 2 / 3], BADGE_LINE_GAP), score, nearer);
-            if (score(chosen).some((count) => count > 0) || nearer(chosen) > 0) chosen = leastScored(chosen, fineSpots(), score, nearer);
-            placed.push(chosen);
-            if (chosen === current) continue;
-            moveBadge(badge, current, chosen);
-        }
-    }
-
-    // ×N を重ねない文字と丸: ノードの文字、枠のラベル、開閉の丸
-    private badgeObstacles(rects: Map<number, Rect>): Rect[] {
-        const texts = [...rects.values()].filter(hasArea);
-        for (const frame of this.drawnFrames) {
-            for (const label of frame.label) {
-                // ロゴの svg の getBBox は自分の座標で答えるので、置いた位置と大きさは属性から読む
-                const box = label instanceof SVGSVGElement ? { x: label.x.baseVal.value, y: label.y.baseVal.value, width: label.width.baseVal.value, height: label.height.baseVal.value } : label instanceof SVGGraphicsElement ? label.getBBox() : null;
-                if (box && hasArea(box)) texts.push(box);
-            }
-        }
-        return [...texts, ...this.foldReaches(rects)];
-    }
-
-    // ×N を自分の丸のそばに置く線か: 閉じた元の項目から集約点への線。線がどれも左から右の図 (全体も集約も左から右) の線は除く
-    private badgeByFold(placed: PlacedEdge): PlacedAggregate | null {
-        const aggregate = this.aggregateOfEdge(placed);
-        if (!aggregate || (aggregate.inner === 'LR' && this.model?.direction !== 'TB')) return null;
-        return this.folded.has(placed.edge.source) && this.hasFold(placed.edge.source) ? aggregate : null;
-    }
-
-    // 閉じた元の項目から集約点への線の ×N を、自分の丸のそばに置く。重なるもの (ほかの ×N、文字と丸、自分の線を含む線) のない候補のうち、
-    // 集約点へ寄る線から離れた側、枠の辺と重ならないことの順に良いものを取り、置いた箱を線のキーごとに返す。
-    // どの候補も重なる ×N は、上から下の線なら線の横 (placeBadgeBeside)、左から右の線ならほかの線と同じ候補 (呼ぶ側) に任せる
-    private placeFoldBadges(shapes: Map<string, LineShape>, rects: Map<number, Rect>, texts: Rect[]): Map<string, Rect> {
-        const boxes = new Map<string, Rect>();
-        const own: Array<{ key: string; id: number; rect: Rect; shape: LineShape; badge: SVGTextElement; aggregate: PlacedAggregate }> = [];
-        const others: Rect[] = [];
-        for (const placed of this.edges) {
+    // ×N の置き場を、動き終えたあとの配置で 1 回だけ決める。動きの間は、同じ場所を線や丸と一緒に動かす。
+    // 合流の元の項目の ×N は、丸のそばに空きがあればそこに置くので、ほかの線の ×N より先に決める
+    private placeBadges(settled: DrawnRoutes): Map<string, PlacedBadge> {
+        this.badgeSizes.clear();
+        const found = new Map<string, PlacedBadge>();
+        const items = this.edges.flatMap((placed) => {
             const key = this.edgeKey(placed);
-            const id = placed.edge.source;
-            const [shape, rect] = [shapes.get(key), rects.get(id)];
             const badge = this.edgeElements.get(key)?.badge;
-            if (!shape || !rect || !badge || !badge.textContent) continue;
-            const aggregate = this.badgeByFold(placed);
-            if (aggregate) own.push({ key, id, rect, shape, badge, aggregate });
-            else if (shape.tb) others.push(this.badgeBox(badge));
-        }
-        if (own.length === 0) return boxes;
-        const outlines = this.frames.flatMap((frame) => this.outlineOf(frame, rects) ?? []);
-        for (const { key, id, rect, shape, badge, aggregate } of own) {
-            const current = this.badgeBox(badge);
-            const point = shape.track.pieces.at(-1)?.to;
-            if (!hasArea(current) || !point) continue;
-            const alone = own.filter((item) => item.aggregate === aggregate).length < 2;
-            const [first, ...rest] = this.foldBadgeBoxes(id, rect, shape.track, point, alone, current).filter(
-                ({ box }) => ![...others, ...boxes.values(), ...texts].some((other) => overlaps(other, box)) && !this.drawnLines.some((line) => crossesBox(line, box)),
-            );
-            if (!first) {
-                if (!shape.tb) continue;
-                this.placeBadgeBeside(badge, shape, rects);
-                others.push(this.badgeBox(badge));
-                continue;
-            }
-            const { box } = leastScored(first, rest, ({ box, away }) => [away ? 0 : 1, outlines.filter((outline) => crossesOutline(outline, box)).length]);
-            moveBadge(badge, current, box);
-            boxes.set(key, box);
-        }
-        return boxes;
-    }
+            const line = settled.lines.get(key);
+            return badge && line ? [{ key, placed, line, badge }] : [];
+        });
+        if (items.length === 0) return found;
+        const edges = items.map(({ placed }) => placed);
+        const counted = items.map((item) => ({ ...item, fold: this.badgeFoldOf(item.placed, item.line, edges) }));
 
-    // 閉じたノードの丸のそばの ×N の候補 (先に試す順)。away は集約点へ寄る線から離れた側。
-    // 丸が下線の右の端にあるノードでは丸の右の線の上側と下側 (次に丸の真上と真下、最後に下線の下の丸の左)。×N の付く元の項目が 1 つだけなら、線の上側を先にする。
-    // 丸が下線の中央の下にあるノードでは、下線の下の丸の左と右
-    private foldBadgeBoxes(id: number, rect: Rect, track: Track, point: Point, alone: boolean, { width, height }: { width: number; height: number }): Array<{ box: Rect; away: boolean }> {
-        const [cx, cy] = this.foldCenterOf(id, rect);
-        const found: Array<{ box: Rect; away: boolean }> = [];
-        const add = (x: number, y: number, away: boolean): void => {
-            const box = { x, y, width, height };
-            const distance = Math.hypot(Math.max(box.x - cx, 0, cx - rectRight(box)), Math.max(box.y - cy, 0, cy - rectBottom(box)));
-            if (distance <= FOLD_BADGE_REACH) found.push({ box, away });
-        };
-        if (this.nodeDirections.get(id) === 'TB') {
-            const away = point[0] > cx + TEXT_INSET ? -1 : 1;
-            for (const side of [away, -away]) {
-                const xOf = (gap: number): number => (side > 0 ? cx + gap : cx - gap - width);
-                for (const y of [rectBottom(rect) + 1, cy]) for (const gap of FOLD_BADGE_GAPS) add(xOf(FOLD_EXTENT + gap), y, side === away);
-                add(xOf(BADGE_LINE_GAP), cy + FOLD_EXTENT + TEXT_INSET, side === away);
+        const outlines = this.frames.flatMap((frame) => {
+            const outline = this.outlineOf(frame, this.targets);
+            return outline ? [{ frame, outline }] : [];
+        });
+        const texts = [...[...this.targets.values()].filter(hasArea), ...outlines.map(({ frame, outline }) => this.labelRectOf(frame, outline)), ...this.foldReaches(this.targets)];
+        const drawn = [settled.lines, settled.ghosts, settled.joins].flatMap((group) => [...group.values()]);
+        const arrows = drawn.flatMap(({ route, drawn: shape }) => (route.role === 'relation' || route.role === 'out' ? (arrowOf(shape) ?? []) : []));
+        const taken: Rect[] = [];
+        for (const { key, line, badge, fold } of [...counted.filter((item) => item.fold), ...counted.filter((item) => !item.fold)]) {
+            const size = this.badgeSizeOf(badge);
+            const around: BadgeAround = { own: line.drawn, texts, lines: drawn.filter((other) => other !== line).map((other) => other.drawn), frames: outlines.map(({ outline }) => outline), taken, arrows };
+            const beside = fold ? lightestOf(besideFold(fold, size), around) : null;
+            // 行き先の手前で、違う所から来た線とも同じ所を通ることがあるので、全部の線と比べる
+            const strands = drawn.filter((other) => meets(other.drawn.box, line.drawn.box)).map((other) => ({ key: other.route.key, drawn: other.drawn }));
+            const spot = beside?.weight === 0 ? null : placeBadge({ ...around, alone: aloneOf(key, strands), size });
+            const box = spot && { x: spot.x, y: spot.y, width: size.width, height: size.height };
+            if (fold && beside && (!box || beside.weight <= weightAt(box, around))) {
+                found.set(key, { fold: fold.id, dx: beside.box.x - fold.center[0], dy: beside.box.y - fold.center[1] });
+                taken.push(beside.box);
+            } else if (spot && box) {
+                found.set(key, spot);
+                taken.push(box);
             }
-            return found;
         }
-        const away = alone || point[1] >= cy ? -1 : 1;
-        for (const side of [away, -away]) {
-            for (const lineGap of FOLD_BADGE_LINE_GAPS) {
-                for (const gap of FOLD_BADGE_GAPS) {
-                    const x = cx + FOLD_EXTENT + gap;
-                    const rows = rowsWithin(track, { low: x, high: x + width }, { low: cy - FOLD_BADGE_REACH, high: cy + FOLD_BADGE_REACH });
-                    const line = rows === null ? cy : side > 0 ? rows[1] : rows[0];
-                    add(x, side > 0 ? line + lineGap : line - lineGap - height, side === away);
-                }
-            }
-            add(cx + 1, side > 0 ? cy + FOLD_EXTENT + TEXT_INSET : cy - FOLD_EXTENT - TEXT_INSET - height, side === away);
-        }
-        for (const gap of FOLD_BADGE_GAPS) add(cx - FOLD_EXTENT - gap - width, rectBottom(rect) + 1, false);
         return found;
     }
 
+    // 決めた置き場の、この矩形の組での左上
+    private badgeCornerOf(place: PlacedBadge, line: DrawnRoute, size: Size, rects: Map<number, Rect>): Point | null {
+        if (!('fold' in place)) return badgeAt(line.route.points, place, size);
+        const rect = rects.get(place.fold);
+        if (!rect) return null;
+        const [x, y] = this.foldCenterOf(place.fold, rect);
+        return [x + place.dx, y + place.dy];
+    }
+
+    // ×N を自分の丸のそばに置く線 (閉じた合流の元の項目からの線) の、丸の場所と、先に試す側。ほかの線では undefined。
+    // 閉じた元の項目が並ぶときは、ほかの元の項目と反対の側から。左から右の図では、線が下へ曲がって集約点へ行く項目は線の上、
+    // 上へ曲がって行く項目は線の下。まっすぐ集約点へ行く項目は、ほかの元の項目のいる側で決める
+    private badgeFoldOf(placed: PlacedEdge, { route }: DrawnRoute, mates: readonly PlacedEdge[]): (FoldSide & { id: number }) | undefined {
+        const { kind, source: id } = placed.edge;
+        const rect = this.targets.get(id);
+        const isGathered = ({ edge }: PlacedEdge): boolean => edge.kind === 'join' && this.folded.has(edge.source) && this.hasFold(edge.source);
+        // 同じ項目が ×N の付く合流にいくつも入っていれば、丸のそばでは、どの線の数か分からない
+        if (kind !== 'join' || !rect || !isGathered(placed) || mates.filter(({ edge }) => edge.kind === 'join' && edge.source === id).length > 1) return undefined;
+        const center = this.foldCenterOf(id, rect);
+        const direction = this.directionOf(id);
+        // 元の項目が並ぶ向き
+        const across = direction === 'TB' ? 0 : 1;
+        const aggregate = this.aggregateOfEdge(placed);
+        const others = mates.flatMap((mate) => {
+            const { source } = mate.edge;
+            const other = source !== id && aggregate && this.aggregateOfEdge(mate) === aggregate && isGathered(mate) ? this.targets.get(source) : undefined;
+            return other ? [this.foldCenterOf(source, other)[across] - center[across]] : [];
+        });
+        const toHub = aggregate ? (route.points.at(-1) ?? center)[across] - center[across] : 0;
+        const toOthers = others.reduce((sum, other) => sum + other, 0);
+        const lean = Math.abs(toHub) > TEXT_INSET ? toHub : toOthers;
+        const isAlone = others.length === 0;
+        const side = lean > 0 || (direction !== 'TB' && (isAlone || lean === 0)) ? -1 : 1;
+        const [axis] = axesOf(route.points);
+        const isOnLine = axis !== undefined && (axis === 'x') === (direction === 'TB');
+        return { id, center, reach: FOLD_EXTENT, bottom: rectBottom(rect), direction, isOnLine, side };
+    }
+
+    // 線の要素に形を書く。書いてある形と同じなら何もしない
+    private writeShape(elements: EdgeElements | AggregateElements, drawn: Drawn | undefined): void {
+        if (drawn && elements.drawn === drawn) return;
+        elements.drawn = drawn;
+        for (const element of [elements.casing, elements.path, elements.hit]) element?.setAttribute('d', drawn?.d ?? '');
+    }
+
     private draw(rects: Map<number, Rect>, settled: boolean): void {
-        this.badgeSizes.clear();
         for (const [id, rect] of rects) {
             const element = this.elements.get(id) ?? this.ghosts?.elementOf(id);
             if (element) element.style.transform = `translate(${rect.x + paddingX}px, ${rect.y}px)`;
         }
 
-        for (const element of this.edgeLayer.querySelectorAll('.mdag-underline')) element.remove();
-        for (const [id, rect] of rects) {
-            const node = this.nodes[id - 1];
-            if (!node || rect.width === 0) continue;
-            const underline = svgElement('line', 'mdag-underline');
-            underline.dataset.id = String(id);
-            underline.setAttribute('x1', String(rect.x));
-            underline.setAttribute('x2', String(rect.x + rect.width));
-            underline.setAttribute('y1', String(rect.y + rect.height));
-            underline.setAttribute('y2', String(rect.y + rect.height));
-            const mark = this.diffStatusOf(id);
-            if (mark !== undefined) underline.dataset.diff = mark;
-            underline.style.stroke = this.colorOf.get(id) ?? '';
-            underline.style.strokeWidth = String(LAYOUT_DEFAULTS.lineWidth(node.depth));
-            this.edgeLayer.prepend(underline);
-        }
-
-        const { edges: shapes, ghosts: ghostShapes, routes, points } = this.lineShapes(rects, settled);
-        const directed = this.nodeDirections.size > 0;
-        this.drawnLines = directed ? [...shapes.values(), ...routes.values()] : [];
+        const isRemade = this.drawUnderlines(rects, settled);
+        const before = this.drawnRoutes;
+        const settledRoutes = (this.settledRoutes ??= drawRoutes(this.routes));
+        const { lines, ghosts, joins, extras } = (this.drawnRoutes = settled ? settledRoutes : drawRoutes(this.routesAt(rects), settledRoutes));
+        const badgePlaces = (this.badgePlaces ??= this.placeBadges(settledRoutes));
         for (const placed of this.edges) {
             const key = this.edgeKey(placed);
-            const shape = shapes.get(key);
             const elements = this.edgeElements.get(key);
-            if (!elements || !shape) continue;
-            const { path, casing, hit, badge } = elements;
-            for (const line of [casing, path, hit]) line?.setAttribute('d', shape.d);
-            if (!badge) continue;
-            if (directed && shape.tb && badge.textContent && !this.badgeByFold(placed)) {
-                this.placeBadgeBeside(badge, shape, rects);
-                continue;
-            }
-            badge.style.textAnchor = '';
-            const [x, y] = middleOfEnds(shape);
-            badge.setAttribute('x', String(x));
-            badge.setAttribute('y', String(y - 4));
-        }
-        for (const aggregate of this.aggregates) {
-            const elements = this.aggregateElements.get(aggregate.key);
-            const point = points.get(aggregate.key);
-            const route = routes.get(aggregate.key);
             if (!elements) continue;
+            const line = lines.get(key);
+            const { badge } = elements;
+            // 始点と行き先が同じ線など、道筋のない線は描かない
+            this.writeShape(elements, line?.drawn);
+            if (!badge) continue;
+            const place = badgePlaces.get(key);
+            if (!line || !place) continue;
+            const size = this.badgeSizeOf(badge);
+            const corner = this.badgeCornerOf(place, line, size, rects);
+            if (!corner) continue;
+            badge.setAttribute('x', String(corner[0] + size.width / 2));
+            badge.setAttribute('y', String(corner[1] - size.top));
+        }
+        for (const { key } of this.aggregates) {
+            const elements = this.aggregateElements.get(key);
+            if (!elements) continue;
+            const line = joins.get(key);
+            const point = line?.route.points[0];
+            this.writeShape(elements, line?.drawn);
             elements.point.style.display = point ? '' : 'none';
-            if (!point || !route) continue;
-            for (const path of [elements.casing, elements.path, elements.hit]) path?.setAttribute('d', route.d);
+            if (!point) continue;
             elements.point.setAttribute('cx', String(point[0]));
             elements.point.setAttribute('cy', String(point[1]));
         }
+        if (settled || isRemade || this.isShaded()) this.refreshShares();
+        else this.followShares(before);
 
-        const at = <T>(id: number, spot: (rect: Rect, direction: Direction) => T): T | null => {
-            const rect = rects.get(id);
-            return rect ? spot(rect, this.directionOf(id)) : null;
-        };
         this.drawnDiff?.lines.draw({
             shapeOf: (key) => {
-                const shape = shapes.get(key) ?? ghostShapes.get(key) ?? routes.get(key);
-                const [first, last] = [shape?.track.pieces[0], shape?.track.pieces.at(-1)];
-                return shape && first && last ? { d: shape.d, from: first.from, to: last.to } : undefined;
+                const line = lines.get(key) ?? ghosts.get(key) ?? joins.get(key) ?? extras.get(key);
+                return line && { d: line.drawn.d, points: line.route.points, length: line.drawn.length };
             },
             directionOf: (id) => this.directionOf(id),
-            exitOf: (id) => at(id, (rect, direction) => this.exitPoint(id, rect, direction)),
-            entryOf: (id) => at(id, (rect, direction) => entryPoint(rect, direction, ARROW_GAP)),
-            boxOf: (id) => at(id, boxWithin),
+            boxOf: (id) => {
+                const rect = rects.get(id);
+                return rect ? boxWithin(rect) : null;
+            },
         }, settled);
         this.showMotion(rects, settled);
         if (rects.size > 0) this.drawnDiff?.lineBlur.fit(boundsOf([...rects.values()]));
@@ -5606,17 +4855,16 @@ export class MarkdagView {
         }
 
         this.positionPopover();
-        // 下線は毎回作り直すので、選んでいる線に合わせた薄さを付け直す
-        this.applyNodeHighlight();
+        // 作り直した下線に、選んでいる線に合わせた薄さを付け直す
+        if (isRemade) this.applyNodeHighlight();
         this.drawFrames(rects);
-        if (directed) this.placeLrBadges(shapes, rects);
         this.drawnDiff?.lines.showCounts((key) => this.edgeElements.get(key)?.badge);
         this.drawGround(rects);
         // 重ねた要素は、このコマで描いたノードと枠の位置に合わせる (1 コマ遅れない)
         this.placeOverlays();
     }
 
-    // 地を、このコマで描いたノードの矩形と枠と、その外に出る文字 (looseTextRects) を囲む所に合わせる。描くものがなければ大きさを 0 にする。
+    // 地を、このコマで描いたノードの矩形と枠と線と、その外に出る文字 (looseTextRects) を囲む所に合わせる。描くものがなければ大きさを 0 にする。
     // 枠のラベルの大きさを読むので、枠を描いたあとに呼ぶ。
     // 地は図の層が描くものの範囲の内側に収め、範囲を広げない (余白を足して広げると、合成の層を使わずに描くときにパンで描き直す範囲が変わり、
     // 凡例の文字の一部の画素がわずかに変わるため)。このため文字の範囲は、決まった寸法を足さずに描いた要素から読む。
@@ -5633,7 +4881,7 @@ export class MarkdagView {
             return;
         }
         const texts = this.looseTextRects(rects);
-        const bounds = boundsOf([...parts, ...texts]);
+        const bounds = boundsOf([...parts, ...boxesOf(this.drawnRoutes), ...texts]);
         style.left = `${bounds.x}px`;
         style.top = `${bounds.y}px`;
         style.width = `${bounds.width}px`;
@@ -5679,7 +4927,6 @@ export class MarkdagView {
         // 枠は最も下の層に置くので、重なったところではノードと線のクリックが優先される
         const clickable = this.framesPressable();
         const iconContext = this.iconContext();
-        const lines = this.nodeDirections.size > 0 ? this.drawnLines : [];
         for (const frame of this.frames) {
             const outline = this.outlineOf(frame, rects);
             if (!outline) continue;
@@ -5695,7 +4942,7 @@ export class MarkdagView {
             // 今の一致の枠の線の色は、見た目の規則が決める
             if (!current) shape.style.stroke = color;
             shape.style.fill = color;
-            const { x: labelX } = this.frameLabelSpan(frame, outline, lines, iconContext);
+            const labelX = outline.x + (this.labelShiftOf(frame)?.dx ?? FRAME_LABEL_INSET);
             const parts = frameLabelParts(frame.group, labelX, outline.y - 4, color, iconContext);
             const label = svgElement('text', 'mdag-frame-label');
             label.setAttribute('x', String(parts.textX));
@@ -5762,34 +5009,21 @@ export class MarkdagView {
         label.replaceChildren(...parts, text.slice(done));
     }
 
-    // 枠のラベルの左端と幅。ラベルの行の帯を通る線の x の区間 (左右に LABEL_LINE_MARGIN) をふさがった区間とし、
-    // 枠の左上から、ラベルがふさがった区間と重なる間だけ右へ進める。枠の右を越えてもその位置に置く。
-    // ラベルの幅と帯は描いた文字で測る (帯の近くを線が通る枠だけ。通らない枠はずらさないので測らず、幅は 0 で答える)
-    private frameLabelSpan(frame: Frame, outline: Rect, lines: LineShape[], iconContext: IconRenderContext | null): { x: number; width: number } {
-        const base = outline.x + FRAME_LABEL_INSET;
-        const baseline = outline.y - 4;
-        const nearby = lines.filter(({ track }) => track.box.y <= baseline + LABEL_HEIGHT && rectBottom(track.box) >= baseline - LABEL_HEIGHT * 2);
-        if (nearby.length === 0) return { x: base, width: 0 };
-        const { width, top, bottom } = this.measureFrameLabel(frame, base, baseline, iconContext);
-        const blocked = nearby.flatMap(({ track }) => spansInBand(track, top, bottom)).map(([left, right]): [number, number] => [left - LABEL_LINE_MARGIN, right + LABEL_LINE_MARGIN]);
-        let x = base;
-        for (let moved = true; moved; ) {
-            moved = false;
-            for (const [left, right] of blocked) {
-                if (left < x + width && right > x) {
-                    x = right;
-                    moved = true;
-                }
-            }
-        }
-        return { x, width };
+    // 枠のラベルのずらし。同じグループの枠が 2 つ以上あることがあるので、メンバーでも見分ける
+    private labelShiftOf(frame: Frame): LabelShift | undefined {
+        return this.routes.labelShifts.find((shift) => this.isFrameAt(frame, shift));
+    }
+
+    // 道筋の計算が、グループの並びの番号とメンバーの 1 つで指す枠か
+    private isFrameAt(frame: Frame, { group, member }: { group: number; member: number }): boolean {
+        return this.model?.groups[group]?.id === frame.group.id && frame.members.includes(member);
     }
 
     // 枠のラベル (ロゴと文字) の幅と、縦の範囲 (文字の上の端と下の端、ロゴを含む)。文字は枠の層に仮に置いて測る
-    private measureFrameLabel(frame: Frame, x: number, baseline: number, iconContext: IconRenderContext | null): { width: number; top: number; bottom: number } {
-        const parts = frameLabelParts(frame.group, x, baseline, frame.group.color ?? '#888', iconContext);
+    private measureFrameLabel(group: GroupDef, x: number, baseline: number, iconContext: IconRenderContext | null): { width: number; top: number; bottom: number } {
+        const parts = frameLabelParts(group, x, baseline, group.color ?? '#888', iconContext);
         const probe = svgElement('text', 'mdag-frame-label');
-        probe.textContent = frame.group.label;
+        probe.textContent = group.label;
         probe.setAttribute('x', String(parts.textX));
         probe.setAttribute('y', String(baseline));
         this.frameLayer.append(probe);

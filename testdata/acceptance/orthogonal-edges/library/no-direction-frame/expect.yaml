@@ -1,0 +1,46 @@
+kind: 正常
+checks: 向きを書かない枠では、分かれ目の線は枠の外に 1 本で、子ごとに枠の辺をまっすぐ横切る。枠の外の兄弟と左がそろう
+spec: [ 枠との関係 ]
+decisions: [ poc-frame-out.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        tree:実装>一覧の画面:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            split: 28
+            frames: [ screen 左 ]
+        tree:実装>登録の画面:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            split: 28
+            frames: [ screen 左 ]
+        tree:実装>検索の画面:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            split: 28
+            frames: [ screen 左 ]
+        tree:実装>サーバー:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            split: 28
+            frames: []
+        tree:実装>データベース:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            split: 28
+            frames: []
+    gaps: { 実装 → 一覧の画面: 52, 実装 → サーバー: 52 }

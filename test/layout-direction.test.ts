@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { buildModel, parseDocument } from '../src/index';
 import type { LayoutInput } from '../src/layout/input-types';
-import { LAYOUT_DEFAULTS, layoutDocument, type DocumentLayout, type Rect } from '../src/layout/layout';
+import { layoutDocument, type DocumentLayout, type Rect } from '../src/layout/layout';
 
-// 線の端と集約の経路を、公開の包み layoutDocument (wasm の layout_document) を通して読む (design.md 3.5、15.5)。
+// 線の端と集約を、公開の包み layoutDocument (wasm の layout_document) を通して読む。
 // Rust の結果の配列の組が Map に戻ること (nodeDirections)、集約の一覧 (aggregates) と枠の room が届くこと、
 // direction を書かない図には新しい欄が出ないことを見る。配置の細部の関係は Rust の試験 (tests/edges_directed.rs) が見るので、
-// ここでは境界を越えて値が読めることと、端と points の関係だけを確かめる。px は断定しない (許容 0.5)。
+// ここでは境界を越えて値が読めることと、端と点と routing の関係だけを確かめる。px は断定しない (許容 0.5)。
 // 入力の Markdown は見本 (design/samples/ の release*.md) の写し。ノードの大きさは Rust の試験と同じ疑似の値
 
 const TOL = 0.5;
@@ -62,7 +62,6 @@ interface Laid {
     layout: DocumentLayout;
     id: (label: string) => number;
     rect: (label: string) => Rect;
-    underlineY: (id: number) => number;
 }
 
 function lay(source: string): Laid {
@@ -89,16 +88,10 @@ function lay(source: string): Laid {
         expect(found, `「${label}」のノードがちょうど 1 つ`).toHaveLength(1);
         return found[0]!.id;
     };
-    const depthOf = new Map(parsed.nodes.map((node) => [node.id, node.depth]));
     return {
         layout,
         id,
         rect: (label) => layout.rects.get(id(label))!,
-        // 下線の高さ: 矩形の下の辺 + そのノードの深さの線の太さ / 2 (Rust の線の端の式と同じ)
-        underlineY: (node) => {
-            const rect = layout.rects.get(node)!;
-            return rect.y + rect.height + LAYOUT_DEFAULTS.lineWidth(depthOf.get(node)!) / 2;
-        },
     };
 }
 
@@ -107,7 +100,7 @@ function expectPoint(actual: [number, number], expected: [number, number], what:
     expect(Math.abs(actual[1] - expected[1]), `${what}: y ${actual[1]} と ${expected[1]}`).toBeLessThanOrEqual(TOL);
 }
 
-describe('線の端と集約の経路、TS へ渡す値 (15.5)', () => {
+describe('線の端と集約、TS へ渡す値 (15.5)', () => {
     it('(15.5) layoutDocument の結果の nodeDirections は Map、aggregates は配列 (release-lr-tb-c.md)', () => {
         const laid = lay(release('LR', 'TB', true));
         const { nodeDirections, aggregates } = laid.layout;
@@ -125,12 +118,11 @@ describe('線の端と集約の経路、TS へ渡す値 (15.5)', () => {
             expect(typeof aggregate.commonParent).toBe('number');
             expect([aggregate.inner, aggregate.outer]).toEqual(['TB', 'LR']);
             expect(aggregate.point).toHaveLength(2);
-            expect(aggregate.route).toHaveLength(4);
-            expectPoint(aggregate.route[0]!, aggregate.point, `${aggregate.key}: route の始めは集約点`);
+            expect('route' in aggregate).toBe(false);
         }
     });
 
-    it('(15.5) release-tb.md: TB の線は始点の下線の中央から終点の上の辺の中央へ', () => {
+    it('(15.5) release-tb.md: TB の線は始点の下の辺の中央から、終点の上の辺の中央の手前へ', () => {
         const laid = lay(release('TB', undefined, false));
         const [s, t] = [laid.id('要件定義'), laid.id('設計')];
         const edges = laid.layout.edges.filter((placed) => placed.edge.source === s && placed.edge.target === t);
@@ -140,55 +132,57 @@ describe('線の端と集約の経路、TS へ渡す値 (15.5)', () => {
         expect(placed.aggregate).toBeUndefined();
         const source = laid.rect('要件定義');
         const target = laid.rect('設計');
-        expectPoint(placed.source, [source.x + source.width / 2, laid.underlineY(s)], 'source は下線の中央');
-        expectPoint(placed.target, [target.x + target.width / 2, target.y], 'target は上の辺の中央');
+        expectPoint(placed.source, [source.x + source.width / 2, source.y + source.height], 'source は下の辺の中央');
+        // 矢印の先は、上の辺から 4 空ける
+        expectPoint(placed.target, [target.x + target.width / 2, target.y - 4], 'target は上の辺の中央の手前');
     });
 
-    it('(15.5) release-tb-lr.md: 枠の中の LR の線は下線の右端から下線の左端へ (今の式)', () => {
+    it('(15.5) release-tb-lr.md: 枠の中の LR のツリーの線は、始点の右下の角から終点の左下の角へ', () => {
         const laid = lay(release('TB', 'LR', false));
         const [s, t] = [laid.id('設計'), laid.id('画面設計')];
         const placed = laid.layout.edges.find((item) => item.edge.source === s && item.edge.target === t)!;
         expect(placed.direction).toBe('LR');
         const source = laid.rect('設計');
         const target = laid.rect('画面設計');
-        expectPoint(placed.source, [source.x + source.width, laid.underlineY(s)], 'source は下線の右端');
-        expectPoint(placed.target, [target.x, laid.underlineY(t)], 'target は下線の左端');
+        expectPoint(placed.source, [source.x + source.width, source.y + source.height], 'source は右下の角');
+        expectPoint(placed.target, [target.x, target.y + target.height], 'target は左下の角');
     });
 
-    it('(15.5) 集約した線: aggregate は集約の添字、points は [source, 集約点, route の 2 点目以降]、target は route の最後', () => {
-        for (const [name, direction, groupDirection, count] of [
-            ['release-tb-c.md (C-6)', 'TB', undefined, 3],
-            ['release-tb-lr-c.md (C-7)', 'TB', 'LR', 5],
-            ['release-lr-tb-c.md (C-8)', 'LR', 'TB', 5],
+    it('(15.5) どの線も、端と points は routing の点と同じ。集約した線は aggregate に集約の添字を持つ', () => {
+        for (const [name, direction, groupDirection] of [
+            ['release-tb-c.md (C-6)', 'TB', undefined],
+            ['release-tb-lr-c.md (C-7)', 'TB', 'LR'],
+            ['release-lr-tb-c.md (C-8)', 'LR', 'TB'],
         ] as const) {
             const { layout } = lay(release(direction, groupDirection, true));
             expect(layout.aggregates, name).toHaveLength(3);
+            expect(layout.routing.lines, name).toHaveLength(layout.edges.length);
+            const joined = new Set<number>();
+            for (const { edge, points, joinAt } of layout.routing.lines) {
+                const placed = layout.edges[edge!]!;
+                expect(placed.points, name).toEqual(points);
+                expect([placed.source, placed.target], name).toEqual([points[0], points[points.length - 1]]);
+                if (joinAt !== undefined) joined.add(edge!);
+            }
             let aggregated = 0;
             layout.edges.forEach((placed, index) => {
-                if (placed.aggregate === undefined) {
-                    expect(placed.points, `${name}: 集約しない線に points はない`).toBeUndefined();
-                    return;
-                }
+                if (placed.aggregate === undefined) return;
                 aggregated += 1;
                 const aggregate = layout.aggregates[placed.aggregate]!;
                 expect(aggregate.edges, name).toContain(index);
                 expect(placed.direction, `${name}: 集約した線の向きは inner`).toBe(aggregate.inner);
-                const points = placed.points!;
-                expect(points, name).toHaveLength(count);
-                expectPoint(points[0]!, placed.source, `${name}: points の始めは source`);
-                expectPoint(points[1]!, aggregate.point, `${name}: points の 2 点目は集約点`);
-                aggregate.route.forEach((point, k) => expectPoint(points[k + 1]!, point, `${name}: points[${k + 1}] は route[${k}]`));
-                expectPoint(placed.target, aggregate.route[aggregate.route.length - 1]!, `${name}: target は route の最後`);
+                expect(joined.has(index), `${name}: 集約した線は、集めた所を通る`).toBe(true);
             });
             // 元の項目から集約点までの線は 2 + 6 + 2 本
             expect(aggregated, name).toBe(10);
         }
     });
 
+    // turn は、枠の中と外の向きが違うときに、集約点から出る線を行き先の高さまで寄せるために、集約点と直交する側へ広げた幅
     it('(15.5) room は集約点を置く枠にだけあり、TB の集約では下、LR の集約では右', () => {
-        for (const [name, direction, groupDirection, side] of [
-            ['release-tb-c.md', 'TB', undefined, 'bottom'],
-            ['release-tb-lr-c.md', 'TB', 'LR', 'right'],
+        for (const [name, direction, groupDirection, side, turn] of [
+            ['release-tb-c.md', 'TB', undefined, 'bottom', 0],
+            ['release-tb-lr-c.md', 'TB', 'LR', 'right', 30],
         ] as const) {
             const { layout } = lay(release(direction, groupDirection, true));
             const withRoom = layout.frames.filter((frame) => frame.room !== undefined);
@@ -196,7 +190,8 @@ describe('線の端と集約の経路、TS へ渡す値 (15.5)', () => {
             for (const frame of withRoom) {
                 const room = frame.room!;
                 expect(room[side] ?? 0, `${name}: ${frame.group.id} の room は ${side}`).toBeGreaterThan(0);
-                expect(room[side === 'bottom' ? 'right' : 'bottom'] ?? 0, `${name}: 足さない側は 0 (欄を省く)`).toBe(0);
+                expect(room[side === 'bottom' ? 'right' : 'bottom'] ?? 0, `${name}: 集約点と直交する側`).toBe(turn);
+                expect([room.left ?? 0, room.top ?? 0], `${name}: 入口の側は 0 (欄を省く)`).toEqual([0, 0]);
             }
             for (const aggregate of layout.aggregates) {
                 const outline = layout.frames[aggregate.frame!]!.outline!;

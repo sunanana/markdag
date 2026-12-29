@@ -1,0 +1,13 @@
+kind: 正常
+checks: 縦の図で下から線が出るノードは、詳細を開いていても下線のまま
+spec: [ 詳細を開いて表示しているノード ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+expect:
+    diagnostics: []
+    broken: []
+    nodes:
+        計画: { rule: 下線 }
+    lines:
+        tree:計画>絵を描く: { out: 下, out_at: 中央, into: 上, into_at: 中央 }
+        tree:計画>表を作る: { out: 下, out_at: 中央, into: 上 }

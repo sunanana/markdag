@@ -1,0 +1,29 @@
+kind: 正常
+checks: 外と同じ横向きを書いた枠でも、枠の左の辺を 1 か所で横切り、枠の内側で分かれる。枠の辺から分かれ目まで 20px、子まで 12px。親から枠の辺までは 52px
+spec: [ 枠との関係, モックで起きて直した不具合 2 ]
+decisions: [ U18 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        tree:設計>画面:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            split: 12
+            frames: [ side 左 ]
+            margins:
+                side: { 左: 20 }
+        tree:設計>API:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            split: 12
+            frames: [ side 左 ]
+    frames:
+        side: { left: 32 }
+    gaps: { "設計 → [side]": 52 }

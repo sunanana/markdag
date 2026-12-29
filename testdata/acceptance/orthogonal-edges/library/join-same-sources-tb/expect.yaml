@@ -1,0 +1,32 @@
+kind: 正常
+checks: 元の項目がまったく同じ合流が 3 つの行き先へ行く図。集約点の丸は 1 つ。枠の中で分かれ、枠の辺を 1 本ずつ 1 回横切ってまっすぐ入る。枠の大きさは、行き先が 1 つのときと同じ
+spec: [ 試作で新しく決めた形, 枠との関係 ]
+decisions: [ poc-many-same-tb.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        join:一覧の画面>公開:
+            out: 右
+            out_at: 下線
+            into: 上
+            frames: [ build 下 ]
+            bends_outside: 0
+        join:一覧の画面>お知らせ:
+            out: 右
+            out_at: 下線
+            into: 上
+            frames: [ build 下 ]
+            bends_outside: 0
+        join:一覧の画面>振り返り:
+            out: 右
+            out_at: 下線
+            into: 上
+            frames: [ build 下 ]
+            bends_outside: 0
+    joins:
+        - { frame: build, sources: [ 一覧の画面, 登録の画面, 検索の画面 ], targets: [ 公開, お知らせ, 振り返り ] }
+    frames:
+        build: { bottom: 30, right: 40 }

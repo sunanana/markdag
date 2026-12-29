@@ -5,7 +5,6 @@
 //         集約しない join の線のまま、上や後ろへ戻る線の端 (design.md 7.1) につなぐ。direction を書かない図は旧経路と同じ値
 //   RB-02 同じ枠に置く集約点のうち、元の項目の集まりが違う組が 2 つ以上あれば、点を組ごとの元の項目の入る点の中点に置く。
 //         近すぎれば兄弟の方向へずらし、違う組の「点から行き先への 1 本」どうしは同じ線の上に重ねない (交わるのはよい)
-//   RA-04 集約の 1 本の行き先の上に兄弟がいれば、集約しない線と同じく行き先の下線の右の端に入る (全体 TB・枠 LR)
 //   RA-06 join の元の項目が多い図でも配置の値は変わらない
 //   RB-06 グループのほかのまとまりで向きが効いているときの direction-unused は、一部のまとまりの話だと書き、行を消す案内を付けない
 //   RB-08 どのノードにも付いていないグループの direction は図を変えない。閉じた枝の中に隠れているだけのメンバーは数える
@@ -23,6 +22,7 @@ use markdag_core::layout::layout::{
 };
 use markdag_core::layout::pipeline::{LayoutDocumentResult, layout_document};
 use markdag_core::layout::project::{VisibleEdgeKind, project};
+use markdag_core::layout::routing::{On, Routing};
 use markdag_core::model::model::{ModelOptions, build_model};
 use markdag_core::parse::parse_document;
 use markdag_core::types::{
@@ -32,8 +32,9 @@ use markdag_core::types::{
 
 // 上下左右の関係と点の一致の許容
 const TOL: f64 = 0.5;
-// 線の端が下線の高さとみる許容 (下線の太さの半分を含む)
-const UNDERLINE_TOL: f64 = 2.0;
+// 箱の上の辺から題の 1 行目の真ん中までと、線をまっすぐ入れるために端をずらしてよい幅
+const TITLE: f64 = 10.0;
+const LEVELLED: f64 = 12.0;
 // 2 つの集約点が離れているとみる最小の間。枠のない集約点を手前にずらして並べる今の間隔 (5。design.md 8.2) より少し小さい値。
 // 枠の中でどれだけ空けるかは決まっていないので、この幅までは許す
 const POINT_GAP_MIN: f64 = 4.5;
@@ -131,11 +132,16 @@ impl Doc {
     }
 
     fn layout(self) -> Run {
+        let options = self.options();
+        self.layout_with(options)
+    }
+
+    fn layout_with(self, options: LayoutOptions) -> Run {
         let result = layout_document(
             &self.input,
             &self.groups,
             &self.groups_of,
-            Some(self.options()),
+            Some(options),
             None,
         )
         .unwrap_or_else(|error| panic!("配置できる: {error:?}"));
@@ -195,6 +201,15 @@ impl Run {
             .collect();
         assert_eq!(found.len(), 1, "グループ {group} の枠がちょうど 1 つ");
         found[0]
+    }
+
+    // 集約の線の、集めた所から行き先まで
+    fn trunk(&self, aggregate: usize) -> &[[f64; 2]] {
+        let member = self.result.aggregates[aggregate].edges[0];
+        let mut lines = self.result.routing.lines.iter();
+        let line = lines.find(|line| line.edge == Some(member));
+        let line = line.expect("集約した線の道筋がある");
+        &line.points[line.join_at.expect("集めた所がある")..]
     }
 
     fn join(&self, source: &str, target: &str) -> &PlacedEdge {
@@ -257,6 +272,11 @@ fn bottom(rect: &Rect) -> f64 {
 
 fn center_x(rect: &Rect) -> f64 {
     rect.x + rect.width / 2.0
+}
+
+// 上から下の図で、上へ戻る矢印の先: 開閉の丸と、下へ出る線をよけて中央から右へずれ、下の辺から空ける
+fn entry_from_below(rect: &Rect) -> [f64; 2] {
+    [center_x(rect) + 12.0, bottom(rect) + 4.0]
 }
 
 fn assert_near(actual: [f64; 2], expected: [f64; 2], tolerance: f64, what: &str) {
@@ -341,7 +361,6 @@ fn assert_old_path(name: &str, run: &Run) {
         .map(|(id, placed)| (*id, placed.rect))
         .collect();
     assert_eq!(run.result.rects, rects, "{name}: rects");
-    assert_eq!(run.result.edges, old.edges, "{name}: edges");
     assert_eq!(run.result.bounds, old.bounds, "{name}: bounds");
 }
 
@@ -504,7 +523,7 @@ fn review_fixes_direction_ra01_back_target_with_lr_written_is_the_same_as_the_ol
     );
 }
 
-// 集約しない join の線: 組がなく、線は points も aggregate も持たない
+// 集約しない join の線: 組がなく、線は集約の添字を持たず、道筋も 1 か所に集めない
 fn assert_plain_joins(run: &Run) {
     assert!(
         run.result.aggregates.is_empty(),
@@ -514,8 +533,9 @@ fn assert_plain_joins(run: &Run) {
     for source in ["表", "裏"] {
         let line = run.join(source, "確認");
         assert_eq!(line.aggregate, None, "{source} → 確認 は集約に入らない");
-        assert_eq!(line.points, None, "{source} → 確認 は中継点を持たない");
     }
+    let mut lines = run.result.routing.lines.iter();
+    assert!(lines.all(|line| line.join_at.is_none()), "集めた所がない");
 }
 
 #[test]
@@ -523,32 +543,26 @@ fn review_fixes_direction_ra01_back_target_tb_with_lr_frames_uses_the_upward_lin
     let run = run(&back_aggregate(Some("TB"), Some("LR"), true));
     assert_plain_joins(&run);
     let target = run.rect("確認");
-    let (upper, lower) = (run.rect("表"), run.rect("裏"));
-    assert!(
-        bottom(&target) < upper.y,
-        "前提: 確認 は元の項目より上 (上へ戻る線)"
-    );
     for source in ["表", "裏"] {
+        let rect = run.rect(source);
+        assert!(
+            bottom(&target) < rect.y,
+            "前提: 確認 は {source} より上 (上へ戻る線)"
+        );
+        // 枠の中が左から右なので、出る所は枠の中の線と同じ
+        assert_near(
+            run.join(source, "確認").source,
+            [right(&rect), bottom(&rect)],
+            TOL,
+            &format!("{source} → 確認 は {source} の右下の角から出る"),
+        );
         assert_near(
             run.join(source, "確認").target,
-            [center_x(&target), run.underline_y("確認")],
-            UNDERLINE_TOL,
-            &format!("{source} → 確認 は 確認 の下線の中央に入る"),
+            entry_from_below(&target),
+            TOL,
+            &format!("{source} → 確認 は 確認 の下から入る"),
         );
     }
-    assert_near(
-        run.join("表", "確認").source,
-        [center_x(&upper), upper.y],
-        TOL,
-        "表 → 確認 は 表 の上の辺の中央から出る",
-    );
-    // 裏 は左から右の枠の中で上に兄弟 (表) がいるので、兄弟の右の外を回る端
-    assert_near(
-        run.join("裏", "確認").source,
-        [right(&lower), run.underline_y("裏")],
-        UNDERLINE_TOL,
-        "裏 → 確認 は 裏 の下線の右の端から出る",
-    );
 }
 
 #[test]
@@ -565,15 +579,15 @@ fn review_fixes_direction_ra01_back_target_lr_with_tb_frames_uses_the_backward_l
         let line = run.join(source, "確認");
         assert_near(
             line.source,
-            [rect.x, run.underline_y(source)],
-            UNDERLINE_TOL,
-            &format!("{source} → 確認 は {source} の下線の左の端から出る"),
+            [rect.x, bottom(&rect)],
+            TOL,
+            &format!("{source} → 確認 は {source} の左下の角から出る"),
         );
         assert_near(
             line.target,
-            [right(&target), run.underline_y("確認")],
-            UNDERLINE_TOL,
-            &format!("{source} → 確認 は 確認 の下線の右の端に入る"),
+            [right(&target), target.y + TITLE],
+            TOL,
+            &format!("{source} → 確認 は 確認 の右の辺の、題の高さに入る"),
         );
     }
 }
@@ -592,15 +606,15 @@ fn review_fixes_direction_ra01_back_target_tb_with_tb_frames_uses_the_upward_lin
         let line = run.join(source, "確認");
         assert_near(
             line.source,
-            [center_x(&rect), rect.y],
+            [center_x(&rect), bottom(&rect)],
             TOL,
-            &format!("{source} → 確認 は {source} の上の辺の中央から出る"),
+            &format!("{source} → 確認 は {source} の下の辺の中央から出る"),
         );
         assert_near(
             line.target,
-            [center_x(&target), run.underline_y("確認")],
-            UNDERLINE_TOL,
-            &format!("{source} → 確認 は 確認 の下線の中央に入る"),
+            entry_from_below(&target),
+            TOL,
+            &format!("{source} → 確認 は 確認 の下から入る"),
         );
     }
 }
@@ -655,11 +669,11 @@ fn review_fixes_direction_ra01_guard_without_the_chain_the_join_still_aggregates
         run.rect("確認").x > ahead,
         "確認 は元の項目より右に置かれる"
     );
-    assert_near(
-        run.join("表", "確認").target,
-        [run.rect("確認").x, run.underline_y("確認")],
-        UNDERLINE_TOL,
-        "1 本は 確認 の下線の左の端に入る",
+    let target = run.rect("確認");
+    let [x, y] = run.join("表", "確認").target;
+    assert!(
+        (x - target.x).abs() <= TOL && (y - target.y - TITLE).abs() <= LEVELLED,
+        "1 本は 確認 の左の辺の、題の高さに入る ([{x}, {y}] と {target:?})"
     );
 }
 
@@ -746,19 +760,31 @@ fn assert_points_apart(name: &str, a: [f64; 2], b: [f64; 2], inner: Direction) {
     );
 }
 
-// 元の項目からの線は、自分の組の集約点を通って自分の行き先へ続く
-fn assert_own_point(name: &str, run: &Run, sources: &[&str], target: &str, point: [f64; 2]) {
+// 元の項目からの線は、自分の組だけの 1 か所に集まって、自分の行き先へ続く
+fn assert_own_gathering(name: &str, run: &Run, sources: &[&str], target: &str, aggregate: usize) {
+    let joins = &run.result.routing.joins;
+    let own: Vec<_> = joins
+        .iter()
+        .filter(|join| join.aggregates.contains(&aggregate))
+        .collect();
+    assert_eq!(own.len(), 1, "{name}: {target} へ続く線を集める所は 1 つ");
+    assert_eq!(
+        own[0].aggregates,
+        [aggregate],
+        "{name}: ほかの組と分け合わない"
+    );
+    assert_eq!(run.trunk(aggregate)[0], own[0].point);
     for source in sources {
-        let points = run
-            .join(source, target)
-            .points
-            .as_ref()
-            .unwrap_or_else(|| panic!("{name}: {source} → {target} は中継点を持つ"));
-        assert_near(
-            points[1],
-            point,
-            TOL,
-            &format!("{name}: {source} の線は {target} へ続く集約点につながる"),
+        let line = run.join(source, target);
+        assert_eq!(line.aggregate, Some(aggregate));
+        assert!(
+            line.points
+                .iter()
+                .flatten()
+                .any(|&point| point == own[0].point),
+            "{name}: {source} の線は {target} へ続く所 {:?} を通る ({:?})",
+            own[0].point,
+            line.points
         );
     }
 }
@@ -802,11 +828,10 @@ fn shared_length(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> f64 {
     0.0
 }
 
-// 違う組の、集約点から行き先への 1 本どうしが同じ線の上に重ならない (交わるのはよい)
-fn assert_routes_do_not_run_together(name: &str, run: &Run, first: usize, second: usize) {
+// 違う組の、線を集めた所から行き先への 1 本どうしが同じ線の上に重ならない (交わるのはよい)
+fn assert_trunks_do_not_run_together(name: &str, run: &Run, first: usize, second: usize) {
     let segments = |index: usize| -> Vec<[[f64; 2]; 2]> {
-        run.result.aggregates[index]
-            .route
+        run.trunk(index)
             .windows(2)
             .map(|pair| [pair[0], pair[1]])
             .collect()
@@ -846,7 +871,7 @@ fn assert_two_aggregates(shape: &Shape, first: [&str; 2], second: [&str; 2], at_
     assert_ne!(a, b, "{name}: 前提: 組は 2 つ");
     for (index, sources, target) in [(a, first, "画面テスト"), (b, second, "APIテスト")] {
         assert_shape(name, &run, index, inner, outer);
-        assert_own_point(name, &run, &sources, target, run.point(index));
+        assert_own_gathering(name, &run, &sources, target, index);
         assert_point_in_frame(name, &run, &sources, run.point(index), inner);
         if at_midpoint {
             let expected = midpoint(&run, &sources, inner);
@@ -858,7 +883,7 @@ fn assert_two_aggregates(shape: &Shape, first: [&str; 2], second: [&str; 2], at_
         }
     }
     assert_points_apart(name, run.point(a), run.point(b), inner);
-    assert_routes_do_not_run_together(name, &run, a, b);
+    assert_trunks_do_not_run_together(name, &run, a, b);
 }
 
 #[test]
@@ -929,19 +954,23 @@ fn review_fixes_direction_rb02_two_aggregates_into_the_same_target_have_separate
         );
         assert_ne!(a, b, "{name}: 前提: 組は 2 つ");
         assert_points_apart(name, run.point(a), run.point(b), *inner);
-        assert_own_point(name, &run, &FIRST, "画面テスト", run.point(a));
-        assert_own_point(name, &run, &SECOND, "画面テスト", run.point(b));
+        assert_own_gathering(name, &run, &FIRST, "画面テスト", a);
+        assert_own_gathering(name, &run, &SECOND, "画面テスト", b);
     }
 }
 
-// 守り: 組が 1 つの図は点が動かない。SINGLE_POINTS は直す前 (324d492 に未コミットの差分を足した作業ツリー、2026-12-23) の
-// layout_document の値で、並びは SHAPES と同じ
+// 守り: 組が 1 つの図の点の場所。並びは SHAPES と同じ。線の間隔が 80、枠の下の余白が 8 のときの layout_document の値
+// (364, 4.5)、(364, 4.5)、(-42.5, 182)、(61.5, 115.875)、(210.5, 37.625) から、間隔 52 (28 狭い) と下の余白 14 (6 広い) を引き直した:
+//   LR: 点の手前に間隔が 2 つあるので x は 56 小さい。枠が下へ 6 伸び、兄弟の並びの真ん中に親を置くので y は 3 小さい
+//   TB: 上から下の間隔 40 と左右の余白は同じなので動かない
+//   全体 TB・枠 LR: 枠の中の間隔が 1 つなので枠が 28 狭い。並びの真ん中に親を置くので、枠の左の辺が 14 右、点は 14 左
+//   全体 LR・枠 TB: 枠の手前の間隔が 1 つなので x は 28 小さい
 const SINGLE_POINTS: [[f64; 2]; 5] = [
-    [364.0, 4.5],
-    [364.0, 4.5],
+    [308.0, 1.5],
+    [308.0, 1.5],
     [-42.5, 182.0],
-    [61.5, 115.875],
-    [210.5, 37.625],
+    [47.5, 115.875],
+    [182.5, 37.625],
 ];
 
 #[test]
@@ -956,168 +985,6 @@ fn review_fixes_direction_rb02_guard_a_single_aggregate_keeps_its_point() {
             1e-6,
             &format!("{name}: 組が 1 つの集約点"),
         );
-    }
-}
-
-// ---- RA-04 行き先が枠の中の下の方の子にある集約の 1 本 ----
-
-// レビュー A の再現 (20-target-inside、縦横を入れ替えた 21-target-inside-lr)
-fn target_inside(whole: &str, frame: &str) -> String {
-    format!(
-        "---
-markdag:
-    direction: {whole}
-    groups:
-        design: {{ label: 設計チーム, boundary: true, direction: {frame} }}
-        build: {{ label: 開発チーム, boundary: true, direction: {frame} }}
-    relations:
-        join:
-            - 設計/* --> 実装/統合
----
-# 計画
-## 設計 %design
-### 画面
-### 帳票
-## 実装 %build
-### 表の処理をつくる
-### 裏の処理をつくる
-### 統合
-"
-    )
-}
-
-// onLayout に出る線の端 (PlacedEdge.target) も、集約しない線と同じ下線の右の端 (design.md 7.1)
-#[test]
-fn review_fixes_direction_ra04_target_below_its_siblings_is_entered_at_the_right_end_of_the_underline()
- {
-    let run = run(&target_inside("TB", "LR"));
-    let target = run.rect("統合");
-    for label in ["表の処理をつくる", "裏の処理をつくる"] {
-        assert!(
-            bottom(&run.rect(label)) <= target.y + TOL,
-            "前提: {label} は 統合 の上の兄弟"
-        );
-    }
-    let index = run.aggregate("画面", "統合");
-    let expected = [right(&target), run.underline_y("統合")];
-    for source in ["画面", "帳票"] {
-        assert_near(
-            run.join(source, "統合").target,
-            expected,
-            UNDERLINE_TOL,
-            &format!("{source} → 統合 の端は 統合 の下線の右の端"),
-        );
-    }
-    assert_near(
-        *run.result.aggregates[index]
-            .route
-            .last()
-            .expect("route の最後"),
-        expected,
-        UNDERLINE_TOL,
-        "route の最後は 統合 の下線の右の端",
-    );
-}
-
-// 守り: 縦横を入れ替えた形は、兄弟の下を回っても端は下線の左の端のまま
-#[test]
-fn review_fixes_direction_ra04_guard_the_transposed_form_still_enters_at_the_left_end() {
-    let run = run(&target_inside("LR", "TB"));
-    let target = run.rect("統合");
-    for source in ["画面", "帳票"] {
-        assert_near(
-            run.join(source, "統合").target,
-            [target.x, run.underline_y("統合")],
-            UNDERLINE_TOL,
-            &format!("{source} → 統合 の端は 統合 の下線の左の端"),
-        );
-    }
-}
-
-// 集約点から行き先まで向きが変わらない形 (枠の外の通り道を通らない)
-fn straight_inside(whole: &str, framed: bool, target: &str) -> String {
-    let inside = if whole == "TB" { "LR" } else { "TB" };
-    let (design, tag) = if framed {
-        (
-            format!(
-                "        design: {{ label: 設計チーム, boundary: true, direction: {whole} }}\n"
-            ),
-            " %design",
-        )
-    } else {
-        (String::new(), "")
-    };
-    format!(
-        "---\nmarkdag:\n    direction: {whole}\n    groups:\n{design}        build: {{ label: 開発チーム, boundary: true, direction: {inside} }}\n    relations:\n        join:\n            - 設計/* --> 実装/{target}\n---\n# 計画\n## 設計{tag}\n### 画面\n### 帳票\n## 実装 %build\n### 表の処理をつくる\n### 裏の処理をつくる\n### 統合\n"
-    )
-}
-
-// 向きが変わらない集約の 1 本も、行き先の上に兄弟がいれば下線の右の端へ、横に並ぶ兄弟が間にいれば下を渡って左の端へ入る。
-// 描く側が下を渡る兄弟は、組の最初の線に 1 件だけ渡る
-#[test]
-fn review_fixes_direction_ra04_a_straight_trunk_also_goes_around_the_siblings() {
-    for framed in [true, false] {
-        let down = run(&straight_inside("TB", framed, "統合"));
-        let target = down.rect("統合");
-        let index = down.aggregate("画面", "統合");
-        let expected = [right(&target), down.underline_y("統合")];
-        let route = &down.result.aggregates[index].route;
-        assert_near(
-            *route.last().expect("route の最後"),
-            expected,
-            UNDERLINE_TOL,
-            &format!("全体 TB、枠 {framed}: route の最後は下線の右の端"),
-        );
-        assert_near(
-            down.join("画面", "統合").target,
-            expected,
-            UNDERLINE_TOL,
-            &format!("全体 TB、枠 {framed}: 線の端は下線の右の端"),
-        );
-        assert!(down.result.under_siblings.is_empty());
-
-        let across = run(&straight_inside("LR", framed, "統合"));
-        let target = across.rect("統合");
-        let index = across.aggregate("画面", "統合");
-        assert_near(
-            *across.result.aggregates[index]
-                .route
-                .last()
-                .expect("route の最後"),
-            [target.x, across.underline_y("統合")],
-            UNDERLINE_TOL,
-            &format!("全体 LR、枠 {framed}: route の最後は下線の左の端"),
-        );
-        let lowest = ["表の処理をつくる", "裏の処理をつくる"]
-            .map(|label| bottom(&across.rect(label)))
-            .into_iter()
-            .fold(f64::NEG_INFINITY, f64::max);
-        assert!(
-            across.result.aggregates[index]
-                .route
-                .iter()
-                .any(|point| point[1] > lowest),
-            "全体 LR、枠 {framed}: route が兄弟の下を渡る"
-        );
-        assert_eq!(across.result.under_siblings.len(), 1);
-        assert_eq!(across.result.under_siblings[0].target.len(), 2);
-    }
-}
-
-// 守り: 間に兄弟がいない行き先への 1 本は 2 点のまま
-#[test]
-fn review_fixes_direction_ra04_guard_a_straight_trunk_without_siblings_between_keeps_two_points() {
-    for whole in ["TB", "LR"] {
-        for framed in [true, false] {
-            let run = run(&straight_inside(whole, framed, "表の処理をつくる"));
-            let index = run.aggregate("画面", "表の処理をつくる");
-            assert_eq!(
-                run.result.aggregates[index].route.len(),
-                2,
-                "全体 {whole}、枠 {framed}"
-            );
-            assert!(run.result.under_siblings.is_empty());
-        }
     }
 }
 
@@ -1150,13 +1017,13 @@ fn four_aggregates(whole: Option<&str>, frame: Option<&str>) -> String {
     )
 }
 
-// 組が増えても点はどれも離れ、1 本どうしは重ならない。枠の中と外の向きが違う形では、枠の外の通り道が
-// 枠の辺と、行き先の矢じり (先は行き先の手前 4、長さ 11) の間に収まる
+// 組が増えても点はどれも離れ、1 本どうしは重ならない
 #[test]
 fn review_fixes_direction_rb02_four_aggregates_of_one_frame_stay_apart() {
     for shape in &SHAPES {
         let (name, whole, frame, inner, outer) = *shape;
-        let run = run(&four_aggregates(whole, frame));
+        let source = four_aggregates(whole, frame);
+        let run = run(&source);
         let indexes: Vec<usize> = FOUR
             .iter()
             .map(|(sources, target)| run.aggregate(sources[0], target))
@@ -1164,25 +1031,12 @@ fn review_fixes_direction_rb02_four_aggregates_of_one_frame_stay_apart() {
         for (at, &index) in indexes.iter().enumerate() {
             let (sources, target) = &FOUR[at];
             assert_shape(name, &run, index, inner, outer);
-            assert_own_point(name, &run, sources, target, run.point(index));
+            assert_own_gathering(name, &run, sources, target, index);
             assert_point_in_frame(name, &run, sources, run.point(index), inner);
             for &other in &indexes[at + 1..] {
                 assert_points_apart(name, run.point(index), run.point(other), inner);
-                assert_routes_do_not_run_together(name, &run, index, other);
+                assert_trunks_do_not_run_together(name, &run, index, other);
             }
-            if inner == outer {
-                continue;
-            }
-            let (outline, rect) = (run.outline("build"), run.rect(target));
-            let gutter = run.result.aggregates[index].route[1];
-            let (passage, side, arrow) = match outer {
-                Direction::Tb => (gutter[1], bottom(&outline), rect.y - 4.0 - 11.0),
-                Direction::Lr => (gutter[0], right(&outline), rect.x - 4.0 - 11.0),
-            };
-            assert!(
-                passage > side && passage < arrow,
-                "{name}: {target} への通り道 {passage} が枠の辺 {side} と矢じり {arrow} の間"
-            );
         }
     }
 }
@@ -1211,7 +1065,10 @@ fn many_joins(stages: usize, items: usize, whole: Option<&str>) -> String {
     )
 }
 
-// 守り: 20 工程 x 15 項目の配置の値。直す前 (上の SINGLE_POINTS と同じ作業ツリー) の layout_document の値を少数だけ写した
+// 守り: 20 工程 x 15 項目の配置の値。TB は、線の間隔が 80、枠の下の余白が 8 のときの layout_document の値 (上から下の間隔 40 と、
+// 集約点を置く側の 40 は同じなので動かない)。向きなしは、その値から、手前にある間隔の数 x 28 を引き、枠の下を 6 伸ばしたもの:
+//   工程10 の手前に間隔が 1 + 10 x 2 = 21 (3576 − 588)、項目19の14 の手前に 40 (6960 − 1120)、集約点の手前に 20 (3468 − 560)。
+//   枠 g10 の幅は間隔 1 つぶん狭く (280 − 28)、高さは 405.25 + 6。図の幅は 7048 − 1120
 struct ManyJoins {
     whole: Option<&'static str>,
     // 見出し 工程10、最後の項目 項目19の14 の左上の点と、工程10 へ入る集約点、枠 g10、図の外接
@@ -1225,11 +1082,11 @@ struct ManyJoins {
 const MANY_JOINS: [ManyJoins; 2] = [
     ManyJoins {
         whole: None,
-        heading: [3576.0, -10.0],
-        last_item: [6960.0, 174.625],
-        point: [3468.0, 10.875],
-        frame: [3568.0, -202.625, 280.0, 405.25],
-        bounds: [0.0, -194.625, 7048.0, 389.25],
+        heading: [2988.0, -10.0],
+        last_item: [5840.0, 174.625],
+        point: [2908.0, 10.875],
+        frame: [2980.0, -202.625, 252.0, 411.25],
+        bounds: [0.0, -194.625, 5928.0, 389.25],
     },
     ManyJoins {
         whole: Some("TB"),
@@ -1447,6 +1304,22 @@ markdag:
     )
 }
 
+// 先頭にグループを 1 つ足すと、線の道筋が指すグループの番号は 1 つずつ増える
+fn renumber_groups(routing: &mut Routing) {
+    for line in &mut routing.lines {
+        let anchors = line.anchors.iter_mut();
+        let anchors = anchors.chain(&mut line.start_anchors);
+        for anchor in anchors.chain(&mut line.end_anchors).flatten() {
+            if let On::Frame { group, .. } = &mut anchor.on {
+                *group += 1;
+            }
+        }
+    }
+    for shift in &mut routing.label_shifts {
+        shift.group += 1;
+    }
+}
+
 #[test]
 fn review_fixes_direction_rb08_direction_of_a_group_without_members_does_not_change_the_layout() {
     let without = run(&empty_group(""));
@@ -1469,8 +1342,10 @@ fn review_fixes_direction_rb08_direction_of_a_group_without_members_does_not_cha
                 without.doc.labels[id]
             );
         }
+        let mut expected = without.result.clone();
+        renumber_groups(&mut expected.routing);
         assert!(
-            with.result == without.result,
+            with.result == expected,
             "{name}: 矩形のほかの配置の結果も同じ"
         );
     }

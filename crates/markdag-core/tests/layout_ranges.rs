@@ -35,6 +35,10 @@ use serde_json::Value;
 
 const TOL: f64 = 0.5;
 const RANDOM_CASES: usize = 150;
+// 枠の中と外の向きが違う合流で、集約点の側と直交する側に空ける、線を行き先の高さまで寄せる場所 (合流が 1 種類のとき)
+const JOIN_TURN_ROOM: f64 = 30.0;
+// 向きを書いた、親を含まない左から右の枠の、入口の帯 (枠の左の辺から直に入る根まで)
+const LR_ENTRY_BAND: f64 = 32.0;
 
 // ---- 入力の組み立て ----
 
@@ -311,12 +315,24 @@ fn nest_step() -> f64 {
     frame_padding(1).side - frame_padding(0).side
 }
 
-// 範囲の深さの方向の間隔 (4.2 の「間隔」。LR は spacingHorizontal、TB はその半分)
+// 範囲の深さの方向の間隔 (LR は spacingHorizontal、TB は spacingDepthDown。TB の値がなければ spacingHorizontal の半分)
 fn spacing_depth(direction: Direction, options: &LayoutOptions) -> f64 {
     match direction {
         Direction::Lr => options.spacing_horizontal,
-        Direction::Tb => options.spacing_horizontal / 2.0,
+        Direction::Tb => options
+            .spacing_depth_down
+            .unwrap_or(options.spacing_horizontal / 2.0),
     }
+}
+
+// 入口に帯を取る枠: direction を書いた、親を含まない、根が 2 つ以上の箱 (外と同じ向きでも取る)
+fn has_entry_band(structure: &DirectedStructure, frame: usize) -> bool {
+    structure.frames[frame].group.direction.is_some()
+        && structure
+            .blocks
+            .blocks
+            .iter()
+            .any(|block| block.frame == frame && block.parent.is_some() && block.roots.len() >= 2)
 }
 
 // ---- 不変条件 (11 章) ----
@@ -507,7 +523,7 @@ fn check_directed_invariants(name: &str, doc: &Doc) -> Report {
     )
     .expect("layout_document_with_counts で配置できる");
     // 入口が向きつきの経路に入るのは、TB を書いた (図全体かどれかのグループ。枠のないグループも数える)、集約の組ができる、
-    // chain のまとまりで枠の分け方が変わる、のどれかのとき (design.md 3.2 の 1 の案 B、4.6 の 9)。LR だけでどれも起きない文書は、
+    // chain のまとまりで枠の分け方が変わる、入口に帯を取る枠がある、のどれかのとき (design.md 3.2 の 1 の案 B、4.6 の 9)。LR だけでどれも起きない文書は、
     // direction を書かない同じ文書と同じ結果 (今の経路)。0.14.0 までの段の期待は、direction を書いた文書はいつも layout_directed と同じ
     // (deviations.md の F11-08)。枠のないグループの TB を数えるのは 2026-12-21 作った図を見る 5/18 から (deviations.md の FX3-03)
     let projected = project(&doc.input).expect("project できる");
@@ -517,6 +533,7 @@ fn check_directed_invariants(name: &str, doc: &Doc) -> Report {
             .iter()
             .any(|group| group.direction == Some(Direction::Tb))
         || !structure.aggregates.is_empty()
+        || (0..frames.len()).any(|frame| has_entry_band(structure, frame))
         // 枠の分け方はグループの id、メンバー、段で比べる。構造の枠の group は、親を含まないまとまりだけのグループで外と同じ向きの
         // direction を外したもの (design.md 4.7) なので、文書の groups の GroupDef とは比べない (deviations.md の FX4-07、P9-20)
         || frames
@@ -927,13 +944,24 @@ fn check_directed_invariants(name: &str, doc: &Doc) -> Report {
             }
             continue;
         };
-        if users.is_empty() {
+        if users.is_empty() && (room.right > 0.0 || room.bottom > 0.0) {
             report.room += 1;
             note(
                 &mut report,
-                format!("集約点のない枠 {frame} に room がある"),
+                format!("集約点のない枠 {frame} に集約点の側の room がある"),
             );
             continue;
+        }
+        if (room.left > 0.0 || room.top > 0.0) && !has_entry_band(structure, frame) {
+            report.room += 1;
+            note(
+                &mut report,
+                format!("入口に帯を取らない枠 {frame} に入口の側の room がある"),
+            );
+        }
+        if users.is_empty() && room.left == 0.0 && room.top == 0.0 {
+            report.room += 1;
+            note(&mut report, format!("枠 {frame} の room がどの側も 0"));
         }
         for &index in &users {
             let side_ok = match ranges[structure.aggregates[index].point_range].direction {
@@ -956,6 +984,18 @@ fn check_directed_invariants(name: &str, doc: &Doc) -> Report {
             .iter()
             .filter_map(|id| result.rects.get(id).copied().filter(has_size))
             .collect();
+        // 入口の側の room は、内側の枠ではなくメンバーの矩形の端から測る
+        let members_left = content.iter().map(|r| r.x).fold(f64::INFINITY, f64::min);
+        let members_top = content.iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
+        if room.left > 0.0 && outline.x > members_left - room.left + TOL
+            || room.top > 0.0 && outline.y > members_top - room.top + TOL
+        {
+            report.room += 1;
+            note(
+                &mut report,
+                format!("枠 {frame} の入口の側の辺がメンバーの端 − room に届かない"),
+            );
+        }
         for &child in &boxed {
             if child != frame
                 && is_subset(&frames[child], &frames[frame])
@@ -1771,8 +1811,8 @@ fn layout_ranges_15_4_release_tb_lr_c_c7_points_right_of_sources_room_right() {
         }
         let room = run.room(group).expect("枠に room がある");
         assert!(
-            room.right > 0.0 && room.bottom == 0.0,
-            "枠 {group} の room は右"
+            room.right > 0.0 && same(room.bottom, JOIN_TURN_ROOM),
+            "枠 {group} の room は、集約点を置く右と、線を寄せる下"
         );
     }
 }
@@ -1795,8 +1835,8 @@ fn layout_ranges_15_4_release_lr_tb_c_c8_points_below_sources_target_right() {
         }
         let room = run.room(group).expect("枠に room がある");
         assert!(
-            room.bottom > 0.0 && room.right == 0.0,
-            "枠 {group} の room は下"
+            room.bottom > 0.0 && same(room.right, JOIN_TURN_ROOM),
+            "枠 {group} の room は、集約点を置く下と、線を寄せる右"
         );
     }
     assert!(
@@ -1942,7 +1982,10 @@ fn layout_ranges_15_4_nested_room_down_a01_inside_outer_frame() {
     );
     assert!(contains_point(&design, point), "集約点は設計チームの枠の中");
     let room = run.room("design").expect("設計チームの枠に room");
-    assert!(room.bottom > 0.0 && room.right == 0.0, "A-01 の room は下");
+    assert!(
+        room.bottom > 0.0 && same(room.right, JOIN_TURN_ROOM),
+        "A-01 の room は、集約点を置く下と、線を寄せる右"
+    );
 }
 
 #[test]
@@ -1960,7 +2003,10 @@ fn layout_ranges_15_4_nested_room_right_b03_inside_outer_frame() {
         "集約点もプロジェクトの枠の中"
     );
     let room = run.room("design").expect("設計チームの枠に room");
-    assert!(room.right > 0.0 && room.bottom == 0.0, "B-03 の room は右");
+    assert!(
+        room.right > 0.0 && same(room.bottom, JOIN_TURN_ROOM),
+        "B-03 の room は、集約点を置く右と、線を寄せる下"
+    );
 }
 
 #[test]
@@ -2029,10 +2075,9 @@ fn layout_ranges_15_4_two_roots_box_a05_joint_adds_no_depth_spacing() {
         "画面まわりの枠の中で API設計 が 画面設計 の下 (LR の兄弟)"
     );
     assert!(same(screen.x, api.x), "仮の根の子はどちらも深さの始まり");
-    let level = run.structure().frames[run.frame("screens")].level;
     assert!(
-        same(screen.x - screens.x, frame_padding(level).side),
-        "枠の左の辺から 画面設計 の左までが枠の余白 (仮の根のあとに spacing_depth が入らない)"
+        same(screen.x - screens.x, LR_ENTRY_BAND),
+        "枠の左の辺から 画面設計 の左までが入口の帯 (仮の根のあとに spacing_depth が入らない)"
     );
     assert!(
         same(
@@ -2108,7 +2153,10 @@ fn layout_ranges_15_4_fallback_target_a08_parent_constraint_before_chain() {
     assert!(contains_point(&design, point), "集約点は設計チームの枠の中");
     let room = run.room("design").expect("設計チームの枠に room");
     // 設計チームの枠は 設計 と 調整 (兄弟) だけを囲むが、書いた LR で並ぶ (関門 9/13 の答え b。deviations.md の P9-22)
-    assert!(room.right > 0.0 && room.bottom == 0.0, "room は右");
+    assert!(
+        room.right > 0.0 && same(room.bottom, JOIN_TURN_ROOM),
+        "room は、集約点を置く右と、線を寄せる下"
+    );
 }
 
 #[test]
@@ -2640,11 +2688,11 @@ fn random_document(rng: &mut Rng, case: usize) -> String {
         }
     }
     source.push_str("---\n\n");
-    for node in 0..tree.len() {
+    for (node, groups) in tags.iter().enumerate() {
         source.push_str(&"#".repeat(tree.depth[node] + 1));
         source.push(' ');
         source.push_str(&tree.name(node));
-        for group in &tags[node] {
+        for group in groups {
             source.push_str(&format!(" %g{group}"));
         }
         source.push('\n');

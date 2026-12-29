@@ -3,7 +3,7 @@
 // 決まり:
 //   集約の行き先 T の Markdown の先祖 X (T 自身を除く。何段上でもよい) のどれかが join の行き先のとき、T は動かさない。
 //   X へ入る join の線は 1 本でもよく、集約の組にならなくてもよい。
-//   T の配置上の親は Markdown の親のまま、錨を持たない。集約の組、集約点、route は作る。
+//   T の配置上の親は Markdown の親のまま、錨を持たない。集約の組と集約点は作る。
 //   例外: T の組の共通の親が X 自身か X の配置上の子孫なら、X は数えない (動かしても X の先になる)。
 //   先祖に集約の行き先を持たない行き先を先に決め、持つ行き先はそのあとに、持つ数の少ない順に決める。
 // 前は 統合 が 実装 と同じ共通の親の次へ動いて並び、実装 から 統合 への親子の線が後ろへ戻っていた。
@@ -25,6 +25,10 @@ use markdag_core::types::{
 
 const TOL: f64 = 0.5;
 const EXACT: f64 = 1e-6;
+// 矢印の端: 上の辺からの空き、題の 1 行目の真ん中、まっすぐ入れるために端をずらしてよい幅
+const ARROW_ABOVE: f64 = 4.0;
+const TITLE: f64 = 10.0;
+const LEVELLED: f64 = 12.0;
 
 // ---- 入力の組み立て ----
 
@@ -227,52 +231,34 @@ impl Run {
         found[0].map(|anchor| self.doc.labels[&anchor].clone())
     }
 
-    // 行き先の入る点 (TB は上の辺の中央、LR は下線の左端)
-    fn entry(&self, flow: Direction, label: &str) -> [f64; 2] {
-        let rect = self.rect(label);
-        if flow == Direction::Tb {
-            return [rect.x + rect.width / 2.0, rect.y];
-        }
-        let id = self.doc.id(label);
-        let depth = self
-            .result
-            .graph
-            .nodes
-            .iter()
-            .find(|node| node.id == id)
-            .expect("見えているノード")
-            .depth;
-        [
-            rect.x,
-            bottom(&rect) + self.doc.options().line_width.at(depth) / 2.0,
-        ]
-    }
-
-    // どの組も集約点から行き先の入る点で終わり、まとめた線がその route に沿う
-    fn assert_routes_reach_targets(&self, flow: Direction, what: &str) {
-        for aggregate in &self.result.aggregates {
-            let target = &self.doc.labels[&aggregate.target];
-            let what = format!("{what} の {target} への集約");
-            assert_point(aggregate.route[0], aggregate.point, &what);
-            assert_point(
-                *aggregate.route.last().expect("route の終わり"),
-                self.entry(flow, target),
-                &what,
-            );
+    // どの組も、元の項目ごとに 1 本の線が、集めた所を通って行き先の端で終わる: 上から下は上の辺の真ん中の少し上、
+    // 左から右は左の辺の 1 行目の高さ (まっすぐ入れるための小さなずれは許す)
+    fn assert_lines_reach_targets(&self, flow: Direction, what: &str) {
+        for (index, aggregate) in self.result.aggregates.iter().enumerate() {
+            let goal = self.result.rects[&aggregate.target];
+            let what = format!("{what} の {} への集約", self.doc.labels[&aggregate.target]);
             assert_eq!(
                 aggregate.edges.len(),
                 aggregate.sources.len(),
                 "{what}: 元の項目ごとに線が 1 本"
             );
-            for &index in &aggregate.edges {
-                let points = self.result.edges[index]
-                    .points
-                    .as_ref()
-                    .expect("集約した線は points を持つ");
-                assert_eq!(points.len(), aggregate.route.len() + 1, "{what}: 点の数");
-                for (point, expected) in points[1..].iter().zip(&aggregate.route) {
-                    assert_point(*point, *expected, &what);
-                }
+            for &edge in &aggregate.edges {
+                let placed = &self.result.edges[edge];
+                assert_eq!(placed.aggregate, Some(index), "{what}: 集約の添字");
+                let mut lines = self.result.routing.lines.iter();
+                let line = lines.find(|line| line.edge == Some(edge));
+                let line = line.expect("まとめた線の道筋がある");
+                assert!(line.join_at.is_some(), "{what}: 集めた所を通る");
+                let [x, y] = placed.target;
+                let (expected, slack) = match flow {
+                    Direction::Tb => ([goal.x + goal.width / 2.0, goal.y - ARROW_ABOVE], 0.0),
+                    Direction::Lr => ([goal.x, goal.y + TITLE], LEVELLED),
+                };
+                assert!((x - expected[0]).abs() <= TOL, "{what}: 終点の x {x}");
+                assert!(
+                    (y - expected[1]).abs() <= TOL + slack,
+                    "{what}: 終点の y {y}"
+                );
             }
         }
     }
@@ -366,13 +352,6 @@ fn inside(rect: &Rect, outer: &Rect) -> bool {
         && rect.y >= outer.y - TOL
         && right(rect) <= right(outer) + TOL
         && bottom(rect) <= bottom(outer) + TOL
-}
-
-fn assert_point(actual: [f64; 2], expected: [f64; 2], what: &str) {
-    assert!(
-        (actual[0] - expected[0]).abs() <= TOL && (actual[1] - expected[1]).abs() <= TOL,
-        "{what}: {actual:?} が {expected:?} と同じでない"
-    );
 }
 
 fn assert_same_rects(a: &Run, b: &Run, what: &str) {
@@ -547,7 +526,7 @@ fn aggregate_nested_target_both_aggregates_remain() {
             ],
             what,
         );
-        run.assert_routes_reach_targets(flow, what);
+        run.assert_lines_reach_targets(flow, what);
     }
 }
 
@@ -759,7 +738,7 @@ fn aggregate_nested_target_without_groups_points_are_before_the_heading() {
             heading.x
         );
     }
-    run.assert_routes_reach_targets(Direction::Lr, "枠のない図");
+    run.assert_lines_reach_targets(Direction::Lr, "枠のない図");
 }
 
 #[test]

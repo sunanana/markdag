@@ -584,7 +584,9 @@ test.describe('画像によらない変化は待たせない @image-arrival', ()
                 (window as unknown as ArrivalWindow).diagram.view.fit();
             });
             expect(await timers(page)).toBe(idle);
-            expect(await layouts(page)).toEqual([]);
+            // 枠の中の画像は、届くと 1 行目の高さが決まる。箱の大きさは同じでも、線の入る高さが変わるので、fit の前に 1 回だけ配置する
+            expect(await layouts(page)).toEqual(byText ? [await now(page)] : []);
+            await run(page, (target) => void (target.layouts.length = 0));
             if (byText) await enlarge(page, 2);
             else await change(page, () => void ((document.querySelector('#a .mdag-node[data-id="2"] img') as HTMLElement).style.width = '130px'));
             await advance(page, 1);

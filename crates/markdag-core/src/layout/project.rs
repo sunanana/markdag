@@ -2,11 +2,11 @@
 // 折りたたみの前のモデルから、見えているグラフへ射影する。
 // 隠れたノードを代表ノードに置き換えてエッジをまとめ、射影で生じた閉路を作る relations を配置の計算から外し、
 // 配置上の親 (レイアウト木の親) を確定するところまでを受け持つ。座標は扱わない。
-use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use super::quick_map::{QuickMap, QuickSet};
 use crate::limits::check_layout_number;
 use crate::model::cycle_check::CycleCheck;
 use crate::model::util::JsValue;
@@ -132,7 +132,7 @@ pub fn compute_layout_parent_hints(
     input: &LayoutInput,
 ) -> IndexMap<u32, Vec<LayoutParentCandidate>> {
     // 終点ごとの、そこへ来る relations (記述順)
-    let mut incoming_of: HashMap<u32, Vec<IncomingCandidate>> = HashMap::new();
+    let mut incoming_of: QuickMap<u32, Vec<IncomingCandidate>> = QuickMap::default();
     for (relation_index, relation) in input.relations.iter().enumerate() {
         incoming_of
             .entry(relation.target)
@@ -205,17 +205,17 @@ pub fn project(input: &LayoutInput) -> Result<VisibleGraph, LayoutError> {
     }
 
     // 同じ target が 2 度あれば後勝ち (Map の構築と同じ)
-    let mut tree_parent_of: HashMap<u32, u32> = HashMap::new();
+    let mut tree_parent_of: QuickMap<u32, u32> = QuickMap::default();
     for edge in &input.tree_edges {
         tree_parent_of.insert(edge.target, edge.source);
     }
-    let folded: HashSet<u32> = input.folded.iter().copied().collect();
+    let folded: QuickSet<u32> = input.folded.iter().copied().collect();
 
     // 文書順では親が必ず先に来るので、1 回の走査で代表を決められる。
     // 親が後ろにある入力 (view は渡さない) では、代表は親の id をそのまま使う (原文の順序依存のまま)。
     // 深さも同じ走査で数える (ルートが 1)。親がまだ現れていなければ、親の深さを 0 とみなす
-    let mut rep_of: HashMap<u32, u32> = HashMap::new();
-    let mut depth_of: HashMap<u32, u32> = HashMap::new();
+    let mut rep_of: QuickMap<u32, u32> = QuickMap::default();
+    let mut depth_of: QuickMap<u32, u32> = QuickMap::default();
     for node in &input.nodes {
         let Some(&parent) = tree_parent_of.get(&node.id) else {
             depth_of.insert(node.id, 1);
@@ -238,7 +238,7 @@ pub fn project(input: &LayoutInput) -> Result<VisibleGraph, LayoutError> {
     let rep = |id: u32| -> u32 { rep_of.get(&id).copied().unwrap_or(id) };
     let is_visible = |id: u32| -> bool { rep(id) == id };
 
-    let has_children: HashSet<u32> = input.tree_edges.iter().map(|edge| edge.source).collect();
+    let has_children: QuickSet<u32> = input.tree_edges.iter().map(|edge| edge.source).collect();
     let nodes: Vec<VisibleNode> = input
         .nodes
         .iter()
@@ -315,14 +315,14 @@ pub fn project(input: &LayoutInput) -> Result<VisibleGraph, LayoutError> {
     // 配置上の親の確定。候補を生んだエッジが外されていたら次の候補へ。尽きたらルートに戻し、ルートからの線も戻す
     let hints = compute_layout_parent_hints(input);
     // relationIndex → relation_edges の添字 (エッジの参照は持たない。規則 2.6 の同一性は添字)
-    let mut edge_of_relation: HashMap<usize, usize> = HashMap::new();
+    let mut edge_of_relation: QuickMap<usize, usize> = QuickMap::default();
     for (edge_index, edge) in relation_edges.iter().enumerate() {
         for &relation_index in &edge.member_relation_indexes {
             edge_of_relation.insert(relation_index, edge_index);
         }
     }
     let mut layout_parent: IndexMap<u32, u32> = IndexMap::new();
-    let mut suppressed: HashSet<u32> = HashSet::new();
+    let mut suppressed: QuickSet<u32> = QuickSet::default();
     for node in &nodes {
         let Some(tree_parent) = node.tree_parent else {
             continue;

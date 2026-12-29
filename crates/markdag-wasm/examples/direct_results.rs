@@ -11,9 +11,12 @@ use std::path::Path;
 use indexmap::IndexMap;
 use markdag_core::edit::{edit_source, inspect_node};
 use markdag_core::layout::frames::compute_frames;
-use markdag_core::layout::layout::{LAYOUT_DEFAULTS, layout_children_of};
-use markdag_core::layout::pipeline::layout_document;
-use markdag_core::layout::project::project;
+use markdag_core::layout::layout::{LAYOUT_DEFAULTS, LayoutOptions, layout_children_of};
+use markdag_core::layout::pipeline::{
+    layout_document, layout_document_with_routing, route_document,
+};
+use markdag_core::layout::project::{VisibleEdgeKind, project};
+use markdag_core::layout::routing::{ExtraLine, Measured, RoutingInput, Title};
 use markdag_core::model::model::{ModelOptions, build_model};
 use markdag_core::model::schema::check_frontmatter;
 use markdag_core::model::tags::{suggest_tag_keys, suggest_tag_values};
@@ -24,7 +27,7 @@ use markdag_core::standalone::{
     StandaloneOptions, StandaloneRuntime, StandaloneRuntimeOverride, render_standalone_page,
 };
 use markdag_core::types::{
-    EditOp, HookSpec, HookSpecEntry, LayoutInput, NodeTarget, TaskMark, TaskState,
+    EditOp, HookSpec, HookSpecEntry, LayoutInput, NodeTarget, Rect, TaskMark, TaskState,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -41,7 +44,7 @@ fn case(name: &str, function: &str, input: Value, expected: Value) -> Value {
     json!({ "name": name, "fn": function, "input": input, "expected": expected })
 }
 
-fn pairs(map: &IndexMap<u32, Vec<String>>) -> Value {
+fn pairs<V: Serialize>(map: &IndexMap<u32, V>) -> Value {
     Value::Array(map.iter().map(|(key, value)| json!([key, value])).collect())
 }
 
@@ -304,6 +307,83 @@ fn main() {
         json!({ "input": to_json(&open_input), "groups": to_json(&model.groups), "groupsOf": pairs(&model.groups_of), "options": to_json(&options), "maxPasses": 1 }),
         ok(&with_options),
     ));
+    // 線の道筋の計算だけが使う入力と、省ける間隔
+    let spaced = LayoutOptions {
+        spacing_depth_down: Some(32.5),
+        ..LAYOUT_DEFAULTS
+    };
+    let routing = RoutingInput {
+        measured: Measured {
+            titles: open_input
+                .nodes
+                .iter()
+                .map(|node| {
+                    let title = Title {
+                        middle: 10.5,
+                        right: node.width,
+                        open: node.id % 2 == 0,
+                        boxed: false,
+                    };
+                    (node.id, title)
+                })
+                .collect(),
+            labels: IndexMap::from([(0, 64.25)]),
+        },
+        extra_lines: vec![ExtraLine {
+            source: 3,
+            target: 2,
+            kind: VisibleEdgeKind::Chain,
+            key: "消えた線".to_string(),
+        }],
+        hidden_root: Some(1),
+    };
+    let with_routing = layout_document_with_routing(
+        &open_input,
+        &model.groups,
+        &model.groups_of,
+        Some(spaced.clone()),
+        None,
+        &routing,
+    )
+    .expect("notation.md は配置できる");
+    let mut routed_input = to_json(&routing);
+    let given = json!({ "input": to_json(&open_input), "groups": to_json(&model.groups), "groupsOf": pairs(&model.groups_of), "options": to_json(&spaced), "maxPasses": null });
+    if let (Some(fields), Some(given)) = (routed_input.as_object_mut(), given.as_object()) {
+        fields.extend(given.clone());
+    }
+    cases.push(case(
+        "測った値と道筋だけを求める線を渡す",
+        "layout_document",
+        routed_input,
+        ok(&with_routing),
+    ));
+    // 並べ終えた矩形から、線の道筋だけを求める。枠の矩形は、渡す形と省く形
+    let outlines: Vec<Option<Rect>> = with_routing
+        .frames
+        .iter()
+        .map(|item| item.outline)
+        .collect();
+    for (name, given) in [
+        ("枠の矩形も渡す", Some(&outlines)),
+        ("枠の矩形を省く", None),
+    ] {
+        let routed = route_document(
+            &open_input,
+            &model.groups,
+            &model.groups_of,
+            &with_routing.rects,
+            given.map_or(&[], Vec::as_slice),
+            Some(spaced.clone()),
+            &routing,
+        )
+        .expect("notation.md は配置できる");
+        let mut input = to_json(&routing);
+        let places = json!({ "input": to_json(&open_input), "groups": to_json(&model.groups), "groupsOf": pairs(&model.groups_of), "rects": pairs(&with_routing.rects), "outlines": given.map(to_json), "options": to_json(&spaced) });
+        if let (Some(fields), Some(places)) = (input.as_object_mut(), places.as_object()) {
+            fields.extend(places.clone());
+        }
+        cases.push(case(name, "route_document", input, ok(&routed)));
+    }
 
     let empty = LayoutInput {
         name: "empty".to_string(),

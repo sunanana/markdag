@@ -1,0 +1,21 @@
+kind: 正常
+checks: 図の向きを横から縦へ、縦から横へ替える。どちらも、初めからその向きで描いた図と同じ線
+spec: [ 操作 ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+    options: { animate: true }
+steps:
+    - update: tb.md
+      expect:
+          broken: []
+          same_as_fresh: true
+          lines:
+              tree:予約サイト>実装: { out: 下, into: 上 }
+    - update: lr.md
+      expect:
+          broken: []
+          same_as_fresh: true
+          lines:
+              tree:予約サイト>実装: { out: 右, into: 左 }
+expect:
+    diagnostics: []

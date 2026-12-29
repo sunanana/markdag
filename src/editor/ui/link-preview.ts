@@ -1,23 +1,17 @@
-// 線を引くドラッグと合流させるドラッグの途中に出す、引く線。始点のそれぞれから 1 点 (ポインタ) へ集まる曲線と、その点の印を描く。
+// 線を引くドラッグと合流させるドラッグの途中に出す、引く線。始点のそれぞれから 1 点へ集まる線と、その点の印を描く。
 // 入れ物は図の領域と同じ位置と大きさの層に置き、座標はその層の左上から測る。押下は受けない (ポインタの下のノードを隠さない)。
-// どこから引くか (始点の位置と、始点のノードのいる範囲の向き) とどこまで引くかは呼ぶ側が決める
-import type { Direction } from '../../core';
+// 線の形と終わりの点は、図の線の決まりを知っている図の側が決める
 import { SVG_NS } from './icons';
 
-// 曲線を始点から張り出させる最小の量 (px)
-const MIN_BEND = 40;
-
-// 終わりの点の印の半径 (px)
+// 図の倍率が 1 のときの、線の太さと、終わりの点の印の半径 (px)
+const LINE_WIDTH = 2;
 const END_RADIUS = 3;
 
-export interface PreviewPoint {
-    x: number;
-    y: number;
-}
-
-// 始点。direction は始点のノードのいる範囲の向き (省くと左から右)
-export interface PreviewStart extends PreviewPoint {
-    direction?: Direction;
+// 描く線の d と、集まる点。scale は図の倍率で、図の線と同じ割合で太らせる
+export interface LinkDraft {
+    paths: readonly string[];
+    end: { x: number; y: number };
+    scale: number;
 }
 
 export class LinkPreview {
@@ -30,22 +24,25 @@ export class LinkPreview {
         this.element.setAttribute('class', 'mdag-editor-link-layer');
         this.element.setAttribute('aria-hidden', 'true');
         this.end = document.createElementNS(SVG_NS, 'circle');
-        this.end.setAttribute('r', String(END_RADIUS));
         this.element.append(this.end);
     }
 
-    // starts のそれぞれから end へ線を引く (前の線は引き直す)
-    show(starts: readonly PreviewStart[], end: PreviewPoint): void {
-        while (this.lines.length < starts.length) {
+    // 線を引き直す
+    show({ paths, end, scale }: LinkDraft): void {
+        while (this.lines.length < paths.length) {
             const line = document.createElementNS(SVG_NS, 'path');
             line.setAttribute('class', 'mdag-editor-link-preview');
             this.element.insertBefore(line, this.end);
             this.lines.push(line);
         }
-        for (const line of this.lines.splice(starts.length)) line.remove();
-        for (const [index, start] of starts.entries()) this.lines[index]?.setAttribute('d', curve(start, end));
+        for (const line of this.lines.splice(paths.length)) line.remove();
+        for (const [index, line] of this.lines.entries()) {
+            line.setAttribute('d', paths[index] ?? '');
+            line.style.strokeWidth = String(LINE_WIDTH * scale);
+        }
         this.end.setAttribute('cx', String(end.x));
         this.end.setAttribute('cy', String(end.y));
+        this.end.setAttribute('r', String(END_RADIUS * scale));
         if (!this.element.isConnected) this.layer.append(this.element);
     }
 
@@ -54,14 +51,4 @@ export class LinkPreview {
         this.lines = [];
         this.element.remove();
     }
-}
-
-// 左から右の始点からは右へ出て終わりの点へ横から入る曲線、上から下の始点からは下へ出て終わりの点へ上から入る曲線
-function curve(start: PreviewStart, end: PreviewPoint): string {
-    if (start.direction === 'TB') {
-        const bend = Math.max(MIN_BEND, Math.abs(end.y - start.y) / 2);
-        return `M${start.x},${start.y} C${start.x},${start.y + bend} ${end.x},${end.y - bend} ${end.x},${end.y}`;
-    }
-    const bend = Math.max(MIN_BEND, Math.abs(end.x - start.x) / 2);
-    return `M${start.x},${start.y} C${start.x + bend},${start.y} ${end.x - bend},${end.y} ${end.x},${end.y}`;
 }

@@ -1,0 +1,15 @@
+kind: 境界
+checks: 1 つ目へ入る線だけの図では、兄弟の間はどこも 5px のまま
+spec: [ 出る所と入る所, 変えないこと ]
+decisions: [ U29 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        depends:要件>フロント:
+            into: 左
+            into_at: 題
+            frames: [ build 左 ]
+    gaps: { フロント → バック: 5, バック → 監視: 5 }

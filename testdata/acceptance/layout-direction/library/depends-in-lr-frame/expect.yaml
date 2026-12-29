@@ -1,5 +1,5 @@
 kind: 正常
-checks: 全体 TB、枠 LR で同じ枠の兄弟の depends。行き先を右へ置き、線は下線の右端から下線の左端へ
+checks: 全体 TB、枠 LR で同じ枠の兄弟の depends。行き先を右へ置き、線は下線の右端から出て、題の高さへ左から入る
 combos: [ 3-14 ]
 decisions: [ I5d ]
 call:
@@ -16,7 +16,7 @@ expect:
         chain:要件>設計: B>T
         chain:設計>実装: B>T
         chain:実装>公開: B>T
-        depends:画面>API: R>L
-        depends:フロント>バック: R>L
+        depends:画面>API: R>Ls
+        depends:フロント>バック: R>Ls
     overlap: { disjoint: 0, crossing: 0, nodes: 0 }
     intrusions: 0

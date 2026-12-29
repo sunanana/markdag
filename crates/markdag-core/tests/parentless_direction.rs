@@ -8,8 +8,7 @@
 //     一部だけ重なる、ルートを含む) は今までどおり出す。根が 2 つ以上で箱にできない枠は「一部だけ重なる」の文で出す (AI の既定)
 //   - 外の親から枠のメンバーへ入る線は、枠の中の向きに合わせて入る: TB の枠は各メンバーの上の辺から、LR の枠は左の辺から
 //   - 枠のないグループ (見えない枠) も同じ決まり (AI の既定。design.md 4.6 の 3 の箱にする条件のまま)
-// 線が文字 (と下線) を通らないことの描いた形での確かめは e2e/parentless-direction.spec.ts。ここは配置 (Rust) の分だけを見る:
-// 線の端 (PlacedEdge の source / target) と、配置が中継点 (points) を返すときはその点が文字の矩形に入らないこと。
+// 線は、端 (PlacedEdge の source / target) と、道筋の点 (points) が文字の矩形に入らないことを見る。
 // 期待は座標どうしの関係で書き、px は断定しない (許容 0.5)。
 // 入力の Markdown は計画の確認用の見本 (tools/samples/build/ の u4-siblings-frame、u7-nested-frame、u5-same-members、
 // u5-root-frame、u16-loose、d004-chain-loose) を写したものと、その変形。
@@ -216,21 +215,6 @@ impl Run {
             .unwrap_or_else(|| panic!("枠 {group} の outline がある"))
     }
 
-    // 下線の高さ。LR の線の終点の式 (0.14.0 から): 矩形の下の辺 + そのノードの深さの線の太さ / 2。
-    // 線の太さは配置の既定値 (LayoutOptions.line_width。aggregate_target.rs の underline_y と同じ取り方)
-    fn underline_y(&self, label: &str) -> f64 {
-        let id = self.doc.id(label);
-        let depth = self
-            .result
-            .graph
-            .nodes
-            .iter()
-            .find(|node| node.id == id)
-            .expect("見えているノード")
-            .depth;
-        bottom(&self.rect(label)) + self.doc.options().line_width.at(depth) / 2.0
-    }
-
     // 木の線 source → target
     fn tree_edge(&self, source: &str, target: &str) -> &PlacedEdge {
         let (s, t) = (self.doc.id(source), self.doc.id(target));
@@ -296,8 +280,7 @@ fn strictly_inside(rect: &Rect, [x, y]: [f64; 2]) -> bool {
     x > rect.x + TOL && x < right(rect) - TOL && y > rect.y + TOL && y < bottom(rect) - TOL
 }
 
-// 線の端と中継点 (配置が返すときだけ) が、両端でないノードの文字の矩形 (配置の矩形。下線は下の辺) の内側に入らない。
-// 中継点がない線の形は描く側が決めるので、ここでは見ない (e2e が描いた線で見る)
+// 線の端と道筋の点が、両端でないノードの文字の矩形 (配置の矩形。下線は下の辺) の内側に入らない
 fn edge_points_avoid_text(run: &Run, placed: &PlacedEdge, what: &str) {
     let mut points = vec![placed.source, placed.target];
     if let Some(route) = &placed.points {
@@ -736,8 +719,11 @@ fn parentless_direction_frameless_group_lines_up_in_its_direction_too() {
 }
 
 #[test]
-fn parentless_direction_same_direction_as_outside_is_the_same_as_not_writing_it() {
-    // LR の図の親を含まない枠に LR: 並びは外と同じで、direction の行を消した文書と同じ配置。warning なし
+fn parentless_direction_same_direction_as_outside_only_widens_the_entry_side() {
+    // LR の図の親を含まない枠に LR: 並びは外と同じで、warning なし。direction の行を消した文書と違うのは、
+    // 向きを書いた枠の入口の一覧にこの枠が入ることと、枠の入口の側 (左) が 8 から 32 に広がること。
+    // 枠は箱として並ぶので、枠の左の辺が親の右の端から間隔の 52、メンバーがそこから 32 の 84 に来る
+    // (消した文書ではメンバーが 52)。メンバーと枠の右の辺は 32 だけ右へ寄る
     let shape = U4 {
         app: Some("LR"),
         ..SAMPLE
@@ -749,7 +735,25 @@ fn parentless_direction_same_direction_as_outside_is_the_same_as_not_writing_it(
         app: None,
         ..SAMPLE
     }));
-    assert_eq!(r.result, plain.result);
+    let entries = &r.result.routing.frame_entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(plain.result.routing.frame_entries, []);
+    assert_eq!(r.result.graph, plain.result.graph);
+    assert_eq!(r.result.rects.len(), plain.result.rects.len());
+    let members = ["一覧画面", "登録画面"].map(|label| r.doc.id(label));
+    for (id, rect) in &r.result.rects {
+        let shift = if members.contains(id) { 32.0 } else { 0.0 };
+        let before = plain.result.rects[id];
+        near(rect.x, before.x + shift, &format!("ノード {id} の左"));
+        near(rect.y, before.y, &format!("ノード {id} の上"));
+        assert_eq!((rect.width, rect.height), (before.width, before.height));
+    }
+    let (frame, before) = (r.outline("app"), plain.outline("app"));
+    near(frame.x, right(&r.rect("実装")) + 52.0, "枠の左の辺");
+    near(r.rect("一覧画面").x - frame.x, 32.0, "枠の入口の帯");
+    near(right(&frame), right(&before) + 32.0, "枠の右の辺");
+    near(frame.y, before.y, "枠の上の辺");
+    near(frame.height, before.height, "枠の高さ");
 }
 
 // ---- q/u7-nested-frame: 画面チームの LR が効く ----
@@ -888,7 +892,7 @@ fn parentless_direction_u4_edges_enter_tb_frame_members_from_the_top() {
     let r = run(&u4(SAMPLE));
     enters_from_top(&r, "実装", "一覧画面");
     enters_from_top(&r, "実装", "登録画面");
-    // 枠の外の兄弟へは今までどおり LR の線 (終点は下線の左端)
+    // 枠の外の兄弟へは今までどおり LR の線 (終点は左下の角)
     let search = r.tree_edge("実装", "検索API");
     near(
         search.target[0],
@@ -897,8 +901,8 @@ fn parentless_direction_u4_edges_enter_tb_frame_members_from_the_top() {
     );
     near(
         search.target[1],
-        r.underline_y("検索API"),
-        "実装 → 検索API の終点は下線",
+        bottom(&r.rect("検索API")),
+        "実装 → 検索API の終点は下の辺",
     );
 }
 

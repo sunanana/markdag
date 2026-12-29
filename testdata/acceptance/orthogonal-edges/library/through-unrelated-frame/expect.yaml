@@ -1,0 +1,19 @@
+kind: 正常
+checks: 避けると大きく遠回りになる枠は、通ってよい。そのとき、2 本の長い縦の線は 10px 以上空いて並び、どちらも隠れない (ルートが 2 つの図)
+spec: [ 枠との関係, 試作で新しく決めた形 ]
+decisions: [ poc-through-frame.png, poc-gap-wide.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        depends:予約の項目>本番に出す:
+            into: 左
+            into_at: 題
+            frames: [ design 右, qa 上, qa 下, ops 上 ]
+        depends:画面の絵>案内を書く:
+            into: 左
+            into_at: 題
+            frames: [ design 右, qa 上, qa 下, ops 上 ]
+    apart: { "depends:予約の項目>本番に出す | depends:画面の絵>案内を書く 縦": ">=10" }

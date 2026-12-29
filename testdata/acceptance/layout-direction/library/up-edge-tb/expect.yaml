@@ -1,5 +1,5 @@
 kind: 正常
-checks: 全体 TB で流れに逆らう depends バック→API は上へ戻る線。バックの上の辺の中央から出て、API の下線の中央へ入る
+checks: 全体 TB で流れに逆らう depends バック→API は上へ戻る線。バックの下線の中央から出て、API の下線の中央へ下から入る
 combos: [ 3-21 ]
 decisions: [ design.md 7.1 ]
 call:
@@ -16,4 +16,4 @@ expect:
         chain:要件>設計: B>T
         chain:設計>実装: B>T
         chain:実装>公開: B>T
-        depends:バック>API: T>B
+        depends:バック>API: B>B

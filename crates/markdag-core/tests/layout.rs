@@ -4,10 +4,13 @@
 //     合成 500 ノード、射影の閉路)。入力は tests/fixtures/project/ の 4 件と、tests/fixtures/layout/p-l1.json の合成 500 ノードと
 //     射影の閉路。結果は旧実装を vite-node で動かした値 (p-l1.json。同じ配置の生成器が書く) とビット単位でも比べる。
 // (3) 乱数の入力の突き合わせは #[ignore] のテストで、環境変数の JSON を読む。
+mod common;
+
 use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
 
+use common::published_options;
 use markdag_core::layout::layout::{
     LAYOUT_DEFAULTS, LayoutOptions, LayoutResult, PlacedNode, layout_graph,
     layout_graph_with_extra_spacing,
@@ -89,20 +92,20 @@ fn rect_row(rect: &Rect) -> Value {
     json!([num(rect.x), num(rect.y), num(rect.width), num(rect.height)])
 }
 
-// 旧実装の書き出し (配置の生成器の resultJson) と同じ形の行
+// 旧実装の記録から、線の端 (edges) を除いたもの。線は配置のあとで引くので、この結果には入らない
+fn without_edges(recorded: &Value) -> Value {
+    let mut recorded = recorded.clone();
+    if let Some(fields) = recorded.as_object_mut() {
+        fields.remove("edges");
+    }
+    recorded
+}
+
+// 旧実装の書き出し (配置の生成器の resultJson) と、線の端を除いて同じ形の行
 fn result_rows(result: &LayoutResult) -> Value {
     json!({
         "nodes": result.nodes.iter().map(|(id, placed)| {
             json!([id, num(placed.gap), rect_row(&placed.rect), placed.layout_parent])
-        }).collect::<Vec<_>>(),
-        "edges": result.edges.iter().map(|edge| {
-            json!([
-                edge.edge.source,
-                edge.edge.target,
-                [num(edge.source[0]), num(edge.source[1])],
-                [num(edge.target[0]), num(edge.target[1])],
-                edge.is_layout_link
-            ])
         }).collect::<Vec<_>>(),
         "bounds": rect_row(&result.bounds),
         "plannedX": result.planned_x.iter().map(|(id, x)| json!([id, num(*x)])).collect::<Vec<_>>(),
@@ -130,7 +133,7 @@ fn p_l1_input(name: &str) -> LayoutInput {
 
 fn run(name: &str) -> (VisibleGraph, LayoutResult) {
     let graph = project(&p_l1_input(name)).unwrap();
-    let result = layout_graph(&graph, None).unwrap();
+    let result = layout_graph(&graph, Some(published_options())).unwrap();
     (graph, result)
 }
 
@@ -165,17 +168,18 @@ fn assert_no_overlap(result: &LayoutResult) {
 }
 
 // 配置の計算から外されていないすべての線で、始点の右端が終点の左端以下
-fn assert_left_to_right(result: &LayoutResult) {
-    for placed in &result.edges {
-        if placed.edge.excluded_from_layout {
-            continue;
-        }
+fn assert_left_to_right(graph: &VisibleGraph, result: &LayoutResult) {
+    for edge in graph.edges.iter().filter(|edge| !edge.excluded_from_layout) {
+        let (from, to) = (
+            &result.nodes[&edge.source].rect,
+            &result.nodes[&edge.target].rect,
+        );
         assert!(
-            placed.source[0] <= placed.target[0],
+            from.x + from.width <= to.x,
             "{} {} --> {}",
-            placed.edge.kind.as_str(),
-            placed.edge.source,
-            placed.edge.target
+            edge.kind.as_str(),
+            edge.source,
+            edge.target
         );
     }
 }
@@ -199,9 +203,11 @@ fn layout_p_l1_results_match_the_old_implementation_bit_for_bit() {
         "projection-cycle",
     ] {
         let (_, result) = run(name);
-        if let Some(difference) =
-            bits_difference(&p_l1_case(name)["result"], &result_rows(&result), name)
-        {
+        if let Some(difference) = bits_difference(
+            &without_edges(&p_l1_case(name)["result"]),
+            &result_rows(&result),
+            name,
+        ) {
             panic!("{difference}");
         }
     }
@@ -228,8 +234,8 @@ fn layout_p_l1_epic_expanded_left_margin_only_on_two_nodes() {
 
 #[test]
 fn layout_p_l1_epic_expanded_left_to_right_no_overlap_planned_x() {
-    let (_, result) = run("epic-expanded");
-    assert_left_to_right(&result);
+    let (graph, result) = run("epic-expanded");
+    assert_left_to_right(&graph, &result);
     assert_no_overlap(&result);
     assert_planned_x(&result);
 }
@@ -244,9 +250,9 @@ fn layout_p_l1_epic_expanded_join_target_level_with_layout_parent() {
 
 #[test]
 fn layout_p_l1_epic_initial_proxy_edge_moves_screen_dev_right() {
-    let (_, result) = run("epic-initial");
+    let (graph, result) = run("epic-initial");
     assert_eq!(gap_nodes(&result), vec![3, 10]);
-    assert_left_to_right(&result);
+    assert_left_to_right(&graph, &result);
     assert_no_overlap(&result);
     assert_planned_x(&result);
 }
@@ -255,7 +261,7 @@ fn layout_p_l1_epic_initial_proxy_edge_moves_screen_dev_right() {
 fn layout_p_l1_epic_api_open_left_to_right_no_overlap_planned_x() {
     let (graph, result) = run("epic-api-open");
     assert_eq!(graph.layout_parent.get(&10), Some(&7));
-    assert_left_to_right(&result);
+    assert_left_to_right(&graph, &result);
     assert_no_overlap(&result);
     assert_planned_x(&result);
 }
@@ -268,7 +274,7 @@ fn layout_p_l1_tree_only_node_size_is_width_with_padding_and_spacing() {
         padding_x,
         spacing_horizontal,
         ..
-    } = LAYOUT_DEFAULTS;
+    } = published_options();
     for node in &input.nodes {
         let expected = [
             node.height,
@@ -336,9 +342,9 @@ fn layout_p_l1_tree_only_layout_tree_is_markdown_tree_and_widths_include_padding
 
 #[test]
 fn layout_p_l1_synthetic_500_nodes() {
-    let (_, result) = run("synthetic-500");
+    let (graph, result) = run("synthetic-500");
     assert_eq!(result.nodes.len(), 500);
-    assert_left_to_right(&result);
+    assert_left_to_right(&graph, &result);
     assert_planned_x(&result);
     assert_no_overlap(&result);
 }
@@ -352,7 +358,9 @@ fn layout_p_l1_extra_spacing_is_called_upper_then_lower() {
             pairs.borrow_mut().push((upper, lower));
             0.0
         };
-        let result = layout_graph_with_extra_spacing(&graph, None, Some(&mut record)).unwrap();
+        let result =
+            layout_graph_with_extra_spacing(&graph, Some(published_options()), Some(&mut record))
+                .unwrap();
         let pairs = pairs.into_inner();
         assert!(!pairs.is_empty());
         for (upper, lower) in &pairs {
@@ -364,7 +372,10 @@ fn layout_p_l1_extra_spacing_is_called_upper_then_lower() {
             serde_json::from_value(p_l1_case(name)["extraCalls"].clone()).unwrap();
         assert_eq!(pairs, expected, "{name}");
         // 0 を足す extraSpacing は、渡さないときと同じ結果
-        assert_eq!(result, layout_graph(&graph, None).unwrap());
+        assert_eq!(
+            result,
+            layout_graph(&graph, Some(published_options())).unwrap()
+        );
     }
 }
 
@@ -378,7 +389,7 @@ fn layout_p_l1_projection_cycle_layout_completes() {
         .map(|edge| (edge.source, edge.target, edge.excluded_from_layout))
         .collect();
     assert_eq!(excluded, vec![(2, 5, false), (5, 2, true)]);
-    assert_left_to_right(&result);
+    assert_left_to_right(&graph, &result);
     assert_no_overlap(&result);
 }
 
@@ -429,9 +440,10 @@ fn layout_random_cases_match_the_old_implementation() {
             };
             let expected_calls: Vec<(u32, u32)> =
                 serde_json::from_value(case["calls"].clone()).unwrap();
-            let difference = bits_difference(&case["result"], &actual, "").or_else(|| {
-                (calls != expected_calls).then(|| "extraSpacing の呼び出し".to_string())
-            });
+            let difference =
+                bits_difference(&without_edges(&case["result"]), &actual, "").or_else(|| {
+                    (calls != expected_calls).then(|| "extraSpacing の呼び出し".to_string())
+                });
             if let Some(difference) = difference {
                 mismatch += 1;
                 eprintln!("違う: {} {difference}", case["name"]);
@@ -474,7 +486,7 @@ fn marks_in(value: &Value, label: &str) -> usize {
     }
 }
 
-// 有限でない数は境界の JSON で `{ "$number": … }` の印になり、edges の座標、plannedX、nodeSize でも null にならない (規則書 4 章、A-165)。
+// 有限でない数は境界の JSON で `{ "$number": … }` の印になり、plannedX、nodeSize でも null にならない (規則書 4 章、A-165)。
 // null を出すのは layoutParent と treeParent (Option の None) だけ
 fn assert_boundary_marks(result: &LayoutResult, label: &str, sections: &[&str]) {
     let json = serde_json::to_value(result).unwrap();
@@ -523,14 +535,15 @@ fn layout_boundary_json_marks_infinite_width() {
     let graph = root_and_children(f64::INFINITY, &[20.0]);
     let result = layout_graph(&graph, None).unwrap();
     let json = serde_json::to_value(&result).unwrap();
+    // 並びは [番号, x]
     assert_eq!(
-        json.pointer("/edges/0/source/0").unwrap(),
+        json.pointer("/plannedX/1/1").unwrap(),
         &json!({ "$number": "Infinity" })
     );
     assert_boundary_marks(
         &result,
         "Infinity",
-        &["/edges", "/plannedX", "/flextreeParams/nodeSize"],
+        &["/plannedX", "/flextreeParams/nodeSize"],
     );
 }
 
@@ -538,6 +551,6 @@ fn layout_boundary_json_marks_infinite_width() {
 fn layout_boundary_json_marks_nan_and_negative_infinite_heights() {
     let graph = root_and_children(40.0, &[f64::NAN, f64::NEG_INFINITY]);
     let result = layout_graph(&graph, None).unwrap();
-    assert_boundary_marks(&result, "NaN", &["/edges", "/flextreeParams/nodeSize"]);
+    assert_boundary_marks(&result, "NaN", &["/flextreeParams/nodeSize"]);
     assert_boundary_marks(&result, "-Infinity", &["/flextreeParams/nodeSize"]);
 }

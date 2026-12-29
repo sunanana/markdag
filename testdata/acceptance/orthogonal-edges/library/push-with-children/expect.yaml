@@ -1,0 +1,11 @@
+kind: 正常
+checks: 送る行き先に子がいれば、子も一緒に動く。送らない兄弟は動かない
+spec: [ 配置の決まり ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        depends:調べる>片付け: { into: 左, into_at: 題, bends: 2 }
+    gaps: { 新しいノード → 片付け: 52, 片付け → 箱を閉じる: 52, 片付け → 送る: 52, 確認 → 点検: 52 }

@@ -1,0 +1,12 @@
+kind: 正常
+checks: 横の線が並ぶ行の間は広げない。線どうしは 3px 以上で並ぶ。行の間は、線のない図と同じ
+spec: [ 間隔と並べ方 ]
+decisions: [ poc-rows.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+    compare: without-lines.md
+expect:
+    diagnostics: []
+    broken: []
+    apart: { "depends:甲>遠い甲 | depends:乙>遠い乙 横": ">=3", "depends:乙>遠い乙 | depends:丙>遠い丙 横": ">=3" }
+    same_gaps: [ 丙 ↓ 間の行の長い名前の項目, 間の行の長い名前の項目の 2 つ目 ↓ 遠い甲 ]

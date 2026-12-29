@@ -1,0 +1,11 @@
+kind: 正常
+checks: 枠のラベルは、枠へ入ってくる線と重なるときだけ、線の右 5px へずれる。重ならない枠では、左の辺から 6px のまま
+spec: [ 枠との関係 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    label_after_line: { build: 5 }
+    frames:
+        ops: { label: 6 }

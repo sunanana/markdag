@@ -93,7 +93,7 @@ describe('グループの枠', () => {
         const rect = (x: number, y: number) => ({ x, y, width: 40, height: 20 });
         // 3 = 画面開発、4 と 5 = その子 (上下に広がる)。9 (効果測定) は 3 のすぐ上にあり、子の列で決まる枠の上の端より下に来ている
         const rects = new Map([[3, rect(100, 50)], [4, rect(200, 20)], [5, rect(200, 80)], [9, rect(100, 25)], [6, rect(100, 75)]]);
-        expect(frameOutline(frontend, rects)).toEqual({ x: 92, y: 12, width: 156, height: 96 });
+        expect(frameOutline(frontend, rects)).toEqual({ x: 92, y: 12, width: 156, height: 102 });
     });
 
     it('メンバーが同じ 2 つの枠は、groups で先に定義されたほうを外側にする', () => {

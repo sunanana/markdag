@@ -23,20 +23,30 @@ use crate::layout::frames::{
 };
 use crate::layout::layout::{
     ExtraSpacing, LAYOUT_DEFAULTS, LayoutOptions, LayoutResult, PlacedEdge, PlacedNode,
-    SpacingCall, check_layout_options, layout_children_of, layout_graph, layout_graph_framed,
-    layout_predecessors,
+    SpacingCall, check_layout_options, layout_children_of, layout_graph_framed_from,
+    layout_graph_from, layout_predecessors,
 };
 use crate::layout::layout_tree::SubtreeSpans;
 use crate::layout::member_sets::{Holders, SetRelations};
 use crate::layout::nearby_frames::NearbyFrames;
 use crate::layout::placement::placement_tree;
-use crate::layout::project::{VisibleEdgeKind, VisibleGraph, project};
+use crate::layout::project::{VisibleEdge, VisibleEdgeKind, VisibleGraph, project};
+use crate::layout::push::{
+    Floors, Limits, Movable, Quality, RangeSlot, Settled, Steps, node_lifts, node_widenings,
+    settle, slot_lifts, slot_widenings,
+};
 use crate::layout::range_tables::RangeTables;
 use crate::layout::ranges::{
-    DirectionRange, EdgeInput, EdgeUnderSiblings, FrameRoom, RangeInput, RangeLayout, RangeTree,
-    box_outline, directed_edges, direction_ranges, edges_under_siblings, layout_ranges,
+    DirectionRange, FrameRoom, RangeInput, RangeLayout, RangeTree, bottom, box_outline,
+    direction_ranges, layout_ranges, outer_direction, outlines_around, right,
 };
 use crate::layout::rect_index::{Extent, LARGEST_EXACT, RectIndex};
+use crate::layout::routing::entry_rooms::{EntryRooms, has_mixed_arrows};
+use crate::layout::routing::reach::unreached_lines;
+use crate::layout::routing::{
+    Arranged, FrameEntry, Routing, RoutingInput, Scene, Shortage, check_routing_input,
+    frame_entries, route_lines, route_with_shortages,
+};
 use crate::types::{Direction, GroupDef, LayoutError, LayoutInput, Rect};
 
 /// 原文: view.ts の MAX_LAYOUT_PASSES (審判の harness も同じ値)。枠のある文書で配置を繰り返す上限
@@ -91,9 +101,8 @@ pub struct LayoutDocumentResult {
     /// 集約 (集約の組と同じ順)。空なら JSON から省く
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aggregates: Vec<PlacedAggregate>,
-    /// 兄弟の下を回る線と間の兄弟。空なら JSON から省く
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub under_siblings: Vec<EdgeUnderSiblings>,
+    /// 線の道筋と、枠の入口
+    pub routing: Routing,
 }
 
 /// 枠のうち、配置の木の箱にした数と、まとまりにできなかった (loose) 数。
@@ -113,8 +122,129 @@ pub fn layout_document(
     options: Option<LayoutOptions>,
     max_passes: Option<usize>,
 ) -> Result<LayoutDocumentResult, LayoutError> {
-    layout_document_with_counts(input, groups, groups_of, options, max_passes)
-        .map(|(result, _)| result)
+    let routing = RoutingInput::default();
+    layout_document_with_routing(input, groups, groups_of, options, max_passes, &routing)
+}
+
+/// layout_document に、線の道筋のための入力を足したもの。extra_lines は矩形を変えない。測った題の高さと描かない根は、
+/// 行き先へ線が着けるかの調べに使うので、着けない行き先を右へ送るかどうかだけが変わりうる
+pub fn layout_document_with_routing(
+    input: &LayoutInput,
+    groups: &[GroupDef],
+    groups_of: &IndexMap<u32, Vec<String>>,
+    options: Option<LayoutOptions>,
+    max_passes: Option<usize>,
+    routing: &RoutingInput,
+) -> Result<LayoutDocumentResult, LayoutError> {
+    check_routing_input(routing)?;
+    lay_out(input, groups, groups_of, options, max_passes, routing).map(|(result, _)| result)
+}
+
+/// 並べ終えたノードと枠の矩形をそのまま使い、線の道筋だけを求める (並べた場所を差し替えたとき)。
+/// input、groups、groups_of、options は layout_document に渡すものと同じ。rects にないノードの線は引かない。
+/// outlines は、layout_document の結果の frames と同じ並びの枠の矩形で、None の枠は場所がないものとして扱う。
+/// 空なら省いたものとして、並べるときと同じ余白で rects のまわりに作る。根は動かさないので、作った枠がほかの物に重なることはある
+pub fn route_document(
+    input: &LayoutInput,
+    groups: &[GroupDef],
+    groups_of: &IndexMap<u32, Vec<String>>,
+    rects: &IndexMap<u32, Rect>,
+    outlines: &[Option<Rect>],
+    options: Option<LayoutOptions>,
+    routing: &RoutingInput,
+) -> Result<Routing, LayoutError> {
+    check_routing_input(routing)?;
+    let mut options = options.unwrap_or(LAYOUT_DEFAULTS);
+    options.extra_spacing = None;
+    check_layout_options(&options)?;
+    let way = way_of(input, groups, groups_of, &options)?;
+    let graph = way.graph();
+    let nodes: IndexMap<u32, PlacedNode> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let placed = PlacedNode {
+                node: node.clone(),
+                rect: *rects.get(&node.id)?,
+                gap: 0.0,
+                layout_parent: graph.layout_parent.get(&node.id).copied(),
+            };
+            Some((node.id, placed))
+        })
+        .collect();
+    let arranged = |children_of, frames, outlines, blocks, frame_entries| Arranged {
+        graph,
+        children_of,
+        nodes: &nodes,
+        frames,
+        outlines,
+        blocks,
+        groups,
+        frame_entries,
+        options: &options,
+        routing,
+    };
+    let given = |index: usize| outlines.get(index).copied().flatten();
+    let placed: IndexMap<u32, Rect> = nodes.iter().map(|(&id, node)| (id, node.rect)).collect();
+    let no_gaps = IndexMap::new();
+    Ok(match &way {
+        Way::Plain(plain) => {
+            let PlainStructure {
+                children_of,
+                frames,
+                ..
+            } = plain.as_ref();
+            let blocks = frame_blocks(graph, frames, children_of);
+            let entries = plain_entries(groups, frames, &blocks);
+            let outlines: Vec<Option<Rect>> = if outlines.is_empty() {
+                plain_outlines(frames, &blocks, &placed, &no_gaps)
+            } else {
+                (0..frames.len()).map(given).collect()
+            };
+            route_lines(&Scene::undirected(arranged(
+                children_of,
+                frames,
+                &outlines,
+                Some(&blocks),
+                &entries,
+            )))
+        }
+        Way::Directed(structure) => {
+            let boxes = &structure.boxes;
+            let drawn: Vec<Option<Rect>> = if outlines.is_empty() {
+                Vec::new()
+            } else {
+                (0..structure.frames.len()).map(given).collect()
+            };
+            // 見えない枠の矩形は渡ってこないので、いつも作る
+            let mut outlines = outlines_around(
+                &boxes.frames,
+                &boxes.blocks,
+                &boxes.ranges,
+                &structure.aggregates,
+                &placed,
+                &drawn,
+                &options,
+            );
+            if drawn.is_empty() {
+                for (outline, frame) in outlines.iter_mut().zip(&structure.frames) {
+                    *outline = outline.or_else(|| frame_outline(frame, &placed));
+                }
+                shift_drawn_outlines(structure, &placed, &no_gaps, &mut outlines);
+            }
+            route_lines(&Scene::directed(
+                arranged(
+                    &structure.children_of,
+                    &boxes.frames,
+                    &outlines,
+                    Some(&boxes.blocks),
+                    &structure.frame_entries,
+                ),
+                &boxes.ranges,
+                &structure.aggregates,
+            ))
+        }
+    })
 }
 
 /// 原文なし (layout_document の本体)。配置の結果と、箱にした枠の数、loose の枠の数を返す。
@@ -127,33 +257,235 @@ pub fn layout_document_with_counts(
     options: Option<LayoutOptions>,
     max_passes: Option<usize>,
 ) -> Result<(LayoutDocumentResult, FrameBoxCounts), LayoutError> {
+    let routing = RoutingInput::default();
+    lay_out(input, groups, groups_of, options, max_passes, &routing)
+}
+
+fn lay_out(
+    input: &LayoutInput,
+    groups: &[GroupDef],
+    groups_of: &IndexMap<u32, Vec<String>>,
+    options: Option<LayoutOptions>,
+    max_passes: Option<usize>,
+    routing: &RoutingInput,
+) -> Result<(LayoutDocumentResult, FrameBoxCounts), LayoutError> {
     let mut options = options.unwrap_or(LAYOUT_DEFAULTS);
     options.extra_spacing = None;
     let max_passes = max_passes.unwrap_or(MAX_LAYOUT_PASSES).max(1);
     // 入口の検査 (A-156 の (b))。大きさは project が、指定の数はここで、枠の余白より前に弾く
     check_layout_options(&options)?;
+    match way_of(input, groups, groups_of, &options)? {
+        Way::Directed(structure) => layout_structure(*structure, &options, groups, routing),
+        Way::Plain(plain) => layout_plain(*plain, &options, max_passes, groups, routing),
+    }
+}
+
+// 範囲を持たない図を並べる。線が逆へ戻らずに着けない行き先があれば、右へ送って並べ直す
+fn layout_plain(
+    plain: PlainStructure,
+    options: &LayoutOptions,
+    max_passes: usize,
+    groups: &[GroupDef],
+    routing: &RoutingInput,
+) -> Result<(LayoutDocumentResult, FrameBoxCounts), LayoutError> {
+    let boxed =
+        |plain: &PlainStructure| frame_blocks(&plain.graph, &plain.frames, &plain.children_of);
+    let arranged = PlainArranged {
+        blocks: (!plain.frames.is_empty()).then(|| boxed(&plain)),
+        plain: &plain,
+        options,
+        groups,
+        routing,
+    };
+    let movable = Movable {
+        graph: &plain.graph,
+        children_of: &plain.children_of,
+        frames: &plain.frames,
+        blocks: arranged.blocks.as_ref(),
+        options,
+    };
+    let entries = arranged.entries();
+    let settled = settle(
+        Limits::of(plain.graph.nodes.len()),
+        Steps {
+            place: |floors: &Floors<u32>| arranged.place(max_passes, floors),
+            pushes: |(result, _): &(LayoutResult, usize), waits| {
+                let unreached = unreached_lines(&arranged.scene(result, &[], &[]), &[]);
+                node_lifts(&unreached, &result.planned_x, &movable, waits)
+            },
+            route: |(result, _): &(LayoutResult, usize)| {
+                let outlines = arranged.outlines(&rects_of(result), &gaps_of(result));
+                let scene = arranged.scene(result, &outlines, &entries);
+                let (routing, shortages) = route_with_shortages(&scene);
+                let widenings = node_widenings(&shortages, &result.planned_x, &movable);
+                (Routed::new(routing, &shortages), widenings)
+            },
+            rate: Routed::quality,
+        },
+    )?;
+    let ((result, pass), routing) = adopted(settled);
+    let (rects, gaps) = (rects_of(&result), gaps_of(&result));
+    let outlines = arranged.outlines(&rects, &gaps);
+    let count = |list: fn(&FrameBlocks) -> usize| arranged.blocks.as_ref().map_or(0, list);
+    let counts = FrameBoxCounts {
+        boxed: count(|blocks| blocks.blocks.len()),
+        loose: count(|blocks| blocks.loose.len()),
+    };
+    let frames = plain
+        .frames
+        .into_iter()
+        .zip(outlines)
+        .map(|(frame, outline)| LayoutDocumentFrame {
+            frame,
+            outline,
+            room: None,
+        })
+        .collect();
+    let laid = LayoutDocumentResult {
+        edges: placed_edges(&plain.graph, &rects, &routing),
+        graph: plain.graph,
+        frames,
+        rects,
+        gaps,
+        bounds: result.bounds,
+        planned_x: result.planned_x,
+        node_size: result.flextree_params.node_size,
+        passes: pass,
+        spacing: result.flextree_params.spacing,
+        node_directions: IndexMap::new(),
+        aggregates: Vec::new(),
+        routing,
+    };
+    Ok((laid, counts))
+}
+
+// 線の端と点を、決まった道筋から入れる。描かない線には道筋がないので、端だけを矩形の角にする。
+// 線の両端は、並べる計算がどれも並べたノードだと確かめてある
+fn placed_edges(
+    graph: &VisibleGraph,
+    rects: &IndexMap<u32, Rect>,
+    routing: &Routing,
+) -> Vec<PlacedEdge> {
+    let mut roads: Vec<Option<&[[f64; 2]]>> = vec![None; graph.edges.len()];
+    for line in &routing.lines {
+        if let Some(edge) = line.edge {
+            roads[edge] = Some(&line.points);
+        }
+    }
+    let place = |(edge, road): (&VisibleEdge, Option<&[[f64; 2]]>)| {
+        let (source, target) = match road {
+            Some([first, .., last]) => (*first, *last),
+            _ => {
+                let (from, to) = (&rects[&edge.source], &rects[&edge.target]);
+                ([right(from), bottom(from)], [to.x, bottom(to)])
+            }
+        };
+        PlacedEdge {
+            edge: edge.clone(),
+            source,
+            target,
+            is_layout_link: graph.layout_parent.get(&edge.target) == Some(&edge.source),
+            points: road.map(<[_]>::to_vec),
+            direction: None,
+            aggregate: None,
+        }
+    };
+    graph.edges.iter().zip(roads).map(place).collect()
+}
+
+// 道筋と、線が入り切らなかった列の間の数
+struct Routed {
+    routing: Routing,
+    crowded: usize,
+}
+
+impl Routed {
+    fn new(routing: Routing, shortages: &[Shortage]) -> Self {
+        Routed {
+            routing,
+            crowded: shortages.len(),
+        }
+    }
+
+    fn quality(&self) -> Quality {
+        Quality {
+            forced: self.routing.stats.forced,
+            tight: self.routing.stats.tight,
+            crowded: self.crowded,
+            width: self.routing.bounds.width,
+        }
+    }
+}
+
+// 採った回の配置と、やり直した回数を書いた道筋
+fn adopted<P>(settled: Settled<P, Routed>) -> (P, Routing) {
+    let mut routing = settled.routed.routing;
+    routing.stats.pushed = settled.pushed;
+    routing.stats.widened = settled.widened;
+    routing.stats.hit_limit = settled.hit_limit;
+    (settled.placed, routing)
+}
+
+// 枠と範囲の組み方。書いた記法で決まり、ノードの場所にはよらない
+enum Way {
+    // 全部が左から右で、範囲を持たない図
+    Plain(Box<PlainStructure>),
+    // 向きの範囲ごとに並べる図
+    Directed(Box<DirectedStructure>),
+}
+
+// 範囲を持たない図の、配置の前に決める構造。枠はないこともある
+struct PlainStructure {
+    graph: VisibleGraph,
+    children_of: IndexMap<u32, Vec<u32>>,
+    frames: Vec<Frame>,
+}
+
+impl Way {
+    fn graph(&self) -> &VisibleGraph {
+        match self {
+            Way::Plain(plain) => &plain.graph,
+            Way::Directed(structure) => &structure.graph,
+        }
+    }
+}
+
+fn way_of(
+    input: &LayoutInput,
+    groups: &[GroupDef],
+    groups_of: &IndexMap<u32, Vec<String>>,
+    options: &LayoutOptions,
+) -> Result<Way, LayoutError> {
     let graph = project(input)?;
     let joins = join_aggregates(input, &graph);
     let written = groups.iter().any(|group| group.direction.is_some());
     let settled = (written || !joins.is_empty())
         .then(|| settle_aggregates(&graph, joins, groups, groups_of, options.direction));
-    // 親を含まないまとまりだけのグループで外と同じ向きは、書いていないものとして扱う
+    // boundary のない、親を含まないまとまりだけのグループで外と同じ向きは、書いていないものとして扱う
     let regrouped = settled
         .as_ref()
         .and_then(|settled| layout_groups(settled, groups, groups_of));
+    let written_groups = groups;
     let groups = regrouped.as_deref().unwrap_or(groups);
     // 向きつきの経路に入るかは書いた記法で決める。
-    // (i) TB を書いた、(ii) 集約の組ができる、(iii) chain でつないだ同じグループのメンバーの枠がまとまる、のどれか。
-    // LR だけの図は書かない図と同じ
-    let aggregated = settled
-        .as_ref()
-        .is_some_and(|settled| !settled.aggregates.is_empty());
-    if writes_top_to_bottom(groups, groups_of, &options) || aggregated {
+    // (i) TB を書いた、(ii) 集約の組ができる、(iii) 向きを書いた枠が、親を含まずに兄弟だけを囲む、
+    // (iv) chain でつないだ同じグループのメンバーの枠がまとまる、のどれか。
+    // ほかの、LR だけを書いた図は書かない図と同じ
+    let needs_room = settled.as_ref().is_some_and(|settled| {
+        !settled.aggregates.is_empty() || has_directed_sibling_frame(&settled.boxes)
+    });
+    if writes_top_to_bottom(groups, groups_of, options) || needs_room {
         let settled = settled.unwrap_or_else(|| {
             settle_aggregates(&graph, Vec::new(), groups, groups_of, options.direction)
         });
-        let structure = structure_from(settled, regrouped.as_deref(), groups_of, &options);
-        return layout_structure(structure, &options);
+        let structure = structure_from(
+            settled,
+            written_groups,
+            regrouped.as_deref(),
+            groups_of,
+            options,
+        );
+        return Ok(Way::Directed(Box::new(structure)));
     }
     let children_of = layout_children_of(&graph);
     let frames = compute_frames(&graph, groups, groups_of, &children_of);
@@ -161,70 +493,25 @@ pub fn layout_document_with_counts(
         && compute_frames_directed(&graph, groups, groups_of, &children_of) != frames
     {
         let settled = settle_aggregates(&graph, Vec::new(), groups, groups_of, options.direction);
-        let structure = structure_from(settled, None, groups_of, &options);
-        return layout_structure(structure, &options);
+        let structure = structure_from(settled, written_groups, None, groups_of, options);
+        return Ok(Way::Directed(Box::new(structure)));
     }
+    Ok(Way::Plain(Box::new(PlainStructure {
+        graph,
+        children_of,
+        frames,
+    })))
+}
 
-    if frames.is_empty() {
-        // 枠のない文書は旧の流れの 1 回目そのもの (I3。枠が空の ExtraSpacing も旧と同じに渡す)
-        let result = layout_graph(
-            &graph,
-            Some(LayoutOptions {
-                extra_spacing: Some(ExtraSpacing {
-                    frames: Vec::new(),
-                    rects: None,
-                }),
-                ..options
-            }),
-        )?;
-        let counts = FrameBoxCounts { boxed: 0, loose: 0 };
-        return Ok((finish(graph, frames, result, 1, None), counts));
-    }
-
-    let blocks = frame_blocks(&graph, &frames, &children_of);
-    let counts = FrameBoxCounts {
-        boxed: blocks.blocks.len(),
-        loose: blocks.loose.len(),
-    };
-    let loose: Vec<Frame> = blocks
-        .loose
-        .iter()
-        .filter_map(|&index| frames.get(index).cloned())
-        .collect();
-
-    // PERF(spec): 回ごとの結果を全部持つので、境界の maxPasses が大きいとメモリが回数に比例する。最良の回だけを持てば足りる (G-011)
-    let mut results: Vec<LayoutResult> = Vec::new();
-    let mut scores: Vec<(usize, f64)> = Vec::new();
-    let mut previous: Option<IndexMap<u32, Rect>> = None;
-    // 入り込みの数は、次の回へ進むかと、どの回を採るかを決めるためだけに使う。1 回で終わると決まっていれば数えない
-    let shared = (!loose.is_empty() && max_passes > 1).then(|| SharedMembers::new(&frames));
-    for _ in 0..max_passes {
-        // 1 回目は前回の矩形がないので、loose の枠の余白は frame_clearance のぶんだけ見込む (旧の流れの 1 回目と同じ)
-        let spacing = frame_spacing(&loose, previous.as_ref());
-        let mut between = |upper: u32, lower: u32| spacing.between(upper, lower);
-        let result = layout_graph_framed(
-            &graph,
-            Some(options.clone()),
-            Some(&mut between),
-            &children_of,
-            &frames,
-            &blocks,
-        )?;
-        let rects = rects_of(&result);
-        // 箱の枠は段 1〜4 の形で 0 の見込みだが、数えるときは外さない (B-9)
-        let intruders = shared
-            .as_ref()
-            .map_or(0, |shared| label_row_intruders(shared, &rects, &result));
-        scores.push((intruders, result.bounds.width * result.bounds.height));
-        results.push(result);
-        if intruders == 0 {
-            break;
-        }
-        previous = Some(rects);
-    }
-    let pass = adopted_pass(&scores);
-    let result = results.swap_remove(pass - 1);
-    Ok((finish(graph, frames, result, pass, Some(&blocks)), counts))
+// 上から下を書いた図には使わないので、どの枠も中と外が左から右。
+// 兄弟だけを囲む枠に書いた向きが使われる図はここへ来ないので、根が 2 つ以上の枠は、書いた向きが使われていない。
+// 分かれ目の線を立てる場所も取っていないので、入口に入れない
+fn plain_entries(groups: &[GroupDef], frames: &[Frame], blocks: &FrameBlocks) -> Vec<FrameEntry> {
+    let mut entries = frame_entries(groups, frames, blocks, |_| {
+        Some([Direction::Lr, Direction::Lr])
+    });
+    entries.retain(|entry| entry.roots.len() == 1);
+    entries
 }
 
 /// 書いた direction が配置で使われない理由
@@ -649,15 +936,19 @@ impl ChildOrder {
     }
 }
 
-// 配置に渡すグループ。親を含まずに兄弟だけを囲むまとまり (根が 2 つ以上) だけのグループで、書いた向きが外の範囲
-// (兄弟の親のいる範囲) の向きと同じものは direction を外す。書いた / 書かないで経路の分岐と結果 (frames の group) を
-// 変えないため (外と同じ向きの見えない枠を範囲にしないのと同じ考え方)。変えるものがなければ None
+// 配置に渡すグループ。boundary のない、親を含まずに兄弟だけを囲むまとまり (根が 2 つ以上) だけのグループで、書いた向きが
+// 外の範囲 (兄弟の親のいる範囲) の向きと同じものは direction を外す。書いた / 書かないで経路の分岐を変えないため
+// (外と同じ向きの見えない枠を範囲にしないのと同じ考え方)。描く枠は、外と同じ向きでも入口の線を枠の中で分けるので外さない。
+// 変えるものがなければ None
 fn layout_groups(
     settled: &SettledAggregates,
     groups: &[GroupDef],
     groups_of: &IndexMap<u32, Vec<String>>,
 ) -> Option<Vec<GroupDef>> {
-    if !groups.iter().any(|group| group.direction.is_some()) {
+    if !groups
+        .iter()
+        .any(|group| !group.boundary && group.direction.is_some())
+    {
         return None;
     }
     let SettledAggregates {
@@ -666,13 +957,7 @@ fn layout_groups(
         boxes,
         ..
     } = settled;
-    let mut frames: Vec<Frame> = boxes
-        .frames
-        .iter()
-        .filter(|frame| frame.drawn())
-        .cloned()
-        .collect();
-    frames.extend(hidden_frames(graph, groups, groups_of, children_of));
+    let frames = hidden_frames(graph, groups, groups_of, children_of);
     let mut frames_of: HashMap<&str, Vec<&Frame>> = HashMap::new();
     for frame in &frames {
         frames_of
@@ -710,7 +995,7 @@ fn layout_groups(
             .map(|group| GroupDef {
                 direction: group
                     .direction
-                    .filter(|_| !same.contains(group.id.as_str())),
+                    .filter(|_| group.boundary || !same.contains(group.id.as_str())),
                 ..group.clone()
             })
             .collect(),
@@ -731,7 +1016,7 @@ fn siblings_parent(graph: &VisibleGraph, members: &[u32]) -> Option<u32> {
 
 /// 原文なし。向きのキーを書いたか。図全体の direction (options.direction) が Some か、
 /// boundary: true のグループのどれかに direction がある。boundary のないグループの direction は数えない。
-/// 経路の分岐には使わず、試験だけが呼ぶ (分岐は layout_document_with_counts の中で、TB、集約の組、chain のまとまりで決める)
+/// 経路の分岐には使わず、試験だけが呼ぶ (分岐は layout_document_with_counts の中で決める)
 pub fn uses_directions(groups: &[GroupDef], options: &LayoutOptions) -> bool {
     options.direction.is_some()
         || groups
@@ -762,7 +1047,19 @@ fn writes_top_to_bottom(
             .any(|group| top_to_bottom.contains(group.as_str()))
 }
 
-// 分岐の (iii) の前の絞り込み。chain の線が配置上の親子にした 2 つのノードが同じグループのメンバーで、
+// 分岐の (iii)。向きを書いた描く枠の箱が、親を含まずに兄弟だけを囲む。枠の中で分かれる線の場所は、
+// 枠を箱として並べる向きつきの経路だけが取れるので、外と同じ向きでもこの経路に入れる
+fn has_directed_sibling_frame(boxes: &DirectedBoxes) -> bool {
+    boxes.blocks.blocks.iter().any(|block| {
+        let frame = &boxes.frames[block.frame];
+        frame.drawn()
+            && frame.group.direction.is_some()
+            && block.roots.len() >= 2
+            && block.parent.is_some()
+    })
+}
+
+// 分岐の (iv) の前の絞り込み。chain の線が配置上の親子にした 2 つのノードが同じグループのメンバーで、
 // compute_frames では別々の枠にいる。depends などほかの relations で配置上の親子になった組は数えない
 // (1 つのまとまりにするのは、chain でつないだ同じグループの見出しだけ)
 fn chain_splits_a_group(graph: &VisibleGraph, frames: &[Frame]) -> bool {
@@ -811,6 +1108,8 @@ pub struct DirectedStructure {
     /// 配置に使う枠、箱、範囲の木。描く枠のあとに範囲にした見えない枠を並べる。
     /// 見えない枠がなければ frames、blocks、ranges と同じ
     pub boxes: DirectedBoxes,
+    /// 向きを書いた、配置上の親を含まない枠
+    pub frame_entries: Vec<FrameEntry>,
 }
 
 /// 向きつきの経路の配置に使う枠、箱、範囲の木。
@@ -836,16 +1135,18 @@ pub fn directed_structure(
     let regrouped = layout_groups(&settled, groups, groups_of);
     Ok(structure_from(
         settled,
+        groups,
         regrouped.as_deref(),
         groups_of,
         options,
     ))
 }
 
-// directed_structure の、集約の組を決めたあと。regrouped は layout_groups が direction を外したグループで、
-// あるときだけ枠と箱と範囲を作り直す
+// directed_structure の、集約の組を決めたあと。written は書いたとおりのグループ、
+// regrouped は layout_groups が direction を外したグループで、あるときだけ枠と箱と範囲を作り直す
 fn structure_from(
     settled: SettledAggregates,
+    written: &[GroupDef],
     regrouped: Option<&[GroupDef]>,
     groups_of: &IndexMap<u32, Vec<String>>,
     options: &LayoutOptions,
@@ -865,6 +1166,14 @@ fn structure_from(
     };
     assign_aggregate_frames(&mut aggregates, &boxes.frames, &boxes.blocks);
     assign_point_ranges(&mut aggregates, &boxes.frames, &boxes.ranges);
+    let tables = RangeTables::new(&boxes.ranges);
+    let entries = frame_entries(written, &boxes.frames, &boxes.blocks, |frame| {
+        let range = &boxes.ranges.ranges[tables.range_of_frame(frame)?];
+        let outer = range.parent.map_or(range.direction, |parent| {
+            boxes.ranges.ranges[parent].direction
+        });
+        Some([range.direction, outer])
+    });
     let drawn = boxes
         .frames
         .iter()
@@ -898,6 +1207,7 @@ fn structure_from(
             range_of: boxes.ranges.range_of.clone(),
         },
         boxes,
+        frame_entries: entries,
     }
 }
 
@@ -971,13 +1281,15 @@ pub fn layout_directed(
     options: &LayoutOptions,
 ) -> Result<DirectedLayout, LayoutError> {
     let structure = directed_structure(input, groups, groups_of, options)?;
-    layout_structure_full(structure, options)
+    layout_structure_full(structure, options, groups, &RoutingInput::default())
 }
 
 // layout_directed の構造のあと (範囲ごとの配置と finish_directed)
 fn layout_structure_full(
     structure: DirectedStructure,
     options: &LayoutOptions,
+    groups: &[GroupDef],
+    routing: &RoutingInput,
 ) -> Result<DirectedLayout, LayoutError> {
     let predecessors = layout_predecessors(&structure.graph, options);
     let boxes = &structure.boxes;
@@ -988,17 +1300,63 @@ fn layout_structure_full(
         &boxes.blocks,
         &predecessors,
     );
-    let mut ranges = layout_ranges(&RangeInput {
-        graph: &structure.graph,
+    let arranged = DirectedArranged {
+        structure: &structure,
         options,
+        groups,
+        routing,
+    };
+    let movable = Movable {
+        graph: &structure.graph,
         children_of: &structure.children_of,
         frames: &boxes.frames,
-        blocks: &boxes.blocks,
-        placement: &placement,
-        ranges: &boxes.ranges,
-        aggregates: &structure.aggregates,
-    })?;
-    let result = finish_directed(&structure, options, &ranges)?;
+        blocks: Some(&boxes.blocks),
+        options,
+    };
+    let place = |floors: &Floors<RangeSlot>, rooms: &EntryRooms| {
+        layout_ranges(&RangeInput {
+            graph: &structure.graph,
+            options,
+            children_of: &structure.children_of,
+            frames: &boxes.frames,
+            blocks: &boxes.blocks,
+            placement: &placement,
+            ranges: &boxes.ranges,
+            aggregates: &structure.aggregates,
+            floors,
+            rooms,
+        })
+    };
+    let mut rooms = EntryRooms::default();
+    if has_mixed_arrows(&structure.graph, &boxes.ranges) {
+        let layout = place(&Floors::default(), &rooms)?;
+        rooms = EntryRooms::new(&arranged.scene(&layout, &[]));
+    }
+    let steps = Steps {
+        place: |floors: &Floors<RangeSlot>| place(floors, &rooms),
+        pushes: |layout: &RangeLayout, waits| {
+            // 枠の矩形は、枠の辺から始まる合流の線を調べるときだけ使う
+            let gathers = !structure.aggregates.is_empty();
+            let outlines = if gathers {
+                arranged.outlines(layout)
+            } else {
+                Vec::new()
+            };
+            let scene = arranged.scene(layout, &outlines);
+            let unreached = unreached_lines(&scene, &layout.aggregate_points);
+            slot_lifts(&unreached, &boxes.ranges, &layout.depths, &movable, waits)
+        },
+        route: |layout: &RangeLayout| {
+            let outlines = arranged.outlines(layout);
+            let (routing, shortages) = route_with_shortages(&arranged.scene(layout, &outlines));
+            let widenings = slot_widenings(&shortages, &boxes.ranges, &layout.depths, &movable);
+            (Routed::new(routing, &shortages), widenings)
+        },
+        rate: Routed::quality,
+    };
+    let settled = settle(Limits::of(structure.graph.nodes.len()), steps)?;
+    let (mut ranges, routing) = adopted(settled);
+    let result = finish_directed(&arranged, &ranges, routing);
     // 見えない枠の room (親を含まない箱へ入る線の帯) は outline を作るのにだけ使い、
     // 返す rooms は描く枠ごとにする
     ranges.rooms.truncate(structure.frames.len());
@@ -1019,81 +1377,111 @@ fn layout_structure_full(
 fn layout_structure(
     structure: DirectedStructure,
     options: &LayoutOptions,
+    groups: &[GroupDef],
+    routing: &RoutingInput,
 ) -> Result<(LayoutDocumentResult, FrameBoxCounts), LayoutError> {
-    let layout = layout_structure_full(structure, options)?;
+    let layout = layout_structure_full(structure, options, groups, routing)?;
     Ok((layout.result, layout.counts))
+}
+
+// 範囲ごとに並べる図の、並べる計算の前から決まっているもの
+struct DirectedArranged<'a> {
+    structure: &'a DirectedStructure,
+    options: &'a LayoutOptions,
+    groups: &'a [GroupDef],
+    routing: &'a RoutingInput,
+}
+
+impl DirectedArranged<'_> {
+    // 枠の矩形。箱にした枠は内側から順に room と入れ子の広げを足し、loose の枠は一部共有のずらしをする
+    fn outlines(&self, layout: &RangeLayout) -> Vec<Option<Rect>> {
+        let structure = self.structure;
+        let (rects, gaps) = (rects_of(&layout.result), gaps_of(&layout.result));
+        let mut outlines: Vec<Option<Rect>> = structure
+            .boxes
+            .frames
+            .iter()
+            .map(|frame| frame_outline(frame, &rects))
+            .collect();
+        outline_boxes(&structure.boxes, &rects, &layout.rooms, &mut outlines);
+        shift_drawn_outlines(structure, &rects, &gaps, &mut outlines);
+        outlines
+    }
+
+    fn scene<'s>(&'s self, layout: &'s RangeLayout, outlines: &'s [Option<Rect>]) -> Scene<'s> {
+        let boxes = &self.structure.boxes;
+        Scene::directed(
+            Arranged {
+                graph: &self.structure.graph,
+                children_of: &self.structure.children_of,
+                nodes: &layout.result.nodes,
+                frames: &boxes.frames,
+                outlines,
+                blocks: Some(&boxes.blocks),
+                groups: self.groups,
+                frame_entries: &self.structure.frame_entries,
+                options: self.options,
+                routing: self.routing,
+            },
+            &boxes.ranges,
+            &self.structure.aggregates,
+        )
+    }
+}
+
+// 見えない枠は描く枠のあとに並ぶ。一部共有のずらしは描く枠だけで行う (見えない枠は障害にも入れない)
+fn shift_drawn_outlines(
+    structure: &DirectedStructure,
+    rects: &IndexMap<u32, Rect>,
+    gaps: &IndexMap<u32, f64>,
+    outlines: &mut [Option<Rect>],
+) {
+    let drawn = structure.frames.len();
+    shift_shared_outlines(
+        &structure.boxes.frames[..drawn],
+        &structure.blocks,
+        rects,
+        gaps,
+        &mut outlines[..drawn],
+    );
 }
 
 // 向きつきの経路の finish。finish と同じ形を作り、箱にした枠の outline は内側の箱から順に
 // directed_outline (room と入れ子の広げ) で作る。loose の枠は finish と同じく frame_outline と一部共有のずらし。
-// 線の端と集約の経路は、直したあとの outline で directed_edges が作る
+// 線の向きは、両端を含むいちばん内側の範囲の向き。集約した線だけは、集約点のいる範囲の向き
 fn finish_directed(
-    structure: &DirectedStructure,
-    options: &LayoutOptions,
+    arranged: &DirectedArranged,
     layout: &RangeLayout,
-) -> Result<LayoutDocumentResult, LayoutError> {
+    routing: Routing,
+) -> LayoutDocumentResult {
+    let structure = arranged.structure;
     let result = &layout.result;
     let rooms = &layout.rooms;
     let frames = &structure.boxes.frames;
-    let rects = rects_of(result);
-    let gaps: IndexMap<u32, f64> = result
-        .nodes
-        .iter()
-        .map(|(id, placed)| (*id, placed.gap))
-        .collect();
-    let mut outlines: Vec<Option<Rect>> = frames
-        .iter()
-        .map(|frame| frame_outline(frame, &rects))
-        .collect();
     let ranges = &structure.boxes.ranges;
     let tables = RangeTables::new(ranges);
-    for block in &structure.boxes.blocks.blocks {
-        let Some(range) = tables.range_of_frame(block.frame) else {
-            continue;
-        };
-        let nested: Vec<(usize, Rect)> = tables
-            .nested_frames(frames, range)
-            .into_iter()
-            .filter_map(|frame| outlines[frame].map(|outline| (frame, outline)))
-            .collect();
-        outlines[block.frame] = box_outline(
-            frames,
-            block.frame,
-            &rects,
-            &nested,
-            rooms.get(block.frame).copied().flatten(),
-        );
+    let outlines = arranged.outlines(layout);
+    let rects = rects_of(result);
+    let aggregates = placed_aggregates(structure, &tables, &layout.aggregate_points);
+    let mut edges = placed_edges(&structure.graph, &rects, &routing);
+    for placed in &mut edges {
+        let [source, target] =
+            [placed.edge.source, placed.edge.target].map(|id| ranges.innermost_of(id));
+        placed.direction = Some(ranges.ranges[tables.common(source, target)].direction);
     }
-    // 見えない枠は描く枠のあとに並ぶ。一部共有のずらしは描く枠だけで行う (見えない枠は障害にも入れない)
-    let drawn = structure.frames.len();
-    shift_shared_outlines(
-        &frames[..drawn],
-        &structure.blocks,
-        &rects,
-        &gaps,
-        &mut outlines[..drawn],
-    );
-    let edge_input = EdgeInput {
-        graph: &structure.graph,
-        children_of: &structure.children_of,
-        options,
-        nodes: &result.nodes,
-        outlines: &outlines,
-        ranges,
-        frames,
-        blocks: &structure.boxes.blocks,
-        aggregates: &structure.aggregates,
-        points: &layout.aggregate_points,
-    };
-    let (edges, aggregates) = directed_edges(&edge_input)?;
-    let under_siblings = edges_under_siblings(&edge_input, &edges)?;
+    for (index, aggregate) in aggregates.iter().enumerate() {
+        for &edge in &aggregate.edges {
+            edges[edge].direction = Some(aggregate.inner);
+            edges[edge].aggregate = Some(index);
+        }
+    }
     let node_directions: IndexMap<u32, Direction> = structure
         .graph
         .nodes
         .iter()
         .map(|node| (node.id, structure.ranges.direction_of(node.id)))
         .collect();
-    Ok(LayoutDocumentResult {
+    LayoutDocumentResult {
         graph: structure.graph.clone(),
         frames: frames
             .iter()
@@ -1108,7 +1496,7 @@ fn finish_directed(
             })
             .collect(),
         rects,
-        gaps,
+        gaps: gaps_of(result),
         edges,
         bounds: result.bounds,
         planned_x: result.planned_x.clone(),
@@ -1117,8 +1505,55 @@ fn finish_directed(
         spacing: result.flextree_params.spacing.clone(),
         node_directions,
         aggregates,
-        under_siblings,
-    })
+        routing,
+    }
+}
+
+// 境界に出す形の集約。集約の組と同じ順
+fn placed_aggregates(
+    structure: &DirectedStructure,
+    tables: &RangeTables,
+    points: &[[f64; 2]],
+) -> Vec<PlacedAggregate> {
+    let place = |(aggregate, &point): (&JoinAggregate, &[f64; 2])| PlacedAggregate {
+        key: aggregate.key.clone(),
+        target: aggregate.target,
+        sources: aggregate.sources.clone(),
+        edges: aggregate.edges.clone(),
+        common_parent: aggregate.common_parent,
+        frame: aggregate.frame,
+        inner: tables.tree.ranges[aggregate.point_range].direction,
+        outer: outer_direction(tables, aggregate),
+        point,
+    };
+    structure.aggregates.iter().zip(points).map(place).collect()
+}
+
+// 箱にした枠の矩形を、内側の箱から順に作って outlines に入れる
+fn outline_boxes(
+    boxes: &DirectedBoxes,
+    rects: &IndexMap<u32, Rect>,
+    rooms: &[Option<FrameRoom>],
+    outlines: &mut [Option<Rect>],
+) {
+    let tables = RangeTables::new(&boxes.ranges);
+    for block in &boxes.blocks.blocks {
+        let Some(range) = tables.range_of_frame(block.frame) else {
+            continue;
+        };
+        let nested: Vec<(usize, Rect)> = tables
+            .nested_frames(&boxes.frames, range)
+            .into_iter()
+            .filter_map(|frame| outlines[frame].map(|outline| (frame, outline)))
+            .collect();
+        outlines[block.frame] = box_outline(
+            &boxes.frames,
+            block.frame,
+            rects,
+            &nested,
+            rooms.get(block.frame).copied().flatten(),
+        );
+    }
 }
 
 // Q4-b の採る回 (1 始まり)。scores は回ごとの (入り込みの数, bounds の面積) で、入り込みが 0 の回があればそこで終わる。
@@ -1203,52 +1638,137 @@ fn rects_of(result: &LayoutResult) -> IndexMap<u32, Rect> {
         .collect()
 }
 
-// 採った回の配置から境界の形を作る。枠の outline はその回の矩形から作り、
-// 箱と一部共有する loose の枠だけ交差と分かる形へずらす (E-1)。blocks は枠があるときだけ渡す
-fn finish(
-    graph: VisibleGraph,
-    frames: Vec<Frame>,
-    result: LayoutResult,
-    pass: usize,
-    blocks: Option<&FrameBlocks>,
-) -> LayoutDocumentResult {
-    let rects = rects_of(&result);
-    let gaps: IndexMap<u32, f64> = result
+// 範囲を持たない図の、並べる計算の前から決まっているもの。blocks は枠があるときだけ
+struct PlainArranged<'a> {
+    plain: &'a PlainStructure,
+    blocks: Option<FrameBlocks>,
+    options: &'a LayoutOptions,
+    groups: &'a [GroupDef],
+    routing: &'a RoutingInput,
+}
+
+impl PlainArranged<'_> {
+    // ノードの x の下限を floors にして並べる。返すのは結果と、採ったのが何回目か
+    fn place(
+        &self,
+        max_passes: usize,
+        floors: &Floors<u32>,
+    ) -> Result<(LayoutResult, usize), LayoutError> {
+        let PlainStructure {
+            graph,
+            children_of,
+            frames,
+        } = self.plain;
+        let Some(blocks) = &self.blocks else {
+            // 枠のない文書は旧の流れの 1 回目そのもの (I3。枠が空の ExtraSpacing も旧と同じに渡す)
+            let options = LayoutOptions {
+                extra_spacing: Some(ExtraSpacing {
+                    frames: Vec::new(),
+                    rects: None,
+                }),
+                ..self.options.clone()
+            };
+            return Ok((layout_graph_from(graph, Some(options), floors)?, 1));
+        };
+        let loose: Vec<Frame> = blocks
+            .loose
+            .iter()
+            .filter_map(|&index| frames.get(index).cloned())
+            .collect();
+
+        // PERF(spec): 回ごとの結果を全部持つので、境界の maxPasses が大きいとメモリが回数に比例する。最良の回だけを持てば足りる (G-011)
+        let mut results: Vec<LayoutResult> = Vec::new();
+        let mut scores: Vec<(usize, f64)> = Vec::new();
+        let mut previous: Option<IndexMap<u32, Rect>> = None;
+        // 入り込みの数は、次の回へ進むかと、どの回を採るかを決めるためだけに使う。1 回で終わると決まっていれば数えない
+        let shared = (!loose.is_empty() && max_passes > 1).then(|| SharedMembers::new(frames));
+        for _ in 0..max_passes {
+            // 1 回目は前回の矩形がないので、loose の枠の余白は frame_clearance のぶんだけ見込む (旧の流れの 1 回目と同じ)
+            let spacing = frame_spacing(&loose, previous.as_ref());
+            let mut between = |upper: u32, lower: u32| spacing.between(upper, lower);
+            let result = layout_graph_framed_from(
+                graph,
+                Some(self.options.clone()),
+                Some(&mut between),
+                (children_of, frames, blocks),
+                floors,
+            )?;
+            let rects = rects_of(&result);
+            // 箱の枠には入り込まない見込みだが、数えるときは外さない
+            let intruders = shared
+                .as_ref()
+                .map_or(0, |shared| label_row_intruders(shared, &rects, &result));
+            scores.push((intruders, result.bounds.width * result.bounds.height));
+            results.push(result);
+            if intruders == 0 {
+                break;
+            }
+            previous = Some(rects);
+        }
+        let pass = adopted_pass(&scores);
+        Ok((results.swap_remove(pass - 1), pass))
+    }
+
+    fn outlines(
+        &self,
+        rects: &IndexMap<u32, Rect>,
+        gaps: &IndexMap<u32, f64>,
+    ) -> Vec<Option<Rect>> {
+        let blocks = self.blocks.as_ref();
+        blocks.map_or_else(Vec::new, |blocks| {
+            plain_outlines(&self.plain.frames, blocks, rects, gaps)
+        })
+    }
+
+    fn entries(&self) -> Vec<FrameEntry> {
+        let blocks = self.blocks.as_ref();
+        blocks.map_or_else(Vec::new, |blocks| {
+            plain_entries(self.groups, &self.plain.frames, blocks)
+        })
+    }
+
+    fn scene<'s>(
+        &'s self,
+        result: &'s LayoutResult,
+        outlines: &'s [Option<Rect>],
+        frame_entries: &'s [FrameEntry],
+    ) -> Scene<'s> {
+        Scene::undirected(Arranged {
+            graph: &self.plain.graph,
+            children_of: &self.plain.children_of,
+            nodes: &result.nodes,
+            frames: &self.plain.frames,
+            outlines,
+            blocks: self.blocks.as_ref(),
+            groups: self.groups,
+            frame_entries,
+            options: self.options,
+            routing: self.routing,
+        })
+    }
+}
+
+// 範囲を持たない図の枠の矩形。箱と一部共有する loose の枠だけ交差と分かる形へずらす (E-1)
+fn plain_outlines(
+    frames: &[Frame],
+    blocks: &FrameBlocks,
+    rects: &IndexMap<u32, Rect>,
+    gaps: &IndexMap<u32, f64>,
+) -> Vec<Option<Rect>> {
+    let mut outlines: Vec<Option<Rect>> = frames
+        .iter()
+        .map(|frame| frame_outline(frame, rects))
+        .collect();
+    shift_shared_outlines(frames, blocks, rects, gaps, &mut outlines);
+    outlines
+}
+
+fn gaps_of(result: &LayoutResult) -> IndexMap<u32, f64> {
+    result
         .nodes
         .iter()
         .map(|(id, placed)| (*id, placed.gap))
-        .collect();
-    let mut outlines: Vec<Option<Rect>> = frames
-        .iter()
-        .map(|frame| frame_outline(frame, &rects))
-        .collect();
-    if let Some(blocks) = blocks {
-        shift_shared_outlines(&frames, blocks, &rects, &gaps, &mut outlines);
-    }
-    let frames = frames
-        .into_iter()
-        .zip(outlines)
-        .map(|(frame, outline)| LayoutDocumentFrame {
-            frame,
-            outline,
-            room: None,
-        })
-        .collect();
-    LayoutDocumentResult {
-        graph,
-        frames,
-        rects,
-        gaps,
-        edges: result.edges,
-        bounds: result.bounds,
-        planned_x: result.planned_x,
-        node_size: result.flextree_params.node_size,
-        passes: pass,
-        spacing: result.flextree_params.spacing,
-        node_directions: IndexMap::new(),
-        aggregates: Vec::new(),
-        under_siblings: Vec::new(),
-    }
+        .collect()
 }
 
 // 3 章の「重なる」の許容 (接するだけは数えない)
@@ -1557,6 +2077,7 @@ fn shift_shared_outlines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::layout::layout_graph;
     use crate::types::{LayoutInputEdge, LayoutInputNode};
 
     fn group(id: &str) -> GroupDef {
@@ -1664,7 +2185,7 @@ mod tests {
             keys,
             vec![
                 "graph", "frames", "rects", "gaps", "edges", "bounds", "plannedX", "nodeSize",
-                "passes"
+                "passes", "routing"
             ]
         );
         let frame_keys: Vec<&str> = value["frames"][0]
@@ -1683,6 +2204,84 @@ mod tests {
             },
             back
         );
+    }
+
+    // ノードの矩形だけから作る枠の矩形は、並べたときの矩形と同じ。根が 2 つの枠は、枠の辺から分かれ目の線まで 20、
+    // そこから根まで 20。元の項目を集める枠は、中身の下から枠の下まで 40
+    #[test]
+    fn pipeline_outlines_from_places_are_the_same_as_laid_out() {
+        let doc = share::document(
+            "\
+---
+markdag:
+    relations:
+        join:
+            - 受付 & 審査 --> 片付け
+    groups:
+        flow:
+            boundary: true
+            direction: TB
+        day:
+            boundary: true
+---
+# 計画
+## 当日 %day
+### 受付 %day %flow
+### 審査 %day %flow
+### 食事 %day
+## 片付け
+",
+        );
+        let options = LAYOUT_DEFAULTS;
+        let laid = layout_directed(&doc.input, &doc.groups, &doc.groups_of, &options).unwrap();
+        let boxes = &laid.structure.boxes;
+        let around = |given: &[Option<Rect>]| {
+            outlines_around(
+                &boxes.frames,
+                &boxes.blocks,
+                &boxes.ranges,
+                &laid.structure.aggregates,
+                &laid.result.rects,
+                given,
+                &options,
+            )
+        };
+        let outlines: Vec<Option<Rect>> =
+            laid.result.frames.iter().map(|item| item.outline).collect();
+        assert_eq!(outlines.len(), 2);
+        assert_eq!(around(&[]), outlines);
+
+        let index_of = |key: &str| {
+            let mut frames = boxes.frames.iter();
+            frames.position(|item| item.group.id == key).unwrap()
+        };
+        let edges_of = |index: usize| {
+            let rects = boxes.frames[index]
+                .members
+                .iter()
+                .map(|id| laid.result.rects[id]);
+            let content: Vec<Rect> = rects.collect();
+            let top = content
+                .iter()
+                .map(|rect| rect.y)
+                .fold(f64::INFINITY, f64::min);
+            let bottoms = content.iter().map(|rect| rect.y + rect.height);
+            let bottom = bottoms.fold(f64::NEG_INFINITY, f64::max);
+            let frame = outlines[index].unwrap();
+            [top - frame.y, frame.y + frame.height - bottom]
+        };
+        let flow = index_of("flow");
+        assert_eq!(edges_of(flow)[0], 40.0);
+        assert_eq!(edges_of(index_of("day"))[1], 40.0);
+
+        // 決まっている矩形は作り直さない
+        let moved = Rect {
+            x: -500.0,
+            ..outlines[flow].unwrap()
+        };
+        let mut given = outlines.clone();
+        given[flow] = Some(moved);
+        assert_eq!(around(&given), given);
     }
 
     // 1 つずつ動かした子の並びが、付け替えた graph から作り直した並びと同じ (Markdown の子が先、付け替えた子があと、
@@ -2482,7 +3081,6 @@ mod tests {
                         old.nodes.iter().map(|(id, p)| (*id, p.gap)).collect();
                     assert!(same_bits(&result.rects, &rects), "{name}: rects");
                     assert!(same_bits(&result.gaps, &gaps), "{name}: gaps");
-                    assert!(same_bits(&result.edges, &old.edges), "{name}: edges");
                     assert!(same_bits(&result.bounds, &old.bounds), "{name}: bounds");
                     assert!(
                         same_bits(&result.planned_x, &old.planned_x),
@@ -3462,9 +4060,14 @@ mod tests {
         fn pipeline_share_keeps_frames_inside_the_loose_frame_on_the_left() {
             // レビュー B-2。E-1 の左のずらし (side/2) は、ずらす枠 L に含まれる枠 F の左の辺を越えない所まで。
             // L = l (level 2、side 52) の side/2 は 26、F = f (level 1、side 30) は L と同じ列の試作が左の端なので
-            // L の base より 22 右。ずらしを 26 のままにすると f が l の左へ 4 はみ出す (I10 と同じ向きの崩れ)
+            // L の base より 22 右。ずらしを 26 のままにすると f が l の左へ 4 はみ出す (I10 と同じ向きの崩れ)。
+            // 間隔が狭いと、試作は f を親から離すぶん実装より右へ寄り、この重なりが起きない。広い間隔を渡して列をそろえる
             let doc = document(NESTED_IN_LOOSE);
-            let (result, counts) = run(&doc, None);
+            let options = LayoutOptions {
+                spacing_horizontal: 80.0,
+                ..LAYOUT_DEFAULTS
+            };
+            let (result, counts) = run(&doc, Some(options));
             assert_eq!(counts, FrameBoxCounts { boxed: 3, loose: 1 });
             let b = frame_index(&doc, &result, "b", "要件");
             let l = frame_index(&doc, &result, "l", "実装");
@@ -3617,13 +4220,15 @@ mod tests {
         }
 
         // 1 root / 2 要件 %p / 3 試作 %p %q (4、5、6) / 7 実装 %q (8 は q のメンバーでない、実装の子)。
-        // 実装の右の端を試作の子の列の右の端にそろえる (配置の幅は入力 + 16。実装の入力の幅 = 60 + 16 + spacing_horizontal + 60)。
+        // 箱の枠 p の左の辺は親から 28 離れるので、p の根の 3 は、間隔だけを空ける 7 より 8 + 28 − spacing_horizontal 右に来る。
+        // 実装の右の端を試作の子の列の右の端にそろえる
+        // (配置の幅は入力 + 16。実装の入力の幅 = 60 + 16 + spacing_horizontal + 60 + 3 が右へ寄るぶん)。
         // 8 の左の端は q の frame_outline の右の辺の (spacing_horizontal − 8) 右に来る
         fn narrow_document(spacing_horizontal: f64) -> (LayoutDocumentResult, FrameBoxCounts) {
             let parents: [(u32, u32); 7] = [(1, 2), (1, 3), (3, 4), (3, 5), (3, 6), (1, 7), (7, 8)];
             let width = |id: u32| {
                 if id == 7 {
-                    60.0 + 16.0 + spacing_horizontal + 60.0
+                    60.0 + 16.0 + spacing_horizontal + 60.0 + (8.0 + 28.0 - spacing_horizontal)
                 } else {
                     60.0
                 }

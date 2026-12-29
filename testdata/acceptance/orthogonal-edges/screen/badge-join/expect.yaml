@@ -1,0 +1,14 @@
+kind: 正常
+checks: 合流の元の項目を閉じたときの ×N は、その元の項目のすぐ横に出る
+spec: [ 色、重ね順、数字、強調 ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+    options: { animate: true }
+steps:
+    - press_fold: 設計
+expect:
+    diagnostics: []
+    broken: []
+    badges:
+        - { text: ×2, over: [], near: 設計, distance: <=30 }
+    same_as_fresh: true

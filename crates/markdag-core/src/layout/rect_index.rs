@@ -58,7 +58,7 @@ impl Extent {
     }
 
     // 座標の桁が大きいものと数でないものは、どこを調べるときにも確かめる
-    pub fn or_everywhere(self) -> Extent {
+    fn or_everywhere(self) -> Extent {
         let exact = [self.across, self.down]
             .iter()
             .flatten()

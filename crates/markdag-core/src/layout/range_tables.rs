@@ -47,14 +47,6 @@ impl<'a> RangeTables<'a> {
         self.tree.around(range)
     }
 
-    /// 範囲 inner が、範囲 outer 自身かその内側にあるか
-    pub fn holds(&self, outer: usize, inner: usize) -> bool {
-        // 親の添字が必ず小さければ、outer より小さくなったら外へ出ている
-        self.around(inner)
-            .find(|&at| at == outer || (self.outer_first && at < outer))
-            == Some(outer)
-    }
-
     /// 2 つの範囲を含むいちばん内側の範囲 (親をたどった共通の範囲)
     pub fn common(&self, a: usize, b: usize) -> usize {
         if !self.outer_first {
@@ -90,6 +82,28 @@ impl<'a> RangeTables<'a> {
 
     /// 範囲 range の枠の outline が包む、内側の箱の枠 (frames の添字)
     pub fn nested_frames(&self, frames: &[Frame], range: usize) -> Vec<usize> {
+        nested_frames_of(self.tree, frames, range, |at| self.inner_of(at))
+    }
+
+    /// 範囲 range の中の、描く枠を越えずに着く見えない枠 (frames の添字)
+    pub fn hidden_frames(&self, frames: &[Frame], range: usize) -> Vec<usize> {
+        let mut found = Vec::new();
+        let mut waiting = vec![range];
+        while let Some(at) = waiting.pop() {
+            for inner in self.inner_of(at) {
+                if let Some(frame) = self.tree.ranges[inner].frame
+                    && !frames[frame].drawn()
+                {
+                    found.push(frame);
+                    waiting.push(inner);
+                }
+            }
+        }
+        found
+    }
+
+    // 範囲のすぐ内側の範囲 (昇順)
+    fn inner_of(&self, range: usize) -> impl Iterator<Item = usize> + '_ {
         let inner = self.inner.get_or_init(|| {
             let mut inner: HashMap<usize, Vec<usize>> = HashMap::new();
             for (index, range) in self.tree.ranges.iter().enumerate() {
@@ -99,8 +113,6 @@ impl<'a> RangeTables<'a> {
             }
             inner
         });
-        nested_frames_of(self.tree, frames, range, |at| {
-            inner.get(&at).into_iter().flatten().copied()
-        })
+        inner.get(&range).into_iter().flatten().copied()
     }
 }

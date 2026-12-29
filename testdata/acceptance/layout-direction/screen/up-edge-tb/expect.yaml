@@ -1,5 +1,5 @@
 kind: 正常
-checks: 上へ戻る線 (バック→API) を描くと、バックの上の辺から出て API の下線の中央へ入り、矢じりが付く。線は文字を通らない
+checks: 上へ戻る線 (バック→API) を描くと、バックの下から出て API の下線の中央へ下から入り、矢じりが付く。線は文字を通らない
 combos: [ 3-21 ]
 decisions: [ design.md 7.1 ]
 call:
@@ -18,5 +18,5 @@ expect:
             chain:要件>設計: B>T
             chain:設計>実装: B>T
             chain:実装>公開: B>T
-            depends:バック>API: T>B
+            depends:バック>API: B>B
         line_crosses: { text: [], frame_label: [], badge: [] }

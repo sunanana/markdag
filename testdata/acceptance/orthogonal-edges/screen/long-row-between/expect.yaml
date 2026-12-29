@@ -1,0 +1,10 @@
+kind: 正常
+checks: 間に長い名前の行がある線は、文字の上を通らず、行き先の手前で折り返さず、図の外を回って後ろから入ることもない
+spec: [ 小さい形, モックで起きて直した不具合 6 ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        depends:始める>受け取る: { out: 右, into: 左, into_at: 題, bends: 2 }

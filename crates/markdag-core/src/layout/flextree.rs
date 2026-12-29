@@ -5,10 +5,11 @@
 // 参照でつないだ木 (lExt / rExt / lThr / rThr) と lows の連結リストは arena の Vec と添字で持つ (規則 2.6、A-013)。
 // 原文のうち配置に効かない部分 (hierarchy の height / length、extents、copy、dump、設定の setter) は写さない (台帳 3、5 行、A-155)。
 // extents / maxExtents と height / length / depth は配置の計算も layout.ts も読まないので、写すと dead_code になる。
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use indexmap::IndexMap;
 
+use super::quick_map::QuickSet;
 use crate::types::LayoutError;
 
 /// 配置を終えたノード 1 つ。原文の layout(tree) のあとの FlexNode の data / x / y / xSize / ySize。
@@ -126,7 +127,7 @@ impl FlexTree {
 // 越えない。越えたら閉路があるので誤りにする (閉路があると wrap が終わらない)。幅優先の反復なので、深い木でもスタックを使わない。
 // TODO(port): 原文では到達しない (配置上の親は project が木にして渡す。原文の d3-hierarchy は閉路で再帰が終わらない)
 fn check_acyclic(root: u32, children: &IndexMap<u32, Vec<u32>>) -> Result<(), LayoutError> {
-    let ids: HashSet<u32> = std::iter::once(root)
+    let ids: QuickSet<u32> = std::iter::once(root)
         .chain(children.keys().copied())
         .chain(children.values().flatten().copied())
         .collect();

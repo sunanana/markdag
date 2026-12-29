@@ -18,8 +18,9 @@ use markdag_core::diff::visible::visible_diff;
 use markdag_core::edit::{edit_source, inspect_node};
 use markdag_core::layout::frames::{Frame, compute_frames};
 use markdag_core::layout::layout::LayoutOptions;
-use markdag_core::layout::pipeline::layout_document;
+use markdag_core::layout::pipeline::{layout_document_with_routing, route_document};
 use markdag_core::layout::project::{VisibleGraph, project};
+use markdag_core::layout::routing::RoutingInput;
 use markdag_core::model::model::{ModelOptions, build_model};
 use markdag_core::model::schema::check_frontmatter;
 use markdag_core::model::tags::{suggest_tag_keys, suggest_tag_values};
@@ -31,7 +32,7 @@ use markdag_core::standalone::{
 };
 use markdag_core::types::{
     EditOp, GraphModel, GroupDef, HookSpec, LayoutError, LayoutInput, NodeTarget, OutlineNode,
-    ParsedDocument, TagKeyDef, TaskIcons, TaskMark, TaskState,
+    ParsedDocument, Rect, TagKeyDef, TaskIcons, TaskMark, TaskState,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -295,6 +296,26 @@ struct LayoutDocumentInput {
     groups_of: IndexMap<u32, Vec<String>>,
     options: Option<LayoutOptions>,
     max_passes: Option<usize>,
+    // measured、extraLines、hiddenRoot (どれも省ける)
+    #[serde(flatten)]
+    routing: RoutingInput,
+}
+
+// rects はノードの矩形 (差し替えたあとの場所)。outlines は配置の結果の frames と同じ並びで、省けば rects のまわりに作る
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteDocumentInput {
+    input: LayoutInput,
+    groups: Vec<GroupDef>,
+    #[serde(with = "markdag_core::model::util::pairs")]
+    groups_of: IndexMap<u32, Vec<String>>,
+    #[serde(with = "markdag_core::model::util::pairs")]
+    rects: IndexMap<u32, Rect>,
+    outlines: Option<Vec<Option<Rect>>>,
+    options: Option<LayoutOptions>,
+    // measured、extraLines、hiddenRoot (どれも省ける)
+    #[serde(flatten)]
+    routing: RoutingInput,
 }
 
 #[derive(Deserialize)]
@@ -457,7 +478,31 @@ export_json!(
     mdag_layout_document,
     LayoutDocumentInput,
     |input: LayoutDocumentInput| {
-        Ok(layout_document(&input.input, &input.groups, &input.groups_of, input.options, input.max_passes)?)
+        Ok(layout_document_with_routing(
+            &input.input,
+            &input.groups,
+            &input.groups_of,
+            input.options,
+            input.max_passes,
+            &input.routing,
+        )?)
+    }
+);
+
+export_json!(
+    /// 並べ終えた矩形をそのまま使い、線の道筋だけを求める (中核の crate の route_document)
+    mdag_route_document,
+    RouteDocumentInput,
+    |input: RouteDocumentInput| {
+        Ok(route_document(
+            &input.input,
+            &input.groups,
+            &input.groups_of,
+            &input.rects,
+            &input.outlines.unwrap_or_default(),
+            input.options,
+            &input.routing,
+        )?)
     }
 );
 

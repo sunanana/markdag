@@ -12,6 +12,8 @@ export interface LayoutOptions {
     paddingX: number;
     spacingHorizontal: number;
     spacingVertical: number;
+    // 上から下の親子の間隔。集約点を置く側に取る幅も、この値から決まる。書かなければ spacingHorizontal の半分
+    spacingDepthDown?: number;
     lineWidth: (depth: number) => number;
     // 図全体の並べ方の向き (モデルの direction)。書いていない図では渡さない (境界の JSON に欄が出ず、左から右の配置のまま)
     direction?: Direction;
@@ -24,8 +26,9 @@ const LINE_WIDTH = { base: 1, scale: 3 };
 // Rust の計算とビットまで同じ値になるよう、2^depth で scale を割ってから base に足す
 export const LAYOUT_DEFAULTS: LayoutOptions = {
     paddingX: 8,
-    spacingHorizontal: 80,
+    spacingHorizontal: 52,
     spacingVertical: 5,
+    spacingDepthDown: 40,
     lineWidth: (depth) => LINE_WIDTH.base + LINE_WIDTH.scale / 2 ** depth,
 };
 
@@ -38,17 +41,13 @@ export interface Rect {
 
 export interface PlacedEdge {
     edge: VisibleEdge;
-    // 線の端。LR の線は始点の下線の右端と、終点の下線の左端。TB の線は始点の下線の中央と、終点の上の辺の中央。
-    // 集約した線の target は行き先の入る点。上へ戻る線は始点の上の辺の中央から出て終点の下線の中央へ入り、
-    // 後ろへ戻る線は下線の左端から出て右端へ入り、兄弟の右の外を回る線は下線の右端で出入りする
+    // 描く線の両端 (routing の、この線の点の最初と最後)。描かない線では、始点の矩形の右下の角と、行き先の矩形の左下の角
     source: [number, number];
     target: [number, number];
     // 配置上の親子を結ぶ線かどうか
     /** @internal */
     isLayoutLink: boolean;
-    // 経路を自前で決める方式が返す中継点 (始点と終点を含む)。ない場合は、始点と終点を 1 本の曲線で結ぶ。
-    // 集約した線では始点から集約点を経て行き先の入る点まで。兄弟の親から親を含まない枠 (兄弟だけを囲み、外と違う向き) の
-    // メンバーへ入る木の線では [出る点, 入口, 角, 入る点] で、終点は枠の向きの辺 (上から下は上の辺の中央、左から右は左の辺の下の端)
+    // 描く線の点の全部 (始点と終点を含む。縦と横だけで折れる)。描かない線には欄がない
     points?: Array<[number, number]>;
     // 線の向き (両端を含むいちばん内側の範囲の向き。集約した線は集約点のいる範囲の向き)。向きつきの経路の図だけ
     direction?: Direction;
@@ -72,36 +71,125 @@ export interface PlacedAggregate {
     // 集約点から行き先への 1 本の向き
     outer: Direction;
     point: [number, number];
-    // 集約点から行き先の入る点まで (両端を含む)。向きが同じか枠がなければ 2 点、違えば枠の外を通る 4 点。
-    // 行き先の兄弟を回るときは途中の点が増える (途中の点は通り道の目安で、描く線の形は描く側が決める)
-    route: Array<[number, number]>;
 }
 
-// 兄弟か、別の枠の見出しの下を回る線と、線の間にいるノード (上から下の範囲の中)。描く側がこのノードの下線の下に通り道を置く
-export interface EdgeUnderSiblings {
-    // DocumentLayout.edges の添字
-    edge: number;
-    // 始点の兄弟と、終点の兄弟。間の内側の枠の見出しに線が当たるときは、その見出しも入る
-    source: number[];
-    target: number[];
-    // 下を渡る別の枠の見出し (始点から終点への順)。空なら欄がない
-    headings?: UnderHeading[];
-}
-
-// 線が下を渡る、別の枠の見出しの列。列のすぐ下をふさぐ内側の枠の見出しも入る
-export interface UnderHeading {
-    row: number[];
-    // 横に渡る範囲の、左の端と右の端のノード
-    across: number[];
-}
-
-// 枠を広げた量。足さない側は欄がない。right と bottom は集約点の場所、
-// top と left は親を含まない箱へ入る線を並べる帯の幅 (メンバーの矩形の端から入口の側の辺まで)
+// 枠を広げた量。足さない側は欄がない。right と bottom は、集約点を置く場所と、そこから出る線を行き先の高さまで寄せる場所、
+// top と left は、親を含まない箱へ入る線が枠の中で分かれる帯の幅 (メンバーの矩形の端から入口の側の辺まで)
 export interface FrameRoom {
     right?: number;
     bottom?: number;
     top?: number;
     left?: number;
+}
+
+// ---- 線の道筋の計算に渡す値 ----
+
+// ノードの題の 1 行目の場所。middle は箱の上の辺から 1 行目の真ん中まで、right は箱の左の辺から題の右端まで
+export interface MeasuredTitle {
+    middle: number;
+    right: number;
+    // 詳細をノードの中に開いているか
+    open: boolean;
+    // 下線がなく、箱で囲むノードか (消えたノード)
+    boxed?: boolean;
+}
+
+// 描く側が測った値。ないノードとグループは、Rust の既定で扱う
+export interface Measured {
+    // ノードの番号ごと
+    titles?: ReadonlyMap<number, MeasuredTitle>;
+    // groups の並びの番号ごとの、枠のラベルの幅 (ロゴを含む)
+    labels?: ReadonlyMap<number, number>;
+}
+
+// ノードの配置には入れず、道筋だけを求める線
+export interface ExtraLine {
+    source: number;
+    target: number;
+    kind: VisibleEdge['kind'];
+    // 描く側が線を見分けるキー
+    key: string;
+}
+
+// ---- 線の道筋の計算の結果 ----
+
+// 枠の指し方。group は groups の並びの番号、member はその枠のメンバーのうち、配置に渡した番号がいちばん小さいノード。
+// 同じグループでも、メンバーが離れていれば枠が 2 つ以上になるので、2 つで指す
+export interface FramePlace {
+    group: number;
+    member: number;
+}
+
+// 線分や点が、どの物のどの辺と一緒に動くか。join は joins の添字、middle は辺と辺の真ん中、title は題の 1 行目の高さ
+export interface RouteAnchor {
+    on: { node: number } | { frame: FramePlace } | { join: number };
+    side: 'left' | 'right' | 'top' | 'bottom' | 'middle' | 'title';
+}
+
+// 線 1 本の道筋。edge、ghost、extra は、どれか 1 つだけが入る
+export interface RoutedLine {
+    // DocumentLayout.edges の添字
+    edge?: number;
+    // 残像へ入る線の、GhostLayout.ghostEdges の添字
+    ghost?: number;
+    // 渡した extraLines の添字
+    extra?: number;
+    // 始点から行き先まで、角を丸める前の点。隣り合う 2 点は x か y が同じ
+    points: Array<[number, number]>;
+    // 集約に入る線の、集約点が points の何番目か
+    joinAt?: number;
+    // ツリーの線の、色を親から子へ変える所 (線分の番号と、その線分の始まりからの長さ)
+    split?: { segment: number; length: number };
+    // 重ねてよい線のまとまり。同じかどうかだけを見る番号
+    bundle: number;
+    // 行き先に三角があるか
+    arrow: boolean;
+    // 進む向きと逆へ戻る線か
+    back: boolean;
+    // ノードや枠をよけるのをあきらめた線か
+    forced: boolean;
+    // 線分ごとの、動かないほうの座標が一緒に動く相手。決められなければ null
+    anchors: Array<RouteAnchor | null>;
+    // 両端の [x, y] が一緒に動く相手
+    startAnchors: [RouteAnchor | null, RouteAnchor | null];
+    endAnchors: [RouteAnchor | null, RouteAnchor | null];
+}
+
+// 線を集める点。linesIn と linesOut は lines の添字、aggregates は DocumentLayout.aggregates の添字
+export interface RoutedJoin {
+    point: [number, number];
+    xAnchor: RouteAnchor | null;
+    yAnchor: RouteAnchor | null;
+    linesIn: number[];
+    linesOut: number[];
+    aggregates: number[];
+}
+
+// 向きを書いた、配置上の親を含まない枠
+export interface FrameEntry extends FramePlace {
+    // 根の配置上の親
+    parent: number;
+    // 枠のいちばん上のノードたち (兄弟の並びの順)
+    roots: number[];
+    // 枠の中の向きと、枠のすぐ外の向き
+    direction: Direction;
+    outerDirection: Direction;
+    // 枠の線が見えるか
+    drawn: boolean;
+}
+
+export interface Routing {
+    // 描く線だけ
+    lines: RoutedLine[];
+    joins: RoutedJoin[];
+    // ドキュメントの順
+    frameEntries: FrameEntry[];
+    // ふつうの場所から動かす枠のラベルだけ。dx は枠の左の辺からの差
+    labelShifts: Array<FramePlace & { dx: number }>;
+    // 線を含めた図の範囲。枠のラベルの行は含まない
+    bounds: Rect;
+    // 計算の数え。描く側は読まない
+    stats: { forced: number; overBudget: number; tight: number; pushed: number; widened: number; hitLimit: boolean };
 }
 
 // layoutDocument の結果。枠は配置の後の矩形 (outline) つき
@@ -122,12 +210,12 @@ export interface DocumentLayout {
     nodeDirections: Map<number, Direction>;
     // 集約。集約のない図では空
     aggregates: PlacedAggregate[];
-    // 兄弟か、別の枠の見出しの下を回る線。そういう線のない図では空
-    underSiblings: EdgeUnderSiblings[];
+    // 線の道筋と、枠の入口
+    routing: Routing;
 }
 
-// 境界の JSON の形。nodeDirections、aggregates、underSiblings は空なら欄がない
-interface RawDocumentLayout extends Omit<DocumentLayout, 'graph' | 'rects' | 'gaps' | 'plannedX' | 'nodeSize' | 'nodeDirections' | 'aggregates' | 'underSiblings'> {
+// 境界の JSON の形。nodeDirections と aggregates は空なら欄がない
+interface RawDocumentLayout extends Omit<DocumentLayout, 'graph' | 'rects' | 'gaps' | 'plannedX' | 'nodeSize' | 'nodeDirections' | 'aggregates'> {
     graph: RawVisibleGraph;
     rects: Array<[number, Rect]>;
     gaps: Array<[number, number]>;
@@ -135,26 +223,40 @@ interface RawDocumentLayout extends Omit<DocumentLayout, 'graph' | 'rects' | 'ga
     nodeSize: Array<[number, [number, number]]>;
     nodeDirections?: Array<[number, Direction]>;
     aggregates?: PlacedAggregate[];
-    underSiblings?: EdgeUnderSiblings[];
+}
+
+type LayoutModel = Pick<GraphModel, 'groups' | 'groupsOf'>;
+
+interface LayoutRequest {
+    direction?: Direction;
+    hasHiddenRoot?: boolean;
+    measured?: Measured;
+    extraLines?: readonly ExtraLine[];
+}
+
+// 配置と道筋の計算の、どちらの入口にも渡す欄
+function requestOf(input: LayoutInput, model: LayoutModel, { direction, hasHiddenRoot, measured, extraLines }: LayoutRequest): object {
+    const { paddingX, spacingHorizontal, spacingVertical, spacingDepthDown } = LAYOUT_DEFAULTS;
+    const hiddenRoot = hasHiddenRoot ? input.nodes[0]?.id : undefined;
+    const lineWidth = hasHiddenRoot ? { ...LINE_WIDTH, scale: LINE_WIDTH.scale * 2 } : LINE_WIDTH;
+    return {
+        input,
+        groups: model.groups,
+        groupsOf: [...model.groupsOf],
+        options: { paddingX, spacingHorizontal, spacingVertical, lineWidth, ...(spacingDepthDown === undefined ? {} : { spacingDepthDown }), ...(direction === undefined ? {} : { direction }) },
+        ...(measured === undefined ? {} : { measured: { titles: [...(measured.titles ?? [])], labels: [...(measured.labels ?? [])] } }),
+        ...(extraLines === undefined ? {} : { extraLines }),
+        ...(hiddenRoot === undefined ? {} : { hiddenRoot }),
+    };
 }
 
 // 射影から配置までを 1 回の呼び出しで行う (view の配置)。間隔は配置の既定値 (LAYOUT_DEFAULTS) で、枠の余白は Rust の中で前回の配置から求める。
 // 配置に失敗したとき (横位置の制約に閉路があるなど) は、Rust の LayoutError の文面の MarkdagError を投げる。
-// hasHiddenRoot は、先頭のノードが、最上位にいくつも並べるための描かない根のとき。深さが 1 つ増えるので、線の太さをその子から数えた深さで決めさせる
-export function layoutDocument(
-    input: LayoutInput,
-    model: Pick<GraphModel, 'groups' | 'groupsOf'>,
-    options: { direction?: Direction; hasHiddenRoot?: boolean } = {},
-): DocumentLayout {
-    const { paddingX, spacingHorizontal, spacingVertical } = LAYOUT_DEFAULTS;
-    const lineWidth = options.hasHiddenRoot ? { ...LINE_WIDTH, scale: LINE_WIDTH.scale * 2 } : LINE_WIDTH;
-    const raw = callJson<RawDocumentLayout>('layout_document', {
-        input,
-        groups: model.groups,
-        groupsOf: [...model.groupsOf],
-        options: { paddingX, spacingHorizontal, spacingVertical, lineWidth, ...(options.direction === undefined ? {} : { direction: options.direction }) },
-        maxPasses: null,
-    });
+// hasHiddenRoot は、先頭のノードが、最上位にいくつも並べるための描かない根のとき。深さが 1 つ増えるので、線の太さをその子から数えた深さで決めさせる。
+// extraLines はノードと枠の矩形を変えない。measured は線の道筋のほかに、線が着けない行き先を右へ送るかの調べに使うので、
+// 題の高さによっては行き先の場所が変わる
+export function layoutDocument(input: LayoutInput, model: LayoutModel, options: LayoutRequest = {}): DocumentLayout {
+    const raw = callJson<RawDocumentLayout>('layout_document', { ...requestOf(input, model, options), maxPasses: null });
     return {
         ...raw,
         graph: visibleGraphOf(raw.graph),
@@ -164,16 +266,25 @@ export function layoutDocument(
         nodeSize: new Map(raw.nodeSize),
         nodeDirections: new Map(raw.nodeDirections ?? []),
         aggregates: raw.aggregates ?? [],
-        underSiblings: raw.underSiblings ?? [],
     };
+}
+
+// 並べ終えたノードの矩形をそのまま使い、線の道筋だけを求める (配置を外の関数に任せた図)。行き先を先の列へ送る計算と、列の間を広げる計算はしない。
+// RoutedLine の edge は、同じ入力の射影 (project) の edges の添字になる。枠は、いつもの余白で rects のまわりに作る
+export function routeDocument(input: LayoutInput, model: LayoutModel, rects: ReadonlyMap<number, Rect>, options: LayoutRequest = {}): Routing {
+    return callJson<Routing>('route_document', { ...requestOf(input, model, options), rects: [...rects] });
 }
 
 // ---- JS に写しを残す関数 (描画とアニメーションの毎コマで使うので wasm を呼ばない。Rust の bounds_of と同じ) ----
 
-export function boundsOf(rects: Rect[]): Rect {
-    const x1 = Math.min(...rects.map((rect) => rect.x));
-    const y1 = Math.min(...rects.map((rect) => rect.y));
-    const x2 = Math.max(...rects.map((rect) => rect.x + rect.width));
-    const y2 = Math.max(...rects.map((rect) => rect.y + rect.height));
+export function boundsOf(rects: Iterable<Rect>): Rect {
+    let [x1, y1, x2, y2] = [Infinity, Infinity, -Infinity, -Infinity];
+    // 線の点まで数えると数十万になるので、Math.min の引数に並べない (数に限りがある)
+    for (const { x, y, width, height } of rects) {
+        x1 = Math.min(x1, x);
+        y1 = Math.min(y1, y);
+        x2 = Math.max(x2, x + width);
+        y2 = Math.max(y2, y + height);
+    }
     return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
 }

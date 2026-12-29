@@ -1,0 +1,16 @@
+kind: 正常
+checks: 2 重の枠へ入る線の分かれ目は、外側の枠より左に立つ (外側の辺と内側の辺の間に立たない)
+spec: [ 小さい形, モックで起きて直した不具合 4 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        tree:同じ集合、見出しごと>設計: { out: 右, out_at: 下線, into: 左, into_at: 下線, split: ">=44", bends: 2 }
+        tree:同じ集合、見出しごと>実装:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            frames: []

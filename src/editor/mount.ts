@@ -433,7 +433,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             toFigure: (clientX, clientY) => view.clientSpace().point(clientX, clientY),
             figureSize: () => view.clientSpace(),
             nodeRects: () => view.nodeRects(),
-            nodeDirection: (id) => view.nodeDirection(id),
+            linkDraft: (sources, end) => view.linkDraft(sources, end),
             moveSource,
             canDropOn: (source, id) => isDropCandidate(view.getDocument()?.parsed.nodes ?? [], source.id, id),
             showDropTarget: (id) => view.setDropTarget(id),

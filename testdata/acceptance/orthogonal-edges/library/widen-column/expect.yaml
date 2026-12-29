@@ -1,0 +1,12 @@
+kind: 正常
+checks: 1 つの行き先に 14 本の矢印が集まる図。列の間が広がり、縦の線は 10px ずつ空く
+spec: [ 試作で新しく決めた形, 配置の決まり ]
+decisions: [ poc-gap-many-wide.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    columns:
+        集まる所: { min_gap: ">=10" }
+    gaps: { 項目 01 → 集まる所: ">52" }

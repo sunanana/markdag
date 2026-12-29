@@ -1,0 +1,12 @@
+kind: 正常
+checks: 矢印の手前に 12px より小さい段ができるときは、矢印の入る高さのほうを合わせて、まっすぐ入れる
+spec: [ 出る所と入る所, モックで起きて直した不具合 8 ]
+decisions: [ poc-step-none.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        chain:企画>設計: { out: 右, into: 左, bends: 0 }
+        chain:設計>実装: { out: 右, into: 左, bends: 0 }

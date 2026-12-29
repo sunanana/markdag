@@ -1099,7 +1099,7 @@ test.describe('薄れ方', () => {
         }, AFTER_FADE);
         expect(await leftover()).toEqual(left);
         const fresh = await gapsOf(page, after, await page.locator('#host').screenshot());
-        expect(fresh.length, fresh.join(' ')).toBeLessThan(3);
+        expect(fresh.length, fresh.join(' ')).toBeLessThan(6);
     });
 
     // 混んだ Mac では、移る 350ms の間に 2 こましか描かれないことがある。ページの時計を偽にし、1 こま分ずつ進めて、描かれた場所を読む

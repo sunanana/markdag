@@ -1,0 +1,22 @@
+kind: 正常
+checks: 何本かが重なっている所を押すと、いちばん上に描いた 1 本だけが選ばれる。枝分かれした先を押すと、その 1 本が選ばれる
+spec: [ 動き、編集、選択 ]
+decisions: [ poc-pick-top.png ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+steps:
+    - press_line: "chain:設計>実装"
+      part: shared
+      expect:
+          selected:
+              lines: [ "depends:設計>案内" ]
+              has_mark: true
+    - press_ground: true
+    - press_line: "depends:設計>公開"
+      part: own
+      expect:
+          selected:
+              lines: [ "depends:設計>公開" ]
+              has_mark: true
+expect:
+    diagnostics: []

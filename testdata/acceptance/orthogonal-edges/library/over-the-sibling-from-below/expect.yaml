@@ -1,0 +1,13 @@
+kind: 正常
+checks: 下から来る線は、上がって同じ間へ入る。上から来る線は、枠の下を回らない
+spec: [ 出る所と入る所 ]
+decisions: [ U29, U33 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        depends:要件>バック: { into: 左, into_at: 題, under_target: false }
+        depends:調査>バック: { into: 左, into_at: 題, under_target: true }
+    gaps: { フロント → バック: 19, バック → 監視: 5 }

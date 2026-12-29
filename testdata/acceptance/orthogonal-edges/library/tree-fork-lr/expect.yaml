@@ -1,0 +1,13 @@
+kind: 正常
+checks: 横の図で、子 3 つへの分かれ目の線は 1 本。子の左の端から 12px に立ち、そこまでが親の色。2 行の子も同じ
+spec: [ 線の決まり / 形, 色, モックで起きて直した不具合 2 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        tree:画面>一覧: { out: 右, out_at: 下線, into: 左, into_at: 下線, split: 12, own_from: 12 }
+        tree:画面>登録: { out: 右, out_at: 下線, into: 左, into_at: 下線, split: 12, own_from: 12 }
+        tree:画面>検索: { out: 右, out_at: 下線, into: 左, into_at: 下線, split: 12, own_from: 12 }
+    gaps: { 画面 → 一覧: 52 }

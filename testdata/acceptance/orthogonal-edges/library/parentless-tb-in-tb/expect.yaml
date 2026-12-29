@@ -1,0 +1,30 @@
+kind: 正常
+checks: 縦の図の中の、縦向きを書いた枠。枠の上の辺を 1 か所で横切り、枠の辺から 20px に立てた横の線から、20px 下の子へ入る
+spec: [ 枠との関係, モックで起きて直した不具合 5 ]
+decisions: [ U18 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        tree:設計>画面:
+            out: 下
+            out_at: 中央
+            into: 上
+            into_at: 中央
+            split: 20
+            frames: [ side 上 ]
+            margins:
+                side: { 上: 20 }
+        tree:設計>API:
+            out: 下
+            out_at: 中央
+            into: 上
+            into_at: 中央
+            split: 20
+            frames: [ side 上 ]
+            margins:
+                side: { 上: 20 }
+    frames:
+        side: { top: 40 }

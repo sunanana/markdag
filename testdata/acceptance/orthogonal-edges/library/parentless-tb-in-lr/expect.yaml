@@ -1,0 +1,35 @@
+kind: 正常
+checks: 横の親から縦の枠へ。枠の左の辺を 1 か所で横切り、子の並びの上に立てた横の線から、それぞれの子の上へ下りる。枠の外の子へは、枠の外の縦の線から行く
+spec: [ 小さい形, 枠との関係, モックで起きて直した不具合 5 ]
+decisions: [ G8 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        tree:設計>画面:
+            out: 右
+            out_at: 下線
+            into: 上
+            into_at: 中央
+            split: 20
+            frames: [ side 左 ]
+            margins:
+                side: { 上: 20 }
+        tree:設計>API:
+            out: 右
+            into: 上
+            into_at: 中央
+            split: 20
+            frames: [ side 左 ]
+            margins:
+                side: { 上: 20 }
+        tree:設計>DB:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 下線
+            frames: []
+    frames:
+        side: { top: 40 }

@@ -222,9 +222,10 @@ test('合流の丸は、枝を閉じて開き直しても、線と縁取りに�
             { data: shot.toString('base64'), dot, size },
         );
     };
-    // 丸を大きく見る
+    // 図の全部が見える所から、丸を大きく見る
     await page.evaluate(() => {
         const { view } = (window as unknown as OrderWindow).main;
+        view.fit();
         const { x, y } = document.querySelector('#host .mdag-aggregate-point')!.getBoundingClientRect();
         view.zoomBy(6 / view.getTransform().k, { x, y });
     });

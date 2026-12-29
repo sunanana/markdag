@@ -3,11 +3,12 @@
 // SVG の中の要素を動かすと、WebKit は動きのある間ずっと線の層を描き直す。動くのは SVG を包む div の透け具合だけにする:
 // 流れる破線は、破線を少しずつずらした絵を何枚か重ねて順に見せ、消した線は、まとめて 1 つの div で明滅させる
 import type { VisibleDiff } from '../../diff/diff';
-import { LAYOUT_DEFAULTS, type PlacedAggregate, type PlacedEdge, type Rect } from '../../layout/layout';
+import { LAYOUT_DEFAULTS, type ExtraLine, type PlacedAggregate, type PlacedEdge, type Rect } from '../../layout/layout';
 import type { Direction } from '../../model/model';
+import type { Point } from '../edges/polyline';
 import { arrowMarker, placeAfter, svgElement } from '../svg';
-import { type Curve, curveBetween, curveD, outsideOf, type Point } from './curves';
 import { idOf } from './ghosts';
+import { dashStarts, linkBetween, reachingBoxes, shapeThrough, type LineShape } from './links';
 import type { ViewDiff } from './prepare';
 
 // 図の線の印。added は全部が足したもの。changed は、まとまった関係の一部だけが変わったか、種類だけが変わったもの
@@ -26,18 +27,18 @@ export interface LineLayout {
     aggregates: readonly PlacedAggregate[];
     // 残像へ入る木の線
     ghostEdges: readonly DrawnEdge[];
+    // 消した線のうち、同じ両端を結ぶ線が図にないもの
+    gone: readonly ExtraLine[];
     // 今の配置に場所のあるノードと残像
     isPlaced: (id: number) => boolean;
 }
 
 // 1 コマ分の場所。id は残像なら負の数
 export interface LinePlaces {
-    // 図の線と残像へ入る線の形と、その両端
-    shapeOf: (key: string) => { d: string; from: Point; to: Point } | undefined;
+    // 図の線、残像へ入る線、消した線の形
+    shapeOf: (key: string) => LineShape | undefined;
+    // ノードのいる範囲の向き
     directionOf: (id: number) => Direction;
-    // ノードのいる範囲の向きで、線が出る点と入る点
-    exitOf: (id: number) => Point | null;
-    entryOf: (id: number) => Point | null;
     boxOf: (id: number) => Rect | null;
 }
 
@@ -68,19 +69,15 @@ interface Line {
 // 箱の外側に引く枠までの幅。線は枠の外で切る
 const BOX_MARGIN = 3;
 
+// 流れる線の絵ごとの、破線のずれ (参照する側が付け、線の側が足す)
+const FLOW = '--mdag-flow';
 // 流れる破線の絵の枚数。破線の 1 周期 (14px) を、この枚数で送る。CSS の、絵を順に見せる動きの割合と、破線の長さも同じ数で書いてある
 const FLOW_FRAMES = 7;
 const DASH_PERIOD = 14;
+// 種類ごとの、破線の 1 周期 (CSS の stroke-dasharray の和)。終わりで重なる線の、破線をそろえるのに使う
+const PERIODS: Partial<Record<Role, number>> = { flow: DASH_PERIOD, relation: 5.1 };
 
-const grown = ({ x, y, width, height }: Rect, by: number): Rect => ({ x: x - by, y: y - by, width: width + by * 2, height: height + by * 2 });
 const centerOf = ({ x, y, width, height }: Rect): Point => [x + width / 2, y + height / 2];
-
-// 残像には下線がないので、下線の端に付く線は、箱の枠まで横に伸ばす
-const besideFrame = ([x, y]: Point, box: Rect | null): Point => {
-    if (box === null) return [x, y];
-    const [left, right] = [box.x - BOX_MARGIN, box.x + box.width + BOX_MARGIN];
-    return [x < left ? left : Math.min(x, right), y];
-};
 
 const layer = (className: string): HTMLDivElement => {
     const element = document.createElement('div');
@@ -94,8 +91,11 @@ const roleGroup = (role: Role): SVGGElement => {
     return group;
 };
 
-// 残像の中央から今の箱の中央への経路
-export const movePath = (from: Rect, fromDirection: Direction, to: Rect, toDirection: Direction): Curve => curveBetween(centerOf(from), fromDirection, centerOf(to), toDirection);
+// 残像の中央から今の箱の中央への経路。描く線と同じ所を通る。箱が重なっていて線を引かないときも、横と縦だけで進む
+export function movePath(from: Rect, to: Rect, direction: Direction): Point[] {
+    const [start, end] = [centerOf(from), centerOf(to)];
+    return linkBetween(from, to, direction, BOX_MARGIN)?.path ?? [start, [end[0], start[1]], end];
+}
 
 export class DiffLines {
     readonly element: HTMLDivElement;
@@ -168,6 +168,20 @@ export class DiffLines {
         this.blinking.style.display = last.has('relation') ? '' : 'none';
     }
 
+    // 図から消した線の両端。配置の前に、道筋を求める線として渡す。isPlaced は、見えているノードか出している残像か
+    goneIn(seen: VisibleDiff, isPlaced: (id: number) => boolean): ExtraLine[] {
+        const found = new Map<string, ExtraLine>();
+        for (const { status, index, source, target } of seen.relations) {
+            if (status !== 'removed') continue;
+            const [from, to] = [idOf(source), idOf(target)];
+            if (!isPlaced(from) || !isPlaced(to)) continue;
+            const key = `removed:${from}>${to}`;
+            const kind = this.diff.diff.relations.removed[index]?.kind ?? 'depends';
+            if (!found.has(key)) found.set(key, { key, kind, source: from, target: to });
+        }
+        return [...found.values()];
+    }
+
     // 図の線 (か集約した 1 本) に付ける目印
     markOf(key: string): EdgeMark | undefined {
         return this.marks.get(key);
@@ -191,13 +205,19 @@ export class DiffLines {
             if (!settled) frame.remove();
             else if (frame.parentNode === null) this.flowing.append(frame);
         }
-        for (const line of this.lines) {
-            const element = this.elements.get(line.key);
-            const d = this.shapeOf(line, places);
-            if (!element) continue;
-            element.style.display = d === undefined ? 'none' : '';
-            if (d !== undefined) element.setAttribute('d', d);
-        }
+        const shapes = this.lines.map((line) => this.shapeOf(line, places));
+        const starts = dashStarts(this.lines.map(({ role }, index) => ({ kind: role, period: PERIODS[role], shape: shapes[index] })));
+        this.lines.forEach(({ key, role }, index) => {
+            const element = this.elements.get(key);
+            const shape = shapes[index];
+            if (!element) return;
+            element.style.display = shape === undefined ? 'none' : '';
+            if (shape !== undefined) element.setAttribute('d', shape.d);
+            const start = starts[index];
+            // 流れる線は、参照する側の絵が渡すずれを足す
+            const offset = !start ? null : role === 'flow' ? `calc(${start}px + var(${FLOW}, 0px))` : `${start}px`;
+            element.style.setProperty('stroke-dashoffset', offset);
+        });
     }
 
     // countOf は、図の線に付いている数の字。その場所が決まったあとに呼ぶ
@@ -218,22 +238,16 @@ export class DiffLines {
         this.element.remove();
     }
 
-    private shapeOf({ key, role, source, target }: Line, { shapeOf, directionOf, exitOf, entryOf, boxOf }: LinePlaces): string | undefined {
-        const directions = [directionOf(source), directionOf(target)] as const;
-        const ghostBox = (id: number): Rect | null => (id < 0 ? boxOf(id) : null);
+    private shapeOf({ key, role, source, target }: Line, { shapeOf, directionOf, boxOf }: LinePlaces): LineShape | undefined {
         if (role === 'move') {
             const [from, to] = [boxOf(source), boxOf(target)];
-            if (!from || !to) return undefined;
-            const outside = outsideOf(movePath(from, directions[0], to, directions[1]), grown(from, BOX_MARGIN), grown(to, BOX_MARGIN));
-            return outside ? curveD(outside) : undefined;
-        }
-        if (role === 'relation') {
-            const [from, to] = [exitOf(source), entryOf(target)];
-            return from && to ? curveD(curveBetween(besideFrame(from, ghostBox(source)), directions[0], besideFrame(to, ghostBox(target)), directions[1])) : undefined;
+            const link = from && to && linkBetween(from, to, directionOf(target), BOX_MARGIN);
+            return link ? shapeThrough(link.line) : undefined;
         }
         const shape = shapeOf(key);
-        if (role === 'flow' || !shape) return shape?.d;
-        return `M${besideFrame(shape.from, ghostBox(source)).join()}L${shape.d.slice(1)}L${besideFrame(shape.to, ghostBox(target)).join()}`;
+        if (role === 'flow') return shape;
+        const ghostBox = (id: number): Rect | null => (id < 0 ? boxOf(id) : null);
+        return shape && reachingBoxes(shape, ghostBox(source), ghostBox(target), BOX_MARGIN);
     }
 
     private createFrame(index: number): HTMLDivElement {
@@ -248,7 +262,9 @@ export class DiffLines {
             const use = svgElement('use');
             use.setAttribute('href', `#${this.groups[role].id}`);
             use.dataset.line = role;
-            use.style.strokeDashoffset = String((-DASH_PERIOD * index) / FLOW_FRAMES);
+            const shift = `${(-DASH_PERIOD * index) / FLOW_FRAMES}px`;
+            use.style.strokeDashoffset = shift;
+            use.style.setProperty(FLOW, shift);
             drawing.append(use);
         }
         frame.append(drawing);
@@ -320,19 +336,8 @@ export class DiffLines {
         return lines.filter(({ key }) => this.marks.get(key) === 'added').map((line) => ({ ...line, role: 'flow', mark: 'added' }));
     }
 
-    private goneLines({ edges, seen, isPlaced }: LineLayout): Line[] {
-        const drawn = new Set(edges.filter(({ placed }) => placed.edge.kind !== 'tree').map(({ placed: { edge } }) => `${edge.source}>${edge.target}`));
-        const lines: Line[] = [];
-        for (const { status, source, target } of seen.relations) {
-            if (status !== 'removed') continue;
-            const [from, to] = [idOf(source), idOf(target)];
-            if (!isPlaced(from) || !isPlaced(to)) continue;
-            const pair = `${from}>${to}`;
-            if (drawn.has(pair)) continue;
-            drawn.add(pair);
-            lines.push({ key: `removed:${pair}`, role: 'relation', mark: 'removed', hasArrow: true, source: from, target: to });
-        }
-        return lines;
+    private goneLines({ gone }: LineLayout): Line[] {
+        return gone.map(({ key, source, target }) => ({ key, role: 'relation', mark: 'removed', hasArrow: true, source, target }));
     }
 
     private moveLines({ isPlaced }: LineLayout): Line[] {

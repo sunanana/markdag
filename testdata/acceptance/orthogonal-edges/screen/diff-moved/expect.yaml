@@ -1,0 +1,14 @@
+kind: 正常
+checks: 動いたノードの元の場所と今の場所を結ぶ線も、元の親から元の場所への線も、直角の折れ線
+spec: [ 差分の表示の線 ]
+decisions: [ poc-move-ortho.png ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+    options: { before: before.md }
+expect:
+    diagnostics: []
+    broken: []
+    diff_lines:
+        - { mark: added, from: 実装, to: 表を作る, diagonal: false }
+        - { mark: moved, role: move, to: 表を作る, diagonal: false }
+        - { mark: moved, role: ghost, from: 設計, diagonal: false }

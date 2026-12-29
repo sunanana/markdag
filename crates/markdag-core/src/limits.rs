@@ -18,6 +18,9 @@ pub const MAX_YAML_NESTING: usize = 100;
 /// flextree の輪郭の走査が終わらなくなる (A-156)
 pub const MAX_LAYOUT_MAGNITUDE: f64 = 1e300;
 
+/// 上から下の親子の間隔 (書いたとき) の上限
+pub const MAX_SPACING_DEPTH_DOWN: f64 = 1e6;
+
 /// 入れ子の上限を越えたときの文面
 pub fn too_deep_message(limit: usize) -> String {
     format!("入れ子が深すぎます (上限 {limit} 段)")
@@ -36,6 +39,20 @@ pub fn check_layout_number(
             "配置の入力の {} が {} です。絶対値が 1e300 未満の有限の数にします",
             what(),
             crate::model::util::js_number_to_string(value)
+        ),
+    })
+}
+
+/// 上から下の親子の間隔を検べる。0 以上 MAX_SPACING_DEPTH_DOWN 以下の有限の数だけを受ける
+pub fn check_spacing_depth_down(value: f64) -> Result<(), crate::types::LayoutError> {
+    if (0.0..=MAX_SPACING_DEPTH_DOWN).contains(&value) {
+        return Ok(());
+    }
+    Err(crate::types::LayoutError {
+        message: format!(
+            "配置の入力の spacingDepthDown が {} です。0 以上 {} 以下の数にします",
+            crate::model::util::js_number_to_string(value),
+            crate::model::util::js_number_to_string(MAX_SPACING_DEPTH_DOWN)
         ),
     })
 }

@@ -7,6 +7,7 @@
 // 丸どうしが近づきすぎる倍率では、線を引く点を右下 45° へ必要な分だけずらす (呼ぶ側は点を出すとき、そのノードで出せる + を全部出す。
 // + を隠す間は点も隠すので、出し直した点は前と同じ所に出る)。開閉の丸を持つノードでは、図の開閉の丸も同じ仕組みで避ける
 // (左から右の範囲では丸の中心が箱の右下の角のすぐ右なので、点は角から離れる。丸のないノードは角のまま)。
+// 詳細を開いたノードの開閉の丸は題の高さにあり、右の縦の中央の子の + に近い。箱が低くて重なるときは、子の + を下へずらす。
 // 子の +、兄弟の +、線を引く点は、絵のまわりへ広げた当たり判定を持つ (選択の枠の線の外側だけ。広げた所どうしが重なる所は絵に近いほう)。
 // 当たり判定は図の開閉の丸とそのまわりを覆わない (選んでいる間も丸を押して枝を開け閉めできるように)。
 // 範囲は自分の絵の大きさと、選んだノードの箱の画面の大きさと図の倍率から作り、つまみを出したとき、倍率と箱の大きさが変わったときに作り直す。
@@ -150,6 +151,8 @@ const HIT_ORDER: readonly HitKind[] = ['link', 'sibling', 'child'];
 
 // 線を引く点の丸と、出している + の丸や開閉の丸の間 (縁から縁。画面の px) の下限。狭くなる倍率では、点を右下 45° へずらして空ける
 const LINK_CLEARANCE = 2;
+// 題の高さにある開閉の丸と、右の子の + の丸の間 (縁から縁。図の px) の下限
+const FOLD_CLEARANCE = 2;
 
 const EPSILON = 1e-9;
 
@@ -230,6 +233,15 @@ function linkDrawing(): SVGSVGElement {
 // 線を引く点が避ける丸 (中心と外側の半径。画面の px)
 interface Obstacle extends Point {
     radius: number;
+}
+
+// 右に置く子の + を、箱の縦の中央から下へずらす量 (画面の px)。開閉の丸が箱の上の半分にあるとき (詳細を開いて題の高さに上がったとき) だけ、
+// 丸との間が FOLD_CLEARANCE になるまで下げる。下線の高さの丸は + より下なので、+ は中央のまま動かさない
+function childShift({ width, height, fold }: { width: number; height: number; fold: Point | null }, k: number): number {
+    if (!fold || fold.y > height / 2) return 0;
+    const across = width + SELECTION_FRAME.outer * k + PLUS_GAP + PLUS_OUTER - fold.x;
+    const reach = (FOLD.outer + FOLD_CLEARANCE) * k + PLUS_OUTER;
+    return Math.max(0, fold.y + Math.sqrt(Math.max(0, reach * reach - across * across)) - height / 2);
 }
 
 // 線を引く点を、選択の枠の右下の角 corner から右下 45° へずらす量 (横と縦それぞれ。画面の px)。避ける丸 (出している + と開閉の丸) と
@@ -422,6 +434,8 @@ export class Handles {
     // + を出しているノードのいる範囲の向きと、そのノードが開閉の丸を持つか
     private direction: Direction = 'LR';
     private folds = false;
+    // 右に置いた子の + を、開閉の丸を避けて下へずらしている量 (画面の px)
+    private childDrop = 0;
     // 線を引く点の置き場と当たり判定を作ったときの、ノードと箱の大きさと倍率と出している + (同じなら作り直さない)
     private laidOut = '';
     // 出しているつまみの絵と当たり判定の、子へ進む向きのいちばん外の端 (箱の辺からの、図の要素の中の px)
@@ -496,7 +510,7 @@ export class Handles {
         // 図の側は要素の大きさを整数の px で読んで辺の中央にそろえるので、端数の分を戻して丸の中心を辺の中央に合わせる
         const centering = (Math.round(PLUS.size) - PLUS.size) / 2;
         // 離す量は translate で付ける (margin で付けると、図の側の transform と端数の位置が重なり、firefox で中の当たり判定の長方形が細る)
-        for (const kind of PLUS_KINDS) this.elements[kind].style.translate = PLACE[this.direction][kind] === 'right' ? `${right}px ${centering}px` : `${centering}px ${below}px`;
+        for (const kind of PLUS_KINDS) this.elements[kind].style.translate = PLACE[this.direction][kind] === 'right' ? `${right}px ${centering + (kind === 'child' ? this.childDrop : 0)}px` : `${centering}px ${below}px`;
     }
 
     // 選んでいるノードの id に合わせて点を出し (空なら外す)、1 つのときは plus の + も出す。線を引く点をずらす量は plus で決める。
@@ -567,8 +581,11 @@ export class Handles {
         // + の絵の左上 (丸の外接矩形の左上)。右に置くものは右の辺の縦の中央、下に置くものは下の辺の横の中央
         const right = { x: width + outer + PLUS_GAP, y: height / 2 - PLUS_OUTER };
         const below = { x: width / 2 - PLUS_OUTER, y: height + this.belowGap() };
+        const isChildRight = PLACE[this.direction].child === 'right';
+        this.childDrop = isChildRight ? childShift(size, k) : 0;
+        this.placePluses();
         const plusOrigin: Record<PlusHandleKind, Point> = {
-            child: PLACE[this.direction].child === 'right' ? right : below,
+            child: isChildRight ? { x: right.x, y: right.y + this.childDrop } : below,
             sibling: PLACE[this.direction].sibling === 'right' ? right : below,
         };
         const plusCircle = (kind: PlusHandleKind): Obstacle => ({ x: plusOrigin[kind].x + PLUS_OUTER, y: plusOrigin[kind].y + PLUS_OUTER, radius: PLUS_OUTER });

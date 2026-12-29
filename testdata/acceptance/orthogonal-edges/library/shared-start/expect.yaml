@@ -1,0 +1,13 @@
+kind: 正常
+checks: 同じノードから出る線 4 本 (子 2 つ、chain、depends) は、出口から 12px まで 1 本に重なり、そのあとで分かれる
+spec: [ 線の決まり / 形 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        tree:甲>子の一: { out: 右, out_at: 下線, into: 左, into_at: 下線, shared: ">=12" }
+        tree:甲>子の二: { out: 右, out_at: 下線, into: 左, into_at: 下線, shared: ">=12" }
+        chain:甲>乙: { out: 右, out_at: 下線, into: 左, shared: ">=12" }
+        depends:甲>丙: { out: 右, out_at: 下線, into: 左, into_at: 題, shared: ">=12" }

@@ -1,0 +1,17 @@
+kind: 境界
+checks: 枠の中の項目と外の項目を 1 つの合流に集める図。枠の下の辺と、すぐ下の題の間は 14px ずつ空けられないので、線はその真ん中を通る (辺から 5px 以上。枠の点線に重ならない)
+spec: [ 枠との関係, 間隔と並べ方 ]
+decisions: [ U51 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    lines:
+        join:一覧>まとめる:
+            out: 右
+            into: 左
+            from_frame: { build: ">=5" }
+        join:登録>まとめる: { out: 右, into: 左, bends: 0 }
+    joins:
+        - { frame: 外, sources: [ 一覧, 登録, 調査 ], targets: [ まとめる ] }
+    broken_kinds: { on_node: 0, on_label: 0, on_fold: 0, diagonal: 0, close_lines: 0 }

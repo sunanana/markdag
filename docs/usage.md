@@ -76,10 +76,10 @@ console.log(formatDiagnostics(model.diagnostics));
 
 With a bundler, `await init()` needs no configuration. `package.json` picks the entry by the `development` export condition:
 
-- Development (Vite's dev server, webpack with `mode: 'development'`, or Node with `--conditions=development`): the entries `dist/*.dev.js`, where `init()` decodes the embedded copy of `markdag.wasm`. Nothing depends on where the dev server puts the entry (Vite's dependency pre-bundling moves it), so no `optimizeDeps` setting is needed and no `.wasm` file is requested. The embedded copy adds about 6.7 MB to the development bundle.
+- Development (Vite's dev server, webpack with `mode: 'development'`, or Node with `--conditions=development`): the entries `dist/*.dev.js`, where `init()` decodes the embedded copy of `markdag.wasm`. Nothing depends on where the dev server puts the entry (Vite's dependency pre-bundling moves it), so no `optimizeDeps` setting is needed and no `.wasm` file is requested. The embedded copy adds about 7.4 MB to the development bundle.
 - Production and everything else without the `development` condition (Vite's `vite build`, webpack with `mode: 'production'`, plain Node): the entries write the location as `new URL('./markdag.wasm', import.meta.url)`, which bundlers recognize as an asset. The build copies `markdag.wasm` into the output as a separate file (Vite: `assets/markdag-<hash>.wasm`, webpack: `<hash>.wasm`), rewrites the URL, and does not include the embedded copy.
 
-Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 7.1 MB in production too.
+Verified with Vite 8.3 (dev server, `vite build` and `vite preview`) and webpack 5.111 (both modes). webpack's `mode: 'development'` still emits `markdag.wasm` as an asset, because the development entry imports the production entry, but the page does not request it. `markdag/standalone` always carries the core runtime with its own embedded copy (it is what the exported page runs), so it stays about 7.9 MB in production too.
 
 To load `markdag.wasm` from somewhere else, pass its URL to `init`. The file is exported as `markdag/markdag.wasm`: in Vite, `import wasmUrl from 'markdag/markdag.wasm?url'`; in webpack, `new URL('markdag/markdag.wasm', import.meta.url)`.
 
@@ -99,7 +99,7 @@ The files of this package that a page requests depend on the entry. The table is
 
 In a production build (Vite's `vite build`, webpack with `mode: 'production'`), the bundler merges the JavaScript of the ES module entries into its own files and keeps `markdag.wasm` as a separate one. The stylesheet in all of these, and in `dist/style.css`, has no comments and no whitespace between rules and declarations. Its rules and values are the same as in `src/style.css` of the repository.
 
-**Compression.** Serve `markdag.wasm` compressed: it is about 5.0 MB, 1.75 MB with gzip and 1.20 MB with brotli. With the matching `Content-Encoding` header the browser decompresses it, and the call to `init` stays the same. Choose the encoding from the `Accept-Encoding` header of the request: Safari does not list `br` over plain HTTP.
+**Compression.** Serve `markdag.wasm` compressed: it is about 5.6 MB, 1.96 MB with gzip and 1.34 MB with brotli. With the matching `Content-Encoding` header the browser decompresses it, and the call to `init` stays the same. Choose the encoding from the `Accept-Encoding` header of the request: Safari does not list `br` over plain HTTP.
 
 **Content type.** Serve `markdag.wasm` as `Content-Type: application/wasm`, with nothing after it. With another type, no type, or a parameter (`application/wasm; charset=utf-8`), the promise of `init` rejects with a `TypeError` about the MIME type, and `init` does not try another way to load the file. If you cannot change the server, pass the bytes, which are not checked for a type:
 
@@ -402,7 +402,7 @@ type EditorSelection =
     | { kind: 'groups'; ids: string[] }; // two or more groups, in the order selected
 ```
 
-It is `EditSelection` from `markdag/core` (see [Rewriting the source](#rewriting-the-source)) plus `groups`. When the reader selects the single line that leaves a `join` dot, or the dot, `edge` also has `aggregate`, the key of that line (see `selectEdge` in [Driving the view](#driving-the-view)); `kind`, `source` and `target` are then those of the first line gathered at the dot. A node is `{ id, refText }` of the drawn document. After a redraw a node stays selected only when the same id still has the same `refText`, and a line or a group only while the document still has it. Undo and redo bring back the selection stored with that step. A selected node that becomes hidden in a folded branch (the reader folds an ancestor, or a redraw puts the fold state back to the document's initial state) is dropped from the selection, and stays unselected when the branch is opened again; a group is dropped when all its nodes are hidden, a line when one of its ends is. An open name or details input on such a node is committed first, as a press outside it would.
+It is `EditSelection` from `markdag/core` (see [Rewriting the source](#rewriting-the-source)) plus `groups`. When the reader selects the line that leaves a `join` dot, or the dot, `edge` also has `aggregate`, the key of that line (see `selectEdge` in [Driving the view](#driving-the-view)); `kind`, `source` and `target` are then those of the first line gathered at the dot. A node is `{ id, refText }` of the drawn document. After a redraw a node stays selected only when the same id still has the same `refText`, and a line or a group only while the document still has it. Undo and redo bring back the selection stored with that step. A selected node that becomes hidden in a folded branch (the reader folds an ancestor, or a redraw puts the fold state back to the document's initial state) is dropped from the selection, and stays unselected when the branch is opened again; a group is dropped when all its nodes are hidden, a line when one of its ends is. An open name or details input on such a node is committed first, as a press outside it would.
 
 ### Saving the source
 
@@ -1053,7 +1053,7 @@ Methods of `MarkdagView` (also reachable as `diagram.view`):
 | `clearDiff(fadeMs?)`, `getDiff()`, `getVisibleDiff()` | Mark the differences as read, and read those that are shown. See [Drawing the differences](#drawing-the-differences) |
 | `getTransform()` | The current `{ x, y, k }`. A diagram point `(px, py)` is drawn at `(x + px * k, y + py * k)` from the top-left of the container |
 | `setTransform({ x, y, k })` | Replace the transform. Not clamped to the zoom limits. Non-finite values are ignored |
-| `panBy(dx, dy)` | Move the diagram by CSS pixels of the container. Under an ancestor scaled with `transform` or `zoom`, these are the pixels before that scaling. The reader's drag, wheel and pinch follow the pointer under a scaled ancestor, but not under a rotated or skewed one: there the diagram moves by a different distance than the pointer |
+| `panBy(dx, dy)` | Move the diagram by CSS pixels of the container. Under an ancestor scaled with `transform` or `zoom`, these are the pixels before that scaling. The reader's drag, wheel and pinch follow the pointer under a scaled ancestor, but not under a rotated or skewed one: there the diagram moves by a different distance than the pointer, and on a node that shows its details inside, the short line after the end of the title can be missing |
 | `zoomBy(factor, { x, y })` | Multiply the scale. The diagram point under `{ x, y }` (container coordinates) stays in place. Clamped to the zoom limits (0.05 to 8) |
 | `fit(inset?)` | Fit the whole diagram. `inset` (`{ left, top, right, bottom }`, CSS pixels of the container as in `panBy`, a missing side is 0) leaves that much of the container's edges out; when nothing is left, the whole container is used |
 | `focusNode(id, k)` | Open the ancestors of the node, then put it near the top-left at scale `k` |
@@ -1103,9 +1103,9 @@ These are passed to the `MarkdagView` constructor, or added later with `view.add
 | `onNodePointerDown(node, event)` | `pointerdown` on a node box, with any button, before the node's own handlers. `event.preventDefault()` here stops text selection and the other default actions |
 | `onNodeDoubleClick(node, place, event)` | Double click on the node text (`place` `label`), on details shown inside the node (`details`) or in the popover (`popover`). Not on tags. The diagram does not zoom |
 | `onTagClick(node, key, place, event)` | Click on one tag, in the node (`node`) or in the popover (`popover`). Only with `interaction: 'edit'`, where each tag is its own element. A double click calls it twice |
-| `onEdgeClick(edge, event)` | Click on a line (its hit band). For a `join` dot and the single line that leaves it, `edge` is the first of the lines gathered there |
+| `onEdgeClick(edge, event)` | Click on a line (its hit band). For a `join` dot and the line that leaves it, `edge` is the first of the lines gathered there. Where several lines are drawn as one, the line on top is taken |
 | `onFrameClick(id, event, frame)` / `onFrameDoubleClick(id, event, frame)` | Click / double click on a group frame or its label. `frame` is the index of that frame among the group's frames, in drawing order, from 0 |
-| `onCanvasPointerDown(event, target)` | `pointerdown` anywhere but a node box and a fold circle, also when it starts a pan. `target` is `{ kind: 'blank' }`, `{ kind: 'frame', id }` or `{ kind: 'edge', edge }`. For a `join` dot and the single line that leaves it, `{ kind: 'edge', edge, aggregate }`: `aggregate` is the key for `selectEdge`, and `edge` the first of the lines gathered there |
+| `onCanvasPointerDown(event, target)` | `pointerdown` anywhere but a node box and a fold circle, also when it starts a pan. `target` is `{ kind: 'blank' }`, `{ kind: 'frame', id }` or `{ kind: 'edge', edge }`. For a `join` dot and the line that leaves it, `{ kind: 'edge', edge, aggregate }`: `aggregate` is the key for `selectEdge`, and `edge` the first of the lines gathered there |
 | `onCanvasClick(event)` | Click on empty space |
 | `onIconSvg(ref)` | `setIconSvg` changed the SVG of a logo, after the diagram redrew the places that use it |
 
@@ -1126,14 +1126,15 @@ Several diagrams can live on one page. SVG marker ids are prefixed per instance,
 | Field of `PlacedEdge` | Meaning |
 | --- | --- |
 | `edge` | What the line connects: `kind` (`tree` or the relation kind), `source` and `target` (node ids) |
-| `source`, `target` | The two ends of the line, as `[x, y]`. Left to right: the right end of the source's underline, and the left end of the target's underline. Top to bottom: the middle of the source's underline (the bottom of its fold circle when it has one), and the middle of the target's top edge |
+| `source`, `target` | The two ends of the drawn line, as `[x, y]`: the first and the last of `points`. Left to right, a line leaves from the right end of the source's underline; a tree line ends at the left end of the target's underline, and a line with an arrowhead ends on the left side of the target, at the middle of the first line of its text. Top to bottom, a line leaves from the middle of the source's underline (the bottom of its fold circle when it has one) and ends at the middle of the target's top edge (4 px above it for a line with an arrowhead) |
 | `direction` | `'LR'` or `'TB'`: the direction of the line, which is that of the innermost group that holds both ends. Missing means `'LR'` |
-| `points` | The points the layout fixed along the line, both ends included. Two kinds of lines have it: the lines gathered at a `join` dot (from the source, through the dot, to the target), and the tree lines into a group that holds siblings without their parent and has another direction (they enter the group on the side its direction starts from) |
-| `aggregate` | Set on the lines gathered at a `join` dot. Lines with the same number meet at the same dot |
+| `points` | The points where the drawn line turns, both ends included, before the corners are rounded. Two points next to each other have the same x or the same y. The points of a line gathered at a `join` dot run from the source, through the dot, to the target. Missing on a line that is not drawn |
+| `aggregate` | Set on the lines gathered at a `join` dot. Lines with the same number have the same target and meet at the same dot. When several `join` targets have exactly the same sources, their lines share one dot, and the number still tells the targets apart |
 
-- For the lines gathered at a dot, `target` is where the single line enters the target, and `direction` is that of the part before the dot. The part after it can have the other direction.
+- For the lines gathered at a dot, `direction` is that of the part before the dot. The part after it can have the other direction.
 - In a diagram with a `TB` group or `direction: TB`, a line that goes back against its direction, or around the siblings of one of its ends, can use other sides of the nodes.
-- The line on the screen can bend between these points to keep clear of text and of the sides of frames. Use the snapshot to find out what is connected and where the ends are, not to draw the same curve.
+- Left to right, on a node that shows its details inside (`details.display: always`), every line leaves and enters at the middle of the first line of its text, not at the underline.
+- Lines from the same source are drawn over each other up to the point where they part, so several `points` can start with the same stretch. The corners on the screen are rounded with a radius of up to 6. While a branch opens or closes, the lines on the screen follow the moving nodes; the snapshot has the places where they come to rest.
 
 ### Building an editing layer on the view
 
@@ -1403,7 +1404,7 @@ What the page does:
 - `styleUrls` of the parsed document are ignored: the page links no external stylesheet. Put what the document needs (KaTeX, Prism) into `css`.
 - When the page opens, it awaits `markdag.init()` (the embedded module) and then draws. If that fails, the reason is shown in the container and logged with `console.error`.
 - Diagnostics go to the developer console (`console.warn`), and the diagram handle is `window.markdagStandalone`.
-- Size: the core runtime is about 7.0 MB (2.6 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 64 KB, plus the embedded data. `docs/examples/notation.md` exports to 7.2 MB (2.6 MB gzipped).
+- Size: the core runtime is about 7.8 MB (2.8 MB gzipped), almost all of it the embedded `markdag.wasm` in base64, and the stylesheet 64 KB, plus the embedded data. `docs/examples/notation.md` exports to 7.9 MB (2.9 MB gzipped).
 
 The page calls `mountStandalone(container, data)`, exported from `markdag` and `markdag/core`. `data` is the same object minus the page options (the `StandaloneData` type), with the compared result `diff` instead of `diffFrom`. It resolves to `{ view, diagnostics, destroy }`; `destroy()` works as for [`render`](#one-diagram-per-container). It does not call `init`: await `init` first. Like `MarkdagView`, it does not add the stylesheet: the exported page embeds it, and an application that calls `mountStandalone` itself (to preview exactly what the exported page will show) loads `markdag/style.css`. Given only `source`, both entries parse it.
 

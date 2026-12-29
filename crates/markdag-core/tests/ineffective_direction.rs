@@ -12,8 +12,7 @@
 //     direction のキーがない文書
 // 入力の Markdown は計画の確認用の見本 (tools/samples/build/ の u5-same-members、u5-root-frame、u5-nested、u16-loose、
 // d004-chain-loose) を写したものと、その変形。ノードの大きさは審判の harness と同じ疑似の値 (文字数 x 8 + 16、高さ 20 + 改行 x 14)。
-// 配置が変わらないことは、warning を足す前の配置の結果 (tests/fixtures/ineffective_direction/*.json) と比べて見る。
-// その JSON は MARKDAG_INEFFECTIVE_DIRECTION_WRITE=1 で書き出す (実装の前に 1 度だけ。直す 5 では書き直さない)。
+// 本当に使われていないことは、知らせた行を消した文書と、配置の結果が同じかで見る。
 // 関数名は `cargo test -p markdag-core --test ineffective_direction` で走り、ineffective_direction_ で始める。
 use indexmap::IndexMap;
 use markdag_core::layout::layout::{LAYOUT_DEFAULTS, LayoutOptions};
@@ -21,9 +20,9 @@ use markdag_core::layout::pipeline::{LayoutDocumentResult, layout_document};
 use markdag_core::model::model::{ModelOptions, build_model};
 use markdag_core::parse::parse_document;
 use markdag_core::types::{
-    Diagnostic, GroupDef, LayoutInput, LayoutInputEdge, LayoutInputNode, Severity, SourcePosition,
+    Diagnostic, GroupDef, LayoutInput, LayoutInputEdge, LayoutInputNode, Rect, Severity,
+    SourcePosition,
 };
-use serde_json::Value;
 
 const CODE: &str = "direction-unused";
 
@@ -639,7 +638,7 @@ fn ineffective_direction_nested_frames_and_unwritten_documents_say_nothing() {
     );
 }
 
-// ---- 配置は変わらない ----
+// ---- 使われないと知らせた行を消しても、配置は変わらない ----
 
 fn cases() -> Vec<(&'static str, String)> {
     vec![
@@ -653,7 +652,6 @@ fn cases() -> Vec<(&'static str, String)> {
         ("root-frame-lr-diagram", root_frame_lr_diagram_tb_frame()),
         ("root-frame-frameless", root_frame_frameless()),
         ("root-frame-with-inner", root_frame_with_inner()),
-        ("nested", NESTED.to_string()),
         ("u16-loose", U16_LOOSE.to_string()),
         ("d004", D004.to_string()),
         (
@@ -668,43 +666,50 @@ fn cases() -> Vec<(&'static str, String)> {
     ]
 }
 
-// 比べる形: 配置の結果の JSON。frames の group は id だけにする (GroupDef に欄が増えても配置の差にしない)
-fn comparable(result: &LayoutDocumentResult) -> Value {
-    let mut value = serde_json::to_value(result).expect("配置の結果の JSON");
-    if let Some(frames) = value.get_mut("frames").and_then(Value::as_array_mut) {
-        for frame in frames {
-            let id = frame["group"]["id"].clone();
-            frame["group"] = id;
-        }
-    }
-    value
-}
-
-fn fixture_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ineffective_direction")
-        .join(format!("{name}.json"))
+// 図に見えるもの: ノードの矩形、枠 (グループの id とメンバーと矩形)、線の点の列。
+// 図全体の向きを消すと原点の取り方が変わるので、場所はルートからの差にする
+fn seen(result: &LayoutDocumentResult) -> [Vec<String>; 3] {
+    let root = result.rects[&result.graph.root_id];
+    let place = |x: f64, y: f64| format!("{:.6},{:.6}", x - root.x, y - root.y);
+    let area = |rect: &Rect| {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = *rect;
+        format!("{} {width}x{height}", place(x, y))
+    };
+    let rects = result.rects.iter();
+    let rects = rects.map(|(id, rect)| format!("{id} {}", area(rect)));
+    let frames = result.frames.iter().map(|laid| {
+        let outline = laid.outline.as_ref().map(&area);
+        format!(
+            "{} {:?} {outline:?}",
+            laid.frame.group.id, laid.frame.members
+        )
+    });
+    let lines = result.routing.lines.iter().map(|line| {
+        let points = line.points.iter().map(|&[x, y]| place(x, y));
+        format!("{:?} {}", line.edge, points.collect::<Vec<_>>().join(" "))
+    });
+    [rects.collect(), frames.collect(), lines.collect()]
 }
 
 #[test]
-fn ineffective_direction_layout_is_unchanged() {
-    let write = std::env::var("MARKDAG_INEFFECTIVE_DIRECTION_WRITE").as_deref() == Ok("1");
+fn ineffective_direction_layout_is_the_same_without_the_line() {
     for (name, source) in cases() {
-        let actual = comparable(&doc(&source).layout());
-        let path = fixture_path(name);
-        if write {
-            std::fs::create_dir_all(path.parent().expect("親のディレクトリ"))
-                .expect("fixtures のディレクトリを作れる");
-            let text = serde_json::to_string_pretty(&actual).expect("JSON にできる");
-            std::fs::write(&path, text + "\n").expect("書き出せる");
-            continue;
-        }
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|_| panic!("{name}: warning を足す前の配置の結果 {path:?} がある"));
-        let expected: Value = serde_json::from_str(&text).expect("JSON として読める");
-        assert!(
-            actual == expected,
-            "{name}: 配置の結果が warning を足す前と同じ"
-        );
+        let written = doc(&source);
+        let lines: Vec<u32> = (written.unused().iter())
+            .map(|item| item.at.as_ref().expect("位置がある").line)
+            .collect();
+        assert!(!lines.is_empty(), "{name}: 使われない direction がある");
+        let kept = (1..).zip(source.lines());
+        let kept = kept.filter(|(line, _)| !lines.contains(line));
+        let erased: String = kept.map(|(_, text)| format!("{text}\n")).collect();
+        let erased = doc(&erased);
+        assert!(erased.unused().is_empty(), "{name}: 消したあとは出ない");
+        let [erased, written] = [erased, written].map(|doc| seen(&doc.layout()));
+        assert_eq!(erased, written, "{name}");
     }
 }

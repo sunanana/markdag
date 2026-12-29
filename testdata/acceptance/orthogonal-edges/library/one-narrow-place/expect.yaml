@@ -1,0 +1,9 @@
+kind: 境界
+checks: 行の間が狭くて 10px 空けられない所が 1 つあっても、詰めるのはそこだけ。同じ線の、ほかの所は 10px のまま
+spec: [ 間隔と並べ方, モックで起きて直した不具合 7 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    apart: { "depends:乙>遠い乙 | depends:丙>遠い丙 横": ">=3", "depends:乙>遠い乙 | depends:丙>遠い丙 縦": ">=10" }

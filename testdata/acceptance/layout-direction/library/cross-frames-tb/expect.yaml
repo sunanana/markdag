@@ -1,5 +1,5 @@
 kind: 正常
-checks: 全体 TB で枠をまたぐ depends (画面→フロント、要件→バック) は下線の中央から上の辺の中央へ
+checks: 全体 TB で枠をまたぐ depends (画面→フロント、要件→バック) は下線の中央から上の辺の中央へ。矢印も入る子では、ツリーの線が左へ 12px ずれる
 combos: [ 3-17 ]
 decisions: []
 call:
@@ -10,8 +10,8 @@ expect:
         tree:新機能>要件: B>T
         tree:設計>画面: B>T
         tree:設計>API: B>T
-        tree:実装>フロント: B>T
-        tree:実装>バック: B>T
+        tree:実装>フロント: B>Tx
+        tree:実装>バック: B>Tx
         chain:要件>設計: B>T
         chain:設計>実装: B>T
         chain:実装>公開: B>T

@@ -2,6 +2,8 @@
 
 計画「大きな文書のパンを Safari で速くする」で承認した受け入れの例のうち、速さの例 14 個と見た目の例 25 個 (`testdata/acceptance/pan-zoom-perf/speed/` と `visual/` の `expect.yaml`) を、Safari (と確認用の WKWebView のアプリ、Chrome、Firefox) で回して判定する道具。挙動の例 27 個は `e2e/acceptance-pan-zoom-perf.spec.ts` (playwright のランナー) が回す。
 
+見た目の例 25 個は、0.13.0 で描いた絵と画素で比べる。線を直角の折れ線に変えて、親と子の間隔も変えたので、いまのビルドの絵とは合わない (基準の絵を作り直すまで、失敗か判断待ちになる)。速さの例 14 個は、そのまま使える。
+
 ## コマンド
 
 リポジトリの root で回す。

@@ -2,8 +2,9 @@
 // コピーと光りは、図の座標に置いた別の層の要素で、ノードの要素には触らない。押せず、フォーカスが来ず、読み上げもしない (inert)。
 // 位相はページの時計で決める (いつ作り直しても、コピーと光りがずれず、動きが初めに戻らない)
 import type { Rect } from '../../layout/layout';
+import type { Point } from '../edges/polyline';
 import { placeAfter } from '../svg';
-import { type Curve, evenPoints, lengthOf, travelTime } from './curves';
+import { evenPointsOf, lengthOfPath, travelTimeOf } from './links';
 import { staticContent, staticSvg } from './static-content';
 
 export interface MoveView {
@@ -11,7 +12,8 @@ export interface MoveView {
     // 今のノードの要素と、箱の場所
     body: HTMLElement;
     box: Rect;
-    path: Curve;
+    // 角を丸める前の点
+    path: readonly Point[];
 }
 
 // 1 回のうち、着いて消える所と、光りが一番強くなる所
@@ -90,7 +92,7 @@ export class MoveCopies {
 
     private sync({ node, body, box, path }: MoveView): Shown {
         const looks = LOOKS.map((name) => body.getAttribute(name)).join('\n') + (body.querySelector(':scope > .mdag-outer')?.outerHTML ?? '');
-        const route = [path.from, path.c1, path.c2, path.to, box.width, box.height].join();
+        const route = [...path, box.width, box.height].join();
         const known = this.shown.get(node);
         if (known?.looks === looks && known.route === route) return known;
         if (known) this.drop(node, known);
@@ -100,10 +102,10 @@ export class MoveCopies {
         glow.style.transform = `translate(${box.x}px, ${box.y}px)`;
         glow.style.width = `${box.width}px`;
         glow.style.height = `${box.height}px`;
-        const length = lengthOf(path);
-        const duration = travelTime(length);
+        const length = lengthOfPath(path);
+        const duration = travelTimeOf(length);
         const steps = Math.min(MOST_STEPS, Math.max(1, Math.ceil(length / STEP)));
-        const places = evenPoints(path, steps).map(([x, y], index) => ({ offset: (index / steps) * ARRIVAL, transform: `translate(${x - box.width / 2}px, ${y - box.height / 2}px)` }));
+        const places = evenPointsOf(path, steps).map(([x, y], index) => ({ offset: (index / steps) * ARRIVAL, transform: `translate(${x - box.width / 2}px, ${y - box.height / 2}px)` }));
         const last = places[steps] as Keyframe;
         const seen = [
             { offset: 0, opacity: 0 },

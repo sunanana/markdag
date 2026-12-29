@@ -1,7 +1,8 @@
 // 向きつきの図で、線の端と曲線の向き、矢じりの手前の空き、開閉の丸、枠のラベルのずらしを見る (縦積みと枠ごとの向きの計画)。
 // 受け入れの例は「どの辺の中央か」を 8px の幅で見るので、ここでは決まりの数のとおりかを見る。
 //   線 (design.md 7.1、7.2): 上から下の線は、始点の出る点から真下へ出て、終点の上の辺の中央へ真上から入る。矢じりの付く線は上の辺の ARROW_GAP 上で止まり、
-//     木の線 (矢じりなし) は上の辺まで引く。左から右の線は下線の右の端から左の端へ、両端とも真横で、空きを足さない
+//     木の線 (矢じりなし) は上の辺まで引く。左から右の線は下線の右の端から左の端へ、両端とも真横で、空きを足さない。
+//     木の線は下線の高さに、矢じりの付く線は題の高さに入る
 //   開閉の丸 (design.md 7.3 と「作った図を見る」のあとの直す 1): 上から下の範囲は下線の中央の、丸の半径の 0.7 倍だけ下。線は丸の下の端から出る
 //     (丸のない親は下線の中央から)。閉じた枝も同じ。左から右の範囲は下線の右の端
 //   枠のラベル (design.md 7.5、7.6 の 1): 上から入る線が当たるラベルは、ラベルの行の中のその線のいちばん右から LABEL_LINE_MARGIN 右に始まる。
@@ -18,12 +19,14 @@ const IIFE = resolve('dist/markdag.iife.js');
 const VIEWPORT = { width: 1800, height: 1100 };
 const TOL = 0.5;
 const ARROW_GAP = 4;
+// 左から右へ入る矢印の、終点の上の辺からの高さ (題の 1 行目の真ん中)
+const TITLE_MIDDLE = 10;
 const FOLD_RADIUS = 6;
 // 上から下の範囲で開閉の丸の中心を下線から下げる量
 const FOLD_HANG = FOLD_RADIUS * 0.7;
 // 枠のラベルの、枠の左の辺からの距離と、線からの距離
 const LABEL_INSET = 6;
-const LABEL_LINE_MARGIN = 6;
+const LABEL_LINE_MARGIN = 5;
 // 端の接線の、向きに直角なずれの上限
 const TANGENT_OFF = 1e-6;
 // ラベルの行の中の線の x を調べる、線に沿った間隔
@@ -193,7 +196,7 @@ function expectLeftRight(drawn: Drawn, name: string): void {
     const [from, to] = name.replace(/^[a-z]+: /, '').split(' → ') as [string, string];
     const [source, target] = [drawn.nodes[from]!, drawn.nodes[to]!];
     expectPoint(line.start, [source.right, source.bottom], `${name} の始点`);
-    expectPoint(line.end, [target.left, target.bottom], `${name} の終点`);
+    expectPoint(line.end, [target.left, line.arrow ? target.top + TITLE_MIDDLE : target.bottom], `${name} の終点`);
     expect(Math.abs(line.afterStart[1] - line.start[1]), `${name} は横に出る`).toBeLessThanOrEqual(TANGENT_OFF);
     expect(line.afterStart[0], `${name} は右へ出る`).toBeGreaterThan(line.start[0]);
     expect(Math.abs(line.beforeEnd[1] - line.end[1]), `${name} は横に入る`).toBeLessThanOrEqual(TANGENT_OFF);
@@ -219,7 +222,7 @@ test.describe('線の端と曲線の向き @frames', () => {
         }
     });
 
-    test('@frames 上から下の図の中の左から右の枠の線 (木と関係) は、下線の右の端から左の端へ横に引き、空きを足さない', async ({ page }) => {
+    test('@frames 上から下の図の中の左から右の枠の線 (木と関係) は、下線の右の端から左の端へ横に引き、空きを足さない。矢じりの付く線は題の高さに入る', async ({ page }) => {
         const drawn = await draw(page, MIXED);
         expect(lineOf(drawn, 'tree: 実装 → フロント').arrow).toBe(false);
         expectLeftRight(drawn, 'tree: 実装 → フロント');
@@ -251,13 +254,13 @@ test.describe('開閉の丸の位置 @frames', () => {
 });
 
 test.describe('枠のラベルのずらし @frames', () => {
-    test('@frames 上から入る線が当たる枠のラベルは、線の 6 右から始まり、枠の右の端を越えてもずらす', async ({ page }) => {
+    test('@frames 上から入る線が当たる枠のラベルは、線の 5 右から始まり、枠の右の端を越えてもずらす', async ({ page }) => {
         const drawn = await draw(page, LABEL_HIT);
         const { left, right, label } = drawn.frames[LONG_LABEL]!;
         const inRow = lineOf(drawn, 'tree: 新機能 → 実装').track.filter(([, y]) => y >= label.top && y <= label.bottom).map(([x]) => x);
         expect(Math.max(...inRow), '前提: 線はずらす前のラベルの横の範囲に入る').toBeGreaterThan(left + LABEL_INSET);
         const expected = Math.max(...inRow) + LABEL_LINE_MARGIN;
-        expect(Math.abs(label.left - expected), `ラベルの左 ${label.left} と、ラベルの行の中の線の右 6 の ${expected}`).toBeLessThanOrEqual(TOL);
+        expect(Math.abs(label.left - expected), `ラベルの左 ${label.left} と、ラベルの行の中の線の右 5 の ${expected}`).toBeLessThanOrEqual(TOL);
         expect(label.right, '前提: ずらしたラベルは枠の右へはみ出す').toBeGreaterThan(right);
     });
 

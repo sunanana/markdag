@@ -1,0 +1,14 @@
+kind: 正常
+checks: 枠のない合流。元の項目の線は縦の線 1 本に集まり、丸から行き先へまっすぐ行く
+spec: [ 線の決まり / 形 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        join:甲>まとめる: { out: 右, out_at: 下線, into: 左 }
+        join:乙>まとめる: { out: 右, out_at: 下線, into: 左 }
+        join:丙>まとめる: { out: 右, out_at: 下線, into: 左 }
+    joins:
+        - { frame: 外, bends_after: 0, sources: [ 甲, 乙, 丙 ], targets: [ まとめる ] }

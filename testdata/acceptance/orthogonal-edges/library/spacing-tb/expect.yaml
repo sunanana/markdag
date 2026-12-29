@@ -1,0 +1,13 @@
+kind: 正常
+checks: 縦の図の、親と子の間隔は 40px。枠の下の余白は、1 重で 14px、2 重の外側で 36px。枠のラベルの分の間も空く
+spec: [ 配置の決まり ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    gaps: { 甲 ↓ 甲の子: 40 }
+    frames:
+        one: { bottom: 14 }
+        inner: { bottom: 14 }
+        outer: { bottom: 36 }

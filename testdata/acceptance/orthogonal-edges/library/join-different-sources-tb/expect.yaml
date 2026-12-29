@@ -1,0 +1,33 @@
+kind: 正常
+checks: 元の項目が違う 2 本の合流。集約点の丸は 2 つ。寄せる線どうしは 10px 空き、枠は行き先が 1 つのときより 10px 広い。枠の外では交わらず、枠の中で 1 か所だけ交わる
+spec: [ 試作で新しく決めた形, 枠との関係 ]
+decisions: [ poc-many-diff-tb.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        join:一覧の画面>公開:
+            out: 右
+            out_at: 下線
+            into: 上
+            frames: [ build 下 ]
+            bends_outside: 0
+            margins:
+                build: { 下: 30 }
+        join:検索の画面>お知らせ:
+            out: 右
+            out_at: 下線
+            into: 上
+            frames: [ build 下 ]
+            bends_outside: 0
+            margins:
+                build: { 下: 20 }
+    joins:
+        - { frame: build }
+        - { frame: build }
+    frames:
+        build: { bottom: 40 }
+    apart: { "join:一覧の画面>公開 | join:検索の画面>お知らせ 横": 10 }
+    crossings: { 外: 0, build: 1 }

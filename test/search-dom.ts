@@ -247,6 +247,13 @@ export class FakeElement extends FakeNode {
     override set textContent(value: string) {
         this.replaceChildren(...(value === '' ? [] : [value]));
     }
+    // svg の文字の幅。字の数だけで決める (図は、枠のラベルの幅を配置に渡す)
+    getComputedTextLength(): number {
+        return this.textContent.length * 8;
+    }
+    getBBox(): Rect {
+        return { x: 0, y: 0, width: this.getComputedTextLength(), height: 12 };
+    }
     // 要素の中身を HTML の文字で入れると、何も入らない (文字は文字として入れる決まりから外れたら、中身がなくなって分かる)
     set innerHTML(_html: string) {
         this.replaceChildren();

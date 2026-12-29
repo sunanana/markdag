@@ -1,0 +1,14 @@
+kind: 正常
+checks: 横の図の差分。増えた線と消えた線は、出発のノードから行き先までの全部を塗る。変わっていない線の場所は、差分を出さない図と同じ
+spec: [ 差分の表示の線 ]
+decisions: [ poc-diff-whole.png ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+    options: { before: before.md }
+expect:
+    diagnostics: []
+    broken: []
+    diff_lines:
+        - { mark: added, from: 設計, to: 公開, diagonal: false }
+        - { mark: removed, from: 設計, to: 案内, diagonal: false }
+    same_as_plain: true

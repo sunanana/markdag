@@ -1,0 +1,21 @@
+kind: 正常
+checks: 詳細を開いて表示しているノード (詳細が題より長い、短い、テーブル、タグと色の帯つき) は、題の 1 行目の高さで線につなぐ。線は題の右端から 14px で始まる (題のほうが詳細より長く、右の端まで 14px ないノードでは引かない)。開閉の丸も題の高さ。詳細のないノードは下線のまま
+spec: [ 詳細を開いて表示しているノード, モックで起きて直した不具合 3 ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+expect:
+    diagnostics: []
+    broken: []
+    nodes:
+        絵を描く: { rule: 題, rule_after_title: 14 }
+        とても長い名前のタスクで、詳細のほうが短いもの: { rule: なし, fold: 題 }
+        表を作る: { rule: 題, rule_after_title: 14 }
+        詳細のない作業: { rule: 下線 }
+        計画を立てる: { rule: 下線, fold: 下線 }
+    lines:
+        tree:計画を立てる>絵を描く: { out: 右, into: 左, into_at: 題 }
+        tree:計画を立てる>表を作る: { out: 右, into: 左, into_at: 題 }
+        tree:計画を立てる>詳細のない作業: { out: 右, into: 左, into_at: 下線 }
+        tree:とても長い名前のタスクで、詳細のほうが短いもの>子の作業: { out: 右, into: 左, out_at: 題, into_at: 下線 }
+        depends:絵を描く>確かめる: { out: 右, into: 左, out_at: 題 }
+        depends:表を作る>確かめる: { out: 右, into: 左, out_at: 題 }

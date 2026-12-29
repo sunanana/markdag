@@ -521,7 +521,7 @@ fn single_frame<'a>(
 #[test]
 fn single_member_frames_are_placed_with_padding_and_a_clear_label_row() {
     // groups-cross: 枠 3 つ (どれも箱) を 1 回で置く。鍵のローテーションの枠は、そのノードの矩形に 2 つ以上の枠と同じ余白
-    // (frame_padding(0)) を四辺に足した矩形。上の監視の設定は、枠のラベルの行より上 (重ならない)
+    // (frame_padding(0)。下だけ広い) を足した矩形。上の監視の設定は、枠のラベルの行より上 (重ならない)
     let doc = document(CROSS);
     let (result, counts) = doc.layout();
     assert_eq!(result.frames.len(), 3);
@@ -538,7 +538,10 @@ fn single_member_frames_are_placed_with_padding_and_a_clear_label_row() {
         "outline {outline:?} / ノード {rect:?}"
     );
     let padding = frame_padding(0);
-    assert_eq!((padding.top, padding.side, padding.bottom), (8.0, 8.0, 8.0));
+    assert_eq!(
+        (padding.top, padding.side, padding.bottom),
+        (8.0, 8.0, 14.0)
+    );
     let above = result.rects[&doc.id("監視の設定")];
     assert!(
         above.y + above.height <= outline.y - LABEL_HEIGHT + TOLERANCE,

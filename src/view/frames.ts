@@ -22,6 +22,8 @@ export interface FramePadding {
 }
 
 const BASE_PADDING = 8;
+// 下の余白。下線の下を通る線と枠の辺の間を空けるため、ほかの辺より広い
+const BOTTOM_PADDING = 14;
 // ラベルの行の高さ
 export const LABEL_HEIGHT = 14;
 // 入れ子の 1 段ごとに、外側の枠を広げる幅。四辺とも同じにして、内側の枠との間隔をそろえる。
@@ -29,8 +31,9 @@ export const LABEL_HEIGHT = 14;
 const NEST_STEP = BASE_PADDING + LABEL_HEIGHT;
 
 export function framePadding(level: number): FramePadding {
-    const side = BASE_PADDING + level * NEST_STEP;
-    return { top: side, side, bottom: side };
+    const nest = level * NEST_STEP;
+    const side = BASE_PADDING + nest;
+    return { top: side, side, bottom: BOTTOM_PADDING + nest };
 }
 
 // 枠の外の隣のノードとの間に空ける幅。上側は、枠の上の辺の上に置くラベルの行が入るだけ、枠の余白より広い

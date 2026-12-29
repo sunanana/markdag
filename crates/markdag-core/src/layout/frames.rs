@@ -45,6 +45,8 @@ pub struct FramePadding {
 }
 
 const BASE_PADDING: f64 = 8.0;
+// 下の余白。下線の下を通る線と枠の辺の間を空けるため、ほかの辺より広い
+const BOTTOM_PADDING: f64 = 14.0;
 /// ラベルの行の高さ
 pub const LABEL_HEIGHT: f64 = 14.0;
 // 入れ子の 1 段ごとに、外側の枠を広げる幅。四辺とも同じにして、内側の枠との間隔をそろえる。
@@ -53,11 +55,12 @@ const NEST_STEP: f64 = BASE_PADDING + LABEL_HEIGHT;
 
 /// 原文: framePadding
 pub fn frame_padding(level: u32) -> FramePadding {
-    let side = BASE_PADDING + f64::from(level) * NEST_STEP;
+    let nest = f64::from(level) * NEST_STEP;
+    let side = BASE_PADDING + nest;
     FramePadding {
         top: side,
         side,
-        bottom: side,
+        bottom: BOTTOM_PADDING + nest,
     }
 }
 
@@ -855,16 +858,16 @@ mod tests {
                 x: 92.0,
                 y: 12.0,
                 width: 156.0,
-                height: 96.0
+                height: 102.0
             })
         );
         let only = [frontend];
         assert_eq!(count_intruders(&only, &rects), 2);
 
         let spacing = frame_spacing(&only, Some(&rects));
-        // 上のノードとの間は、枠の上の端 (y 12) まで上がれるだけの幅に、ラベルの行を足す。下のノードとの間は、枠の下の端 (y 108) まで
+        // 上のノードとの間は、枠の上の端 (y 12) まで上がれるだけの幅に、ラベルの行を足す。下のノードとの間は、枠の下の端 (y 114) まで
         assert_eq!(spacing.between(9, 3), 50.0 - 12.0 + LABEL_HEIGHT);
-        assert_eq!(spacing.between(3, 6), 108.0 - 70.0);
+        assert_eq!(spacing.between(3, 6), 114.0 - 70.0);
         assert_eq!(spacing.between(4, 5), 0.0);
         // 枠の横の範囲 (x 92〜248) の外にあるノードは、縦にどこへ置いても枠に入らないので、その枠のぶんは空けない
         let mut outside = rects.clone();
@@ -882,7 +885,7 @@ mod tests {
         );
     }
 
-    // 原文の 6 件にない補い: 枠の横の範囲の端ちょうどにあるノード (期待値は原文を vite-node で同じ入力に通した値)
+    // 原文の 6 件にない補い: 枠の横の範囲の端ちょうどにあるノード (期待値は原文を vite-node で同じ入力に通した値から、枠の下の余白の差 6 を足したもの)
     #[test]
     fn frames_spacing_at_the_horizontal_edges_of_the_outline() {
         let frame = Frame {
@@ -913,7 +916,7 @@ mod tests {
                 x: 92.0,
                 y: 42.0,
                 width: 56.0,
-                height: 66.0
+                height: 72.0
             })
         );
         let spacing = frame_spacing(&frames, Some(&rects));
@@ -921,7 +924,7 @@ mod tests {
             .iter()
             .map(|&(upper, lower)| spacing.between(upper, lower))
             .collect();
-        assert_eq!(values, vec![0.0, 0.0, 0.0, 0.0, 8.0, 22.0, 0.0]);
+        assert_eq!(values, vec![0.0, 0.0, 0.0, 0.0, 14.0, 22.0, 0.0]);
         assert_eq!(count_intruders(&frames, &rects), 1);
     }
 

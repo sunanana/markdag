@@ -1,0 +1,22 @@
+kind: 正常
+checks: 横の図で、閉じた枝へ戻る線は、始点の右から出て、枠の外を回り、行き先の左から入る
+spec: [ 出る所と入る所 ]
+decisions: [ poc-back-fold.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        chain:相談>設計:
+            out: 右
+            out_at: 下線
+            into: 左
+            into_at: 題
+            bends: 4
+            frames: [ design 左 ]
+        chain:設計>相談:
+            out: 右
+            into: 左
+            into_at: 題
+            frames: [ design 右 ]

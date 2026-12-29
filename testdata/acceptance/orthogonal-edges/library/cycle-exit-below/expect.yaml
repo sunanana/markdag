@@ -1,0 +1,9 @@
+kind: 境界
+checks: 矢印が題の高さに入るため、下から来る矢印がツリーの線を横切る。交差は 2 (認める)
+spec: [ 小さい形 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    crossings: { 全部: 2 }

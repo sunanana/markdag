@@ -1,0 +1,36 @@
+kind: 正常
+checks: 行き先の高さが枠の幅からはみ出しているときは、枠の外に出てから寄せる (2 つの枠から、間の高さの行き先へ)
+spec: [ 枠との関係 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        join:一覧>公開:
+            into: 左
+            into_at: 題
+            frames: [ build 右 ]
+            bends_outside: 2
+            margins:
+                build: { 下: 20 }
+        join:登録>公開:
+            into: 左
+            into_at: 題
+            frames: [ build 右 ]
+            bends_outside: 2
+        join:調査>公開:
+            into: 左
+            into_at: 題
+            frames: [ design 右 ]
+            bends_outside: 2
+            margins:
+                design: { 下: 20 }
+        join:表>公開:
+            into: 左
+            into_at: 題
+            frames: [ design 右 ]
+            bends_outside: 2
+    joins:
+        - { frame: build, sources: [ 一覧, 登録 ], targets: [ 公開 ] }
+        - { frame: design, sources: [ 調査, 表 ], targets: [ 公開 ] }

@@ -1,5 +1,5 @@
 kind: 正常
-checks: 全体 LR、枠 TB の集約。集約点は設計チームの枠の中 (元の線は下線の中央から出る)、集約点から実装の下線の左端へ
+checks: 全体 LR、枠 TB の集約。集約点は設計チームの枠の中 (元の線は下線の中央から出る)、集約点から実装の題の高さへ左から入る
 combos: [ 3-7 ]
 decisions: [ C-8 ]
 call:
@@ -21,7 +21,7 @@ expect:
         chain:実装>公開: R>L
         join:画面>実装: B>P
         join:API>実装: B>P
-        aggregate:実装: P>L
-    edge_summary: { tree R>L: 1, tree B>T: 4, chain R>L: 2, join B>P: 2, aggregate P>L: 1 }
+        aggregate:実装: P>Ls
+    edge_summary: { tree R>L: 1, tree B>T: 4, chain R>L: 2, join B>P: 2, aggregate P>Ls: 1 }
     overlap: { disjoint: 0, crossing: 0, nodes: 0 }
     intrusions: 0

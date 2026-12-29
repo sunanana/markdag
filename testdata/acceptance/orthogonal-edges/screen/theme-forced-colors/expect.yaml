@@ -1,0 +1,14 @@
+kind: 正常
+checks: 強制カラーで、どの線も地と違う色で描かれる。線の形はテーマによらない
+spec: [ 操作, 変えないこと ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+    options:
+        theme: dark
+        media: { forcedColors: active }
+expect:
+    diagnostics: []
+    broken: []
+    colors: { least_contrast: ">=2" }
+    lines:
+        chain:設計>実装: { out: 右, into: 左 }

@@ -33,3 +33,10 @@ export function placeAfter(layer: Element, previous: Element | null, element: El
     const next = previous === null ? layer.firstElementChild : previous.nextElementSibling;
     if (next !== element) layer.insertBefore(element, next);
 }
+
+// 属性を書く (null なら外す)。値が変わらなければ書かない (書くだけで、線の層を描き直すブラウザがある)
+export function writeAttribute(element: Element, name: string, value: string | null): void {
+    if (element.getAttribute(name) === value) return;
+    if (value === null) element.removeAttribute(name);
+    else element.setAttribute(name, value);
+}

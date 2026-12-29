@@ -1,0 +1,15 @@
+kind: 正常
+checks: 枝を閉じている途中で、もう 1 度押して開く。動く間も斜めの線はなく、止まったあとは初めの図と同じ
+spec: [ 動き、編集、選択, 操作 ]
+call:
+    api: 同じ描き方で開き、steps を実際の操作で行って、描いた要素も測る
+    options: { animate: true }
+steps:
+    - press_fold: 設計
+      again_after: 110
+      expect:
+          motion: { moved: ">=3", diagonal: 0, empty: 0 }
+          same_as_fresh: true
+expect:
+    diagnostics: []
+    broken: []

@@ -1,0 +1,11 @@
+kind: 正常
+checks: 枠と合流のある図を単体 HTML に書き出しても、画面に描いた図と 1 本も違わない
+spec: [ 操作 ]
+call:
+    api: buildStandaloneHtml の HTML を 1800x1100 で開く
+expect:
+    diagnostics: []
+    lines: ">=8"
+    different: 0
+    extra: 0
+    diagonal: 0

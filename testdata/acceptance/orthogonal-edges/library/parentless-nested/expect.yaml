@@ -1,0 +1,25 @@
+kind: 正常
+checks: 向きを書いた枠の中に、もう 1 つの枠があるとき、内側の枠の余白のぶんだけ、入口の側が広い。外側の枠の辺を横切るのは 1 か所
+spec: [ 枠との関係 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        tree:仕上げ>色を塗る:
+            into: 上
+            into_at: 中央
+            frames: [ nest 左, inner 上 ]
+            margins:
+                nest: { 上: 20 }
+        tree:仕上げ>乾かす:
+            into: 上
+            into_at: 中央
+            frames: [ nest 左, inner 上 ]
+        tree:仕上げ>片付ける:
+            into: 上
+            into_at: 中央
+            frames: [ nest 左 ]
+    frames:
+        nest: { top: 48 }

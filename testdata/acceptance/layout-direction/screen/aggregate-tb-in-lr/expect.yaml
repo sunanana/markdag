@@ -20,7 +20,7 @@ expect:
             chain:実装>公開: R>L
             join:画面>実装: B>P
             join:API>実装: B>P
-            aggregate:実装: P>L
+            aggregate:実装: P>Ls
         label_on_text: []
         line_crosses: { text: [], frame_label: [], badge: [] }
         intrusions: 0

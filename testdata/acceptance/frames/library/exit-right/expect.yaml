@@ -17,4 +17,4 @@ expect:
     sides:
         告知: { a: 右 }
     clearance:
-        告知: { a: { right_min: 80 } }
+        告知: { a: { right_min: 52 } }

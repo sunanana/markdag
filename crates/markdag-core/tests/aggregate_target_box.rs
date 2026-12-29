@@ -4,7 +4,7 @@
 //   集約の行き先 T を共通の親の次へ動かす (3.2 の 4、8.6 の 1) と、T をメンバーに含む描く枠のどれかが
 //   動かす前は箱なのに動かしたあとは箱にできない (loose になる) とき、T は動かさない。
 //   T の配置上の親は Markdown の親のまま、T の位置は錨にそろえず今の真ん中の決まりで置く。
-//   集約の組と集約点は作り、集約点は 8.6 の 2 のまま (共通の親の線の点、枠の room の中)。route は [集約点, T の入る点]。
+//   集約の組と集約点は作り、集約点は 8.6 の 2 のまま (共通の親の線の点、枠の room の中)。
 //   戻すのは T へ入る集約だけで、同じ図のほかの集約は今までどおり動かす。warning は出さない。
 //   B-01 の形 (`設計/* --> 実装/統合`) では 統合 が 実装 の下に残り、開発チームの枠は根が 実装 1 つの箱になる。
 // 期待は関係 (配置上の親、箱と loose、枠どうしの重なり、点の列) で書き、px は断定しない。そろう所は 1e-6、上下左右は 0.5。
@@ -258,39 +258,25 @@ impl Run {
         self.result.aggregates[aggregate].point
     }
 
-    fn route(&self, aggregate: usize) -> &Vec<[f64; 2]> {
-        &self.result.aggregates[aggregate].route
+    // まとめた線の、集めた所から行き先まで。どの線も同じ点を通る
+    fn trunk(&self, aggregate: usize) -> Vec<[f64; 2]> {
+        let members = &self.result.aggregates[aggregate].edges;
+        let lines = self.result.routing.lines.iter();
+        let mut trunks = lines
+            .filter(|line| line.edge.is_some_and(|edge| members.contains(&edge)))
+            .map(|line| line.points[line.join_at.expect("集めた所がある")..].to_vec());
+        let trunk = trunks.next().expect("まとめた線の道筋がある");
+        assert!(
+            trunks.all(|other| other == trunk),
+            "行き先までの 1 本が同じ"
+        );
+        trunk
     }
 
     fn aggregate_frame_group(&self, aggregate: usize) -> Option<String> {
         self.result.aggregates[aggregate]
             .frame
             .map(|f| self.result.frames[f].frame.group.id.clone())
-    }
-
-    // まとめた PlacedEdge の points は [始点の端, 集約点, route の 2 点目以降] (design.md 3.5)
-    fn assert_points_follow_route(&self, aggregate: usize, what: &str) {
-        let placed_aggregate = &self.result.aggregates[aggregate];
-        assert!(
-            !placed_aggregate.edges.is_empty(),
-            "{what}: まとめた線がある"
-        );
-        for &index in &placed_aggregate.edges {
-            let placed = &self.result.edges[index];
-            let points = placed.points.as_ref().expect("集約した線は points を持つ");
-            assert_eq!(
-                points.len(),
-                placed_aggregate.route.len() + 1,
-                "{what}: points は route より 1 点多い"
-            );
-            for (k, point) in placed_aggregate.route.iter().enumerate() {
-                assert_point(
-                    points[k + 1],
-                    *point,
-                    &format!("{what}: points[{}] は route[{k}]", k + 1),
-                );
-            }
-        }
     }
 }
 
@@ -310,13 +296,6 @@ fn center_x(rect: &Rect) -> f64 {
 
 fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= TOL
-}
-
-fn assert_point(actual: [f64; 2], expected: [f64; 2], what: &str) {
-    assert!(
-        same(actual[0], expected[0]) && same(actual[1], expected[1]),
-        "{what}: {actual:?} が {expected:?} と同じでない"
-    );
 }
 
 fn assert_aligned(actual: f64, expected: f64, what: &str) {
@@ -541,9 +520,9 @@ fn aggregate_target_box_b01_frames_do_not_overlap() {
 }
 
 #[test]
-fn aggregate_target_box_b01_point_on_the_common_parent_column_and_route_into_target() {
+fn aggregate_target_box_b01_point_on_the_common_parent_column_and_line_into_target() {
     // 集約点は 8.6 の 2 のまま: 設計 へ入る線の延長上 (設計 の中央の x)、設計チームの枠の room の中。
-    // 集約点からの 1 本は 統合 の上の辺の中央へ入る
+    // 集めた所からの 1 本は 統合 の上の辺の中央へ入る
     let run = run(B01_NESTED_TARGET_FRAME);
     let a = run.aggregate("統合", "設計");
     assert_eq!(
@@ -560,18 +539,17 @@ fn aggregate_target_box_b01_point_on_the_common_parent_column_and_route_into_tar
             "集約点は {source} より下"
         );
     }
-    let route = run.route(a);
-    assert_eq!(route.len(), 2, "route は 2 点 (中と外が TB)");
-    assert_point(
-        route[1],
-        [run.cx("統合"), run.rect("統合").y],
-        "route の終わりは 統合 の上の辺の中央",
+    let trunk = run.trunk(a);
+    let end = *trunk.last().expect("点がある");
+    assert_aligned(end[0], run.cx("統合"), "線は 統合 の中央へ入る");
+    assert!(
+        end[1] < run.rect("統合").y,
+        "線は 統合 の上から入る ({end:?})"
     );
     assert!(
         run.rect("統合").y >= bottom(&run.outline("design")) - TOL,
         "統合 は設計チームの枠の下 (深さの制約はそのまま)"
     );
-    run.assert_points_follow_route(a, "b01");
 }
 
 #[test]
@@ -638,9 +616,9 @@ fn aggregate_target_box_d001_target_without_frame_still_moves() {
     let column = run.cx("設計");
     assert_aligned(run.point(a)[0], column, "集約点の x は 設計 の中央の x");
     assert_aligned(run.cx("告知"), column, "告知 の中央の x は 設計 の中央の x");
-    let route = run.route(a);
-    assert_eq!(route.len(), 2, "route は 2 点");
-    assert_aligned(route[1][0], route[0][0], "集約点からの 1 本は縦");
+    let trunk = run.trunk(a);
+    assert_eq!(trunk.len(), 2, "集めた所からの 1 本はまっすぐ");
+    assert_aligned(trunk[0][0], column, "集めた所は行き先の列");
 }
 
 #[test]
@@ -685,9 +663,9 @@ fn aggregate_target_box_mixed_reverts_only_the_breaking_aggregate() {
     let column = run.cx("調査");
     assert_aligned(run.point(a)[0], column, "集約点の x は 調査 の中央の x");
     assert_aligned(run.cx("告知"), column, "告知 の中央の x は 調査 の中央の x");
-    let route = run.route(a);
-    assert_eq!(route.len(), 2, "route は 2 点");
-    assert_aligned(route[1][0], route[0][0], "集約点からの 1 本は縦");
+    let trunk = run.trunk(a);
+    assert_eq!(trunk.len(), 2, "集めた所からの 1 本はまっすぐ");
+    assert_aligned(trunk[0][0], column, "集めた所は行き先の列");
     assert!(
         run.rect("告知").y >= bottom(&run.outline("research")) - TOL,
         "告知 は調査チームの枠の下"

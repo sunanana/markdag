@@ -9,6 +9,12 @@ import type { EditorHarness } from './editor-harness';
 
 type EditorWindow = Window & { editorHarness: EditorHarness; editor: MarkdagEditor | undefined };
 
+// 1 行のノードの高さと、上の辺から題の真ん中まで (縮めない図の px)
+const ROW_HEIGHT = 20;
+const TITLE_MIDDLE = 10;
+// 箱の左の辺から、下線の左の端まで
+const NODE_SIDE = 8;
+
 interface Box {
     left: number;
     top: number;
@@ -171,15 +177,25 @@ for (const parent of PARENTS) {
             expect(await sourceOf(page)).toBe(before);
         });
 
-        test('線を引くドラッグは、マウスカーソルまで線を引き、カーソルの下のノードを移す先にする @editor', async ({ page }) => {
+        test('線を引くドラッグは、マウスカーソルまで線を引き、カーソルの下のノードを移す先にして、その左の端の題の高さにつなぐ @editor', async ({ page }) => {
             await open(page, parent);
             await pressNode(page, FIRST);
-            const target = middleOf(await boxOf(page, nodeBox(LAST)));
-            await drag(page, middleOf(await boxOf(page, '.mdag-editor-handle[data-handle="link"] circle')), target);
+            const node = await boxOf(page, nodeBox(LAST));
+            const target = middleOf(node);
+            const ground: [number, number] = [target[0], node.bottom + 60 * scale];
+            await drag(page, middleOf(await boxOf(page, '.mdag-editor-handle[data-handle="link"] circle')), ground);
+            await expect(page.locator('.mdag-node[data-drop-target]')).toHaveCount(0);
+            const end = async (): Promise<[number, number]> => middleOf(await boxOf(page, '.mdag-editor-link-layer circle'));
+            const [x, y] = await end();
+            near(x, ground[0], '線の先の左右');
+            near(y, ground[1], '線の先の上下');
+
+            await page.mouse.move(...target);
+            await frames(page);
             await expect(page.locator('.mdag-node[data-drop-target]')).toHaveAttribute('data-id', String(LAST));
-            const [x, y] = middleOf(await boxOf(page, '.mdag-editor-link-layer circle'));
-            near(x, target[0], '線の先の左右');
-            near(y, target[1], '線の先の上下');
+            const [left, middle] = await end();
+            near(left, node.left - NODE_SIDE * scale, 'ノードの左の端');
+            near(middle, node.top + (TITLE_MIDDLE * (node.bottom - node.top)) / ROW_HEIGHT, '題の高さ');
             await page.keyboard.press('Escape');
             await page.mouse.up();
         });

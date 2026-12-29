@@ -854,6 +854,13 @@ function targetsInPage(margin: number): Target[] {
 // 地は押下を受けない (当たり判定に出ない) ので、当たった要素とその祖先の比べはこれで 0.13.0 と同じ形になる
 const withoutNewLayers = (path: string): string => path.replace(/div\.mdag-pan:\d+>/g, '').replace(/(div\.mdag-canvas:\d+>)([a-z]+(?:\.[\w-]+)*):\d+/g, '$1$2');
 
+// 0.13.0 と形の違う所。線は形が違うので、どちらかの頁で線に当たる点は比べない。
+// 枠は下の余白が 6px 広いので、片方の頁だけで枠の辺に当たり、もう片方では何もない所に当たる点も比べない
+const isOnLine = (path: string): boolean => path.includes('path.mdag-edge-hit');
+const isOnFrame = (path: string): boolean => /rect\.mdag-frame\b[^>]*$/.test(path);
+const isBlank = (path: string): boolean => /div\.mdag-viewport:\d+$/.test(path);
+const isReshaped = (a: string, b: string): boolean => isOnLine(a) || isOnLine(b) || (isOnFrame(a) && isBlank(b)) || (isBlank(a) && isOnFrame(b));
+
 function compareScans(a: CursorScan, b: CursorScan): { points: number; different: number; examples: string[] } {
     if (a.columns !== b.columns || a.rows !== b.rows) throw new Error(`比べる 2 つの点の格子が違う (${a.columns}x${a.rows} / ${b.columns}x${b.rows})`);
     let different = 0;
@@ -861,6 +868,7 @@ function compareScans(a: CursorScan, b: CursorScan): { points: number; different
     for (let i = 0; i < a.cells.length; i += 1) {
         const ea = a.table[a.cells[i] ?? -1] ?? ['(missing)', '(missing)'];
         const eb = b.table[b.cells[i] ?? -1] ?? ['(missing)', '(missing)'];
+        if (isReshaped(ea[0], eb[0])) continue;
         if (withoutNewLayers(ea[0]) !== withoutNewLayers(eb[0]) || ea[1] !== eb[1]) {
             different += 1;
             if (examples.length < 5) examples.push(`(${(i % a.columns) * 10}, ${Math.floor(i / a.columns) * 10}) 今 ${ea.join(' / ')}、0.13.0 ${eb.join(' / ')}`);
@@ -916,6 +924,28 @@ async function cursorHit({ browser, example, spec, size }: RunContext): Promise<
     return problems;
 }
 
+type Places = Array<[number, { x: number; y: number; width: number; height: number }]>;
+
+// その頁の、ノードの場所
+async function placesOn(browser: Browser, size: Size, url: string): Promise<Places> {
+    const { page } = await openPage(browser, url, size);
+    const places = await page.evaluate((): Places => [...(window as any).markdagStandalone.view.targets]);
+    await page.context().close();
+    return places;
+}
+
+// 頁の中で、ノードを places の場所に置き直す
+function putAt(places: Places): void {
+    const rects = new Map(places);
+    (window as any).markdagStandalone.view.setOptions({
+        animate: false,
+        layoutOverride: (graph: any) => ({
+            rects: new Map(graph.nodes.map(({ id }: any) => [id, rects.get(id)])),
+            edges: graph.edges.map((edge: any) => ({ edge, source: [0, 0], target: [0, 0], isLayoutLink: graph.layoutParent.get(edge.target) === edge.source })),
+        }),
+    });
+}
+
 // 1 つの組の比べ (tools/cursor.ts の runCursorCheck と同じ): 倍率ごとに、止まっている間の全部の点と、今のビルドの頁で探した種類ごとの点を押している間の全部の点
 async function cursorPair(
     browser: Browser,
@@ -943,6 +973,7 @@ async function cursorPair(
             page.on('pageerror', (error) => errors.push(error.message));
             await page.goto(url);
             await page.waitForFunction(() => Boolean((window as any).markdagStandalone?.view), null, { timeout: WAIT });
+            if (url === current) await page.evaluate(putAt, places);
             await page.evaluate((t) => (window as any).markdagStandalone.view.setTransform(t), transform);
             await frames(page, settleFrames);
             let scan: CursorScan;
@@ -964,6 +995,8 @@ async function cursorPair(
             await context.close();
         }
     };
+    // ノードの間隔は 0.13.0 と違うので、今のビルドの頁では、ノードを 0.13.0 の頁と同じ場所に置いて比べる
+    const places = await placesOn(browser, size, urls.baseline);
     let different = 0;
     let presses = 0;
     for (const [scaleName, scene] of [
@@ -983,6 +1016,7 @@ async function cursorPair(
             const page = await context.newPage();
             await page.goto(current);
             await page.waitForFunction(() => Boolean((window as any).markdagStandalone?.view), null, { timeout: WAIT });
+            await page.evaluate(putAt, places);
             await page.evaluate((t) => (window as any).markdagStandalone.view.setTransform(t), transform);
             await frames(page, settleFrames);
             targets = await page.evaluate(targetsInPage, 20);
@@ -994,9 +1028,12 @@ async function cursorPair(
             presses += 1;
             const point = { x: target.x, y: target.y };
             const [a, b] = [await scanOn(pages[0]!.url, pages[0]!.label, transform, point), await scanOn(pages[1]!.url, pages[1]!.label, transform, point)];
-            const c = compareScans(a, b);
+            // 線を押す点は、0.13.0 の頁では線の上にないことがある。そのときは、今のビルドの頁で線に当たって pointer になることだけを見る
+            const isLineOnlyNow = target.kind === 'edge' && a.at !== null && b.at !== null && isOnLine(a.at.path) && !isOnLine(b.at.path);
+            const c = isLineOnlyNow ? { points: 0, different: 0, examples: [] } : compareScans(a, b);
             const label = `${scale} 押している間 ${target.kind} (${point.x}, ${point.y})`;
-            const sameAt = a.at !== null && b.at !== null && withoutNewLayers(a.at.path) === withoutNewLayers(b.at.path) && a.at.cursor === b.at.cursor;
+            const isSameHit = a.at !== null && b.at !== null && withoutNewLayers(a.at.path) === withoutNewLayers(b.at.path) && a.at.cursor === b.at.cursor;
+            const sameAt = target.kind === 'edge' ? a.at !== null && isOnLine(a.at.path) && a.at.cursor === 'pointer' : isSameHit;
             different += c.different + (sameAt ? 0 : 1);
             if (c.different > 0) problems.push(`${label}: ${c.points} 点のうち違う点 ${c.different}: ${c.examples.join('; ')}`);
             if (!sameAt) problems.push(`${label}: 押した点の要素とカーソルが違う: 今 ${JSON.stringify(a.at)}、0.13.0 ${JSON.stringify(b.at)}`);
@@ -1014,12 +1051,12 @@ async function cursorPair(
 // LoD の待ち (200ms) を超えることがあり、出来事のあとの LoD ではなく待ちが切れたあとを読んでしまうため)
 
 // 状態に置き、置き終えた時刻とそのときの LoD を返す
-async function putState(page: Page, state: string): Promise<{ lod: boolean; at: number }> {
+async function putState(page: Page, state: string, start: Transform): Promise<{ lod: boolean; at: number }> {
     return page.evaluate(
-        async ([s, fold]) => {
+        async ([s, fold, from]) => {
             const ex = (window as any).__ex;
             const v = ex.v;
-            v.fit();
+            v.setTransform(from);
             await new Promise((r) => requestAnimationFrame(r));
             if (s === 'S2') ex.press();
             if (s === 'S3' || s === 'S4') {
@@ -1042,7 +1079,7 @@ async function putState(page: Page, state: string): Promise<{ lod: boolean; at: 
             }
             return { lod: ex.lod() as boolean, at: performance.now() };
         },
-        [state, FOLD_NODE] as const,
+        [state, FOLD_NODE, start] as const,
     );
 }
 
@@ -1114,14 +1151,14 @@ interface CellRead {
 const PUT_ATTEMPTS = 3;
 
 // マスごとに頁を読み直し、状態に置いてから出来事を 1 つ送り、あと (2 コマ後) と 250ms 後を読む
-async function readCell(opened: Opened, url: string, size: Size, state: string, event: string, resizeTo: { width: number; height: number }): Promise<CellRead> {
+async function readCell(opened: Opened, url: string, size: Size, state: string, event: string, resizeTo: { width: number; height: number }, start: Transform): Promise<CellRead> {
     const { page, errors } = opened;
     for (let attempt = 1; ; attempt += 1) {
         await page.setViewportSize({ width: size.width, height: size.height });
         await load(page, url);
         await page.evaluate(installHelpers);
         errors.length = 0;
-        const put = await putState(page, state);
+        const put = await putState(page, state, start);
         const sent = await sendEvent(page, event, resizeTo);
         await frames(page, 2);
         const after = await readState(page);
@@ -1185,9 +1222,16 @@ async function sweep({ browser, example, spec, current: currentPage, size }: Run
     const rows = new Map<string, { lod?: unknown }>(((spec.measured?.rows ?? []) as Array<{ cell: string; lod?: unknown }>).map((row) => [row.cell, row]));
     const opened = { current: await openPage(browser, current, size), baseline: await openPage(browser, baselineUrl, size) };
     try {
+        // ノードの間隔は 0.13.0 と違うので、全体を入れた表示位置も違う。0.13.0 の頁で入れた表示位置に、両方の頁を置いて始める
+        const start = await opened.baseline.page.evaluate((): Transform => {
+            const { v } = (window as any).__ex;
+            v.fit();
+            const { x, y, k } = v.getTransform();
+            return { x, y, k };
+        });
         for (const cell of cells) {
-            const imp = await readCell(opened.current, current, size, state, cell.event, resizeTo);
-            const base = await readCell(opened.baseline, baselineUrl, size, state, cell.event, resizeTo);
+            const imp = await readCell(opened.current, current, size, state, cell.event, resizeTo, start);
+            const base = await readCell(opened.baseline, baselineUrl, size, state, cell.event, resizeTo, start);
             const check = layerCheck(imp.after);
             const row: Record<string, unknown> = {
                 transformSameAs0130: JSON.stringify(imp.after.transform) === JSON.stringify(base.after.transform),

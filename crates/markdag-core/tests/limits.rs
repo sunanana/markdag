@@ -475,3 +475,62 @@ fn limits_html_heading_block_is_an_info_diagnostic() {
         })
     );
 }
+
+// 足した幅が丸めで消えるほど大きい数でも、集約点を離す計算が終わる
+#[test]
+fn limits_layout_of_joins_beside_a_huge_node_ends() {
+    let source = "---
+markdag:
+    relations:
+        join:
+            - $a & $e & $b --> $f
+            - $g & $c & $d --> $g
+---
+- a1 $a
+    - b1 $b
+- c1 $c
+    - d1 $d
+    - e1 $e
+- f1 $f
+    - g1 $g
+";
+    let parsed = parse_document(source);
+    let options = ModelOptions::default();
+    let model = build_model(&parsed.nodes, &parsed.frontmatter, Some(source), &options);
+    for huge in [1e18, 1e25, 1e299] {
+        let size_of = |name: &str| match name {
+            "a1" => (1e12, 20.0),
+            "d1" => (96.0, huge),
+            "f1" => (216.0, 20.0),
+            _ => (40.0, 20.0),
+        };
+        let nodes = parsed.nodes.iter().map(|node| {
+            let (width, height) = size_of(&node.ref_text);
+            LayoutInputNode {
+                id: node.id,
+                label: node.ref_text.clone(),
+                width,
+                height,
+                groups: Vec::new(),
+            }
+        });
+        let edges = parsed.nodes.iter().filter_map(|node| {
+            Some(LayoutInputEdge {
+                source: node.parent?,
+                target: node.id,
+            })
+        });
+        let input = LayoutInput {
+            name: "huge".to_string(),
+            nodes: nodes.collect(),
+            tree_edges: edges.collect(),
+            relations: model.relations.clone(),
+            suppress_root_line: Vec::new(),
+            folded: Vec::new(),
+        };
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(layout(input, None).is_ok()));
+        let ended = wait.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(ended, Ok(true), "高さ {huge}");
+    }
+}

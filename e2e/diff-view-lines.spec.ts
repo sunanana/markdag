@@ -26,6 +26,8 @@ type LinesPage = DiffLabWindow & {
     marked: () => string[];
     edgeOf: (source: string, target: string) => SVGPathElement | undefined;
     idOf: (name: string) => number;
+    // 線の折れ線。角を丸める前の、線分ごとの「横は y、縦は x」の並び
+    runsOf: (d: string) => string[];
     // ノードと残像の、配置の矩形
     rects: () => Array<{ name: string; x: number; y: number; width: number; height: number }>;
 };
@@ -51,13 +53,21 @@ test.beforeEach(async ({ page }) => {
         const spotOf = ({ x, y }: DOMPoint): string => {
             const near = (left: number, top: number): boolean => Math.hypot(x - left, y - top) < 1.5;
             for (const rect of target.rects()) {
-                // ノードの線は下線の端に付く。残像には下線がないので、箱の枠に付く
-                const inset = rect.name.startsWith('*') ? 5 : 0;
+                // ノードから出る線と木の線は下線の端に、入る矢印は題の高さに付く。残像には下線がないので、どれも箱の枠の真ん中に付く
+                const isGhost = rect.name.startsWith('*');
+                const inset = isGhost ? 5 : 0;
                 const [left, middle, right, bottom] = [rect.x + inset, rect.x + rect.width / 2, rect.x + rect.width - inset, rect.y + rect.height];
-                if (near(left, bottom)) return `${rect.name}:左`;
-                if (near(right, bottom)) return `${rect.name}:右`;
-                // 矢じりを付ける線は、上の辺から 4 離れて止まる。開閉の丸のあるノードからは、丸の下の端から出る
+                const [title, line] = [rect.y + 10, isGhost ? rect.y + rect.height / 2 : bottom];
+                if (near(left, line)) return `${rect.name}:左`;
+                if (near(right, line)) return `${rect.name}:右`;
+                // 残像へ木の線と矢印の両方が入るときは、矢印を 4 上へ、木の線を 6 下へ分ける
+                if (isGhost && near(left, line - 4)) return `${rect.name}:左の上寄り`;
+                if (isGhost && near(left, line + 6)) return `${rect.name}:左の下寄り`;
+                if (near(left, title)) return `${rect.name}:左の題`;
+                if (near(right, title)) return `${rect.name}:右の題`;
+                // 矢じりを付ける線は、上の辺から 4 離れて止まる。上から矢印も入るノードへは、木の線は 12 左に入る。開閉の丸のあるノードからは、丸の下の端から出る
                 if (near(middle, rect.y) || near(middle, rect.y - 4)) return `${rect.name}:上`;
+                if (near(middle - 12, rect.y) || near(middle - 12, rect.y - 4)) return `${rect.name}:上の左寄り`;
                 if (Math.abs(x - middle) < 1 && y > bottom - 1 && y < bottom + 16) return `${rect.name}:下`;
             }
             return `${Math.round(x)},${Math.round(y)}`;
@@ -78,6 +88,16 @@ test.beforeEach(async ({ page }) => {
                 stroke: getComputedStyle(path).stroke,
                 arrow: target.arrowOf(path),
             }));
+        target.runsOf = (d) => {
+            // 角は、丸める前の点 (Q の 1 つ目の点) で読む
+            const points = [...d.matchAll(/[MLQ]\s*([-\d.e]+)[, ]([-\d.e]+)/g)].map(([, x, y]) => [Number(x), Number(y)] as const);
+            const runs = points.slice(1).flatMap(([x, y], index) => {
+                const [fromX, fromY] = points[index] as readonly [number, number];
+                if (Math.hypot(x - fromX, y - fromY) < 0.1) return [];
+                return [Math.abs(y - fromY) < Math.abs(x - fromX) ? `y${y.toFixed(1)}` : `x${x.toFixed(1)}`];
+            });
+            return runs.filter((run, index) => run !== runs[index - 1]);
+        };
         target.idOf = (name) => target.diagram.view.getDocument()?.parsed.nodes.find((node) => node.refText === name)?.id ?? 0;
         const nodeName = (id: string): string => target.diagram.view.getDocument()?.parsed.nodes[Number(id) - 1]?.refText ?? '';
         target.marked = () =>
@@ -106,6 +126,15 @@ const lines = (page: Page): Promise<Line[]> => page.evaluate(() => (window as un
 const marked = (page: Page): Promise<string[]> => page.evaluate(() => (window as unknown as LinesPage).marked());
 const brief = (found: Line[], role?: string): string[] => found.filter((line) => role === undefined || line.role === role).map(({ mark, from, to }) => `${mark} ${from} > ${to}`);
 
+// 消す前の図の線の折れ線を、同じ箱の残像へ入る線の折れ線に直す。残像には下線がないので、横から入る木の線は、下線の高さではなく
+// 箱の真ん中 (1 行なら 10 上。矢印も入るなら 4 上) に入る。まっすぐだった線には、そのための段が 1 つできる (段の場所は drawn のまま)
+const intoGhost = (runs: string[], drawn: string[], hasArrow = false): string[] => {
+    const last = runs[runs.length - 1] ?? '';
+    if (!last.startsWith('y')) return runs;
+    const end = `y${(Number(last.slice(1)) - (hasArrow ? 4 : 10)).toFixed(1)}`;
+    return runs.length === 1 ? [last, drawn[1] ?? '', end] : [...runs.slice(0, -1), end];
+};
+
 test.describe('線の端が箱に付く', () => {
     const BEFORE = '- 甲 $a\n    - 子\n- 乙 $b\n    - 消える $c\n        - 消える 子\n- 丙 $d\n- 動く $e\n';
     const AFTER = '- 甲 $a\n    - 子\n    - 動く $e\n- 乙 $b\n    - 足す $f\n- 丙 $d\n';
@@ -115,40 +144,40 @@ test.describe('線の端が箱に付く', () => {
     test('左から右', async ({ page }) => {
         await draw(page, doc(`# 計画\n\n${BEFORE}`, depends(...FROM)), doc(`# 計画\n\n${AFTER}`, depends(...TO)));
         const found = await lines(page);
-        expect(brief(found, 'ghost')).toEqual(['removed 乙:右 > *消える:左', 'removed *消える:右 > *消える 子:左', 'moved 計画:右 > *動く:左']);
-        expect(brief(found, 'flow').sort()).toEqual(['added 乙:右 > 足す:左', 'added 甲:右 > 動く:左', 'added 甲:右 > 足す:左', 'added 足す:右 > 丙:左'].sort());
-        expect(brief(found, 'relation')).toEqual(['removed 甲:右 > *消える:左', 'removed 甲:右 > 丙:左', 'removed *消える:右 > 丙:左']);
+        expect(brief(found, 'ghost')).toEqual(['removed 乙:右 > *消える:左の下寄り', 'removed *消える:右 > *消える 子:左', 'moved 計画:右 > *動く:左']);
+        expect(brief(found, 'flow').sort()).toEqual(['added 乙:右 > 足す:左', 'added 甲:右 > 動く:左', 'added 甲:右 > 足す:左の題', 'added 足す:右 > 丙:左の題'].sort());
+        expect(brief(found, 'relation')).toEqual(['removed 甲:右 > *消える:左の上寄り', 'removed 甲:右 > 丙:左の題', 'removed *消える:右 > 丙:左の題']);
         expect(await marked(page)).toEqual(expect.arrayContaining(['tree 乙 > 足す = added', 'tree 甲 > 動く = added', 'depends 甲 > 足す = added', 'depends 足す > 丙 = added']));
         expect(await marked(page)).toHaveLength(4);
         // 矢じりは関係の線だけ。色は線と同じ
         for (const { hasArrow, arrow, stroke } of found) expect(arrow).toBe(hasArrow ? stroke : null);
         expect(new Set(found.map(({ stroke }) => stroke)).size).toBe(3);
-        expect(found.filter(({ hasArrow }) => hasArrow).map(({ role, to }) => `${role} ${to}`).sort()).toEqual(['flow 丙:左', 'flow 足す:左', 'relation *消える:左', 'relation 丙:左', 'relation 丙:左'].sort());
+        expect(found.filter(({ hasArrow }) => hasArrow).map(({ role, to }) => `${role} ${to}`).sort()).toEqual(['flow 丙:左の題', 'flow 足す:左の題', 'relation *消える:左の上寄り', 'relation 丙:左の題', 'relation 丙:左の題'].sort());
     });
 
     test('上から下', async ({ page }) => {
         await draw(page, doc(`# 計画\n\n${BEFORE}`, `    direction: TB\n${depends(...FROM)}`), doc(`# 計画\n\n${AFTER}`, `    direction: TB\n${depends(...TO)}`));
         const found = await lines(page);
-        expect(brief(found, 'ghost')).toEqual(['removed 乙:下 > *消える:上', 'removed *消える:下 > *消える 子:上', 'moved 計画:下 > *動く:上']);
-        expect(brief(found, 'flow').sort()).toEqual(['added 乙:下 > 足す:上', 'added 甲:下 > 動く:上', 'added 甲:下 > 足す:上', 'added 足す:下 > 丙:上'].sort());
+        expect(brief(found, 'ghost')).toEqual(['removed 乙:下 > *消える:上の左寄り', 'removed *消える:下 > *消える 子:上', 'moved 計画:下 > *動く:上']);
+        expect(brief(found, 'flow').sort()).toEqual(['added 乙:下 > 足す:上の左寄り', 'added 甲:下 > 動く:上', 'added 甲:下 > 足す:上', 'added 足す:下 > 丙:上'].sort());
         expect(brief(found, 'relation')).toEqual(['removed 甲:下 > *消える:上', 'removed 甲:下 > 丙:上', 'removed *消える:下 > 丙:上']);
     });
 
-    test('向きの違うグループをまたぐ: 端は、それぞれのノードのいる範囲の向き', async ({ page }) => {
+    test('向きの違うグループをまたぐ: 上から下の枠の中へも、線の進む向きのまま横から入る。手前へ戻る線は、枠の外の行き先の右に入る', async ({ page }) => {
         const head = '    groups:\n        g: { boundary: true, direction: TB }\n';
         const before = '# 計画\n\n- 外 $a\n- 枠 %g\n    - 中 $b\n    - 消える $c\n    - 残る\n- 動く $e\n- 他 $z\n';
         const after = '# 計画\n\n- 外 $a\n- 枠 %g\n    - 中 $b\n        - 動く $e\n    - 残る\n    - 足す $f\n- 他 $z\n';
         await draw(page, doc(before, head + depends('$a --> $b', '$a --> $c', '$c --> $z')), doc(after, head + depends('$a --> $f')));
         const found = await lines(page);
-        expect(brief(found, 'relation')).toEqual(['removed 外:右 > 中:上', 'removed 外:右 > *消える:上', 'removed *消える:下 > 他:左']);
+        expect(brief(found, 'relation')).toEqual(['removed 外:右 > 中:左の題', 'removed 外:右 > *消える:左', 'removed *消える:左 > 他:右の題']);
         for (const { from, to, d } of [...found].filter(({ role }) => role !== 'move')) {
-            expect(from, d).toMatch(/:[左右上下]$/);
-            expect(to, d).toMatch(/:[左右上下]$/);
+            expect(from, d).toMatch(/:[左右上下]/);
+            expect(to, d).toMatch(/:[左右上下]/);
         }
         expect(brief(found, 'flow')).toHaveLength(3);
     });
 
-    test('残像へ入る線の通り道は、消す前の図の線と同じ', async ({ page }) => {
+    test('残像へ入る線の通り道は、消す前の図の線と同じで、最後だけ箱の枠の真ん中へ入る', async ({ page }) => {
         const before = '# 計画\n\n- 枠 %g\n    - 一\n    - 消える 甲\n        - 消える 乙\n        - 消える 丙\n    - 三\n- 親\n    - 四 %h\n    - 消える 丁 %h\n    - 五 %h\n- 後ろ\n    - 消える 戊\n';
         const after = before.split('\n').filter((line) => !line.includes('消える')).join('\n');
         for (const head of ['', '    direction: TB\n', '    groups:\n        g: { boundary: true, direction: TB }\n        h: { boundary: true, direction: TB }\n']) {
@@ -157,18 +186,17 @@ test.describe('線の端が箱に付く', () => {
                     const target = window as unknown as LinesPage;
                     target.diagram = target.lab.draw(before as string);
                     // 開閉の丸のあるノードから下へ出る線は、丸のない残像では始まりが変わるので、子のあるノードは入る線だけを比べる
-                    const want = ['消える 甲', '消える 丁', '消える 戊'].map((name) => [...document.querySelectorAll('.mdag-edge')].find((path) => (path as SVGElement).dataset.key?.endsWith(`>${target.idOf(name)}`))?.getAttribute('d'));
+                    const want = ['消える 甲', '消える 丁', '消える 戊'].map((name) => [...document.querySelectorAll('.mdag-edge')].find((path) => (path as SVGElement).dataset.key?.endsWith(`>${target.idOf(name)}`))?.getAttribute('d') ?? '');
                     target.diagram = target.lab.draw(after as string, { diffFrom: before });
                     const got = target.lines();
-                    return { want, got: got.filter(({ to }) => !/乙|丙/.test(to)).map(({ d }) => d), count: got.length };
+                    return { want: want.map(target.runsOf), got: got.filter(({ to }) => !/乙|丙/.test(to)).map(({ d }) => target.runsOf(d)), count: got.length };
                 },
                 [doc(before, head), doc(after, head)],
             );
             expect(found.count).toBe(5);
             // 後ろの親は、子が消えて開閉の丸がなくなるので、上から下では始まりが変わる
             const compared = head.includes('direction: TB\n') ? 2 : 3;
-            // 終わりは、残像の枠まで伸ばした分だけ長い
-            found.got.slice(0, compared).forEach((d, index) => expect(d.replace(/^M\S+?L/, 'M')).toContain(`${found.want[index]}L`));
+            found.got.slice(0, compared).forEach((runs, index) => expect(runs, found.want[index]?.join(' ')).toEqual(intoGhost(found.want[index] as string[], runs)));
         }
     });
 
@@ -185,8 +213,8 @@ test.describe('線の端が箱に付く', () => {
             },
             [before, before.replace('- 消える %h\n', '')],
         );
-        // 文字をよけて曲がる線
-        expect(found.want).toMatch(/C.*L.*C/);
+        // ノードと枠をよけて曲がる線
+        expect(found.want).toMatch(/Q.*Q.*Q/);
         expect(found.got).toBe(found.want);
     });
 
@@ -195,8 +223,9 @@ test.describe('線の端が箱に付く', () => {
     test('乱数で作った 1,200 組: ノードと枠の場所が消す前と同じなら、残った線と残像へ入る木の線も、消す前と同じ所を通る', async ({ page }) => {
         // 図を 2,400 回描く。ほかのテストと並べて回すと、Firefox では既定の時間を超える
         test.setTimeout(120_000);
-        const found = await page.evaluate(() => {
+        const found = await page.evaluate((intoGhostText) => {
             const target = window as unknown as LinesPage;
+            const intoGhost = new Function(`return ${intoGhostText}`)() as (runs: string[], drawn: string[], hasArrow: boolean) => string[];
             let seed = 5;
             const rand = (count: number): number => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 8) % count;
             const wrong: string[] = [];
@@ -253,19 +282,29 @@ test.describe('線の端が箱に付く', () => {
                 if (placesNow() !== places) continue;
                 tally.compared += 1;
                 const label = `${round}\n${before}\n消す: ${[...gone].join()}`;
+                // 角の丸みは、同じ角を曲がる消えた線とそろえるので、丸める前の折れ線で比べる
+                const shapeOf = (d: string): string => target.runsOf(d).join(' ');
                 for (const [key, d] of look()) {
                     tally.lines += 1;
-                    if (want.get(key) !== d) wrong.push(`${label}\n${key}\n${want.get(key)}\n${d}`);
+                    if (shapeOf(want.get(key) ?? '') !== shapeOf(d)) wrong.push(`${label}\n${key}\n${want.get(key)}\n${d}`);
                 }
-                const incoming = [...want].filter(([key]) => key.startsWith('tree ') && [...gone].some((index) => key.endsWith(` > 項目${index}`))).map(([, d]) => d);
-                const ghosts = [...document.querySelectorAll('.mdag-diff-line[data-line="ghost"]')].map((path) => path.getAttribute('d') ?? '');
-                tally.ghosts += ghosts.length;
-                tally.bent += incoming.filter((d) => (d.match(/[CL]/g)?.length ?? 0) > 1).length;
-                const middles = ghosts.map((d) => d.replace(/^M\S+?L/, 'M').replace(/L[^L]*$/, ''));
-                if (middles.sort().join('\n') !== incoming.sort().join('\n')) wrong.push(`${label}\n残像へ入る線\n${incoming.join('\n')}\n\n${middles.join('\n')}`);
+                const all = target.lines();
+                const drawn = all.filter(({ role }) => role === 'ghost');
+                const ghosts = new Map(drawn.map(({ to, d }) => [/^\*(項目\d+):/.exec(to)?.[1], target.runsOf(d)]));
+                const incoming = [...gone].flatMap((index) => [...want].filter(([key]) => key.startsWith('tree ') && key.endsWith(` > 項目${index}`)).map(([, d]) => [index, target.runsOf(d)] as const));
+                tally.ghosts += drawn.length;
+                if (ghosts.size !== incoming.length) wrong.push(`${label}\n残像へ入る線の数 ${incoming.length} と ${ghosts.size}`);
+                for (const [index, runs] of incoming) {
+                    if (runs.length > 1) tally.bent += 1;
+                    const found = ghosts.get(`項目${index}`) ?? [];
+                    const wanted = intoGhost(runs, found, all.some(({ role, to }) => role === 'relation' && to.startsWith(`*項目${index}:左`)));
+                    // 0.1 に丸めた数なので、0.1 の違いは同じとみなす
+                    const isSame = wanted.length === found.length && wanted.every((run, at) => run[0] === found[at]?.[0] && Math.abs(Number(run.slice(1)) - Number(found[at]?.slice(1))) < 0.15);
+                    if (!isSame) wrong.push(`${label}\n残像 項目${index} へ入る線\n${wanted.join(' ')}\n${found.join(' ')}`);
+                }
             }
             return { wrong, tally };
-        });
+        }, intoGhost.toString());
         expect(found.wrong.slice(0, 1), `${found.wrong.length} か所`).toEqual([]);
         expect(found.tally.compared).toBeGreaterThan(200);
         expect(found.tally.ghosts).toBeGreaterThan(100);
@@ -383,7 +422,7 @@ test.describe('足した線と、元の線', () => {
     test('題のなくなったルートから出ていた関係を消すと、名前のないルートの箱から、消した線が出る', async ({ page }) => {
         const body = '- 甲 $a\n    - 乙 $b\n- 丙\n';
         await draw(page, `---\ntitle: 計画\nmarkdag:\n    relations:\n        depends:\n            - 計画 --> $b\n---\n\n${body}`, doc(body));
-        expect(brief(await lines(page))).toEqual(['removed 計画:右 > 乙:左']);
+        expect(brief(await lines(page))).toEqual(['removed 計画:右 > 乙:左の題']);
     });
 });
 
@@ -416,7 +455,7 @@ test.describe('閉じた枝でまとまった線', () => {
         expect(await marked(page)).toEqual(['depends 箱 > 先 = changed']);
         await draw(page, doc(body, depends('$a --> $c', '$b --> $c')), doc(body));
         await fold(page, '箱');
-        expect(brief(await lines(page))).toEqual(['removed 箱:右 > 先:左']);
+        expect(brief(await lines(page))).toEqual(['removed 箱:右 > 先:左の題']);
         // 閉じた枝の中どうしの線は出ない
         await draw(page, doc(body, depends('$a --> $b')), doc(body));
         await fold(page, '箱');
@@ -433,7 +472,7 @@ test.describe('閉じた枝でまとまった線', () => {
             arrows: (await lines(page)).map(({ hasArrow, to }) => `${hasArrow} ${/:/.test(to) ? to : '●'}`).sort(),
         });
         await draw(page, doc(flat, head), doc(flat, head + joins('$a & $b --> $c')));
-        expect(await look()).toEqual({ marked: ['aggregate ● > 先 = added'], points: ['added'], arrows: ['false ●', 'false ●', 'true 先:左'] });
+        expect(await look()).toEqual({ marked: ['aggregate ● > 先 = added'], points: ['added'], arrows: ['false ●', 'false ●', 'true 先:左の題'] });
         await draw(page, doc(flat, head + joins('$a & $b --> $c')), doc(flat, head + joins('$a & $b & $d --> $c')));
         expect(await look()).toEqual({ marked: ['aggregate ● > 先 = changed'], points: ['changed'], arrows: ['false ●'] });
     });

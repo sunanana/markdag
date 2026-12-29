@@ -2,7 +2,8 @@
 // 期待は design.md 9 章 (つまみ、線を引くドラッグの予告線、アイコン) と、scope.md の「範囲の確認 3/8」の a (GUI 編集を TB の範囲に合わせる)、
 // 「GUI 編集を触る 3/13」から書く。
 // - つまみ (Handles): TB は子の + が下、兄弟の + が右。LR と向きを渡さないときは子の + が右、兄弟の + が下。線を引く点はどちらもノードの右下の角
-// - 予告線 (LinkPreview): TB の始点からは下へ出て上から入る曲線、LR の始点からは右へ出て左から入る曲線
+// - 子の + と開閉の丸: 詳細を開いたノードで丸が題の高さに上がっても、丸に重ならない所まで + を下げる
+// - 予告線 (LinkPreview): 図の側から渡された線を、図の倍率に合わせた太さで描く (線の形は途中の線の計算のテストが見る)
 // - 帯の絵 (ContextBar): TB では子の追加の + が箱の下、兄弟追加の + が箱の右。名前と説明の文は向きで変えない
 // 描いた図の上での置き場 (px、開閉の丸との間) は e2e と受け入れの例が見る。ここでは部品が図の側へ頼む置き場と、部品が作る絵だけを見る。
 // DOM の層は、部品が作る要素のための小さな作り物 (この中の FakeElement) を document に差し込んで動かす
@@ -11,7 +12,7 @@ import * as core from '../src/core';
 import type { Direction, OverlayAnchor } from '../src/core';
 import { ContextBar } from '../src/editor/ui/context-bar';
 import { Handles, type PlusHandleKind } from '../src/editor/ui/handles';
-import { LinkPreview, type PreviewPoint, type PreviewStart } from '../src/editor/ui/link-preview';
+import { LinkPreview, type LinkDraft } from '../src/editor/ui/link-preview';
 
 // ---- 部品が作る要素の作り物 ----
 
@@ -38,6 +39,11 @@ class FakeElement {
 
     append(...nodes: FakeElement[]): void {
         this.children.push(...nodes);
+    }
+
+    appendChild(node: FakeElement): FakeElement {
+        this.children.push(node);
+        return node;
     }
 
     prepend(...nodes: FakeElement[]): void {
@@ -68,6 +74,7 @@ beforeEach(() => {
         createElement: (tagName: string) => new FakeElement(tagName),
         createElementNS: (_namespace: string, tagName: string) => new FakeElement(tagName),
     });
+    vi.stubGlobal('HTMLElement', FakeElement);
     vi.stubGlobal('ResizeObserver', FakeResizeObserver);
 });
 
@@ -82,17 +89,23 @@ const fake = (element: unknown): FakeElement => element as FakeElement;
 const NODE = 3;
 const PLUSES: readonly PlusHandleKind[] = ['child', 'sibling'];
 
-// 図に重ねる口の作り物。今重ねているつまみと、その相手と置き場を持つ (箱の大きさは「見えていない」と答え、当たり判定は作らせない)
-function handlesOnDiagram(): { handles: Handles; placed: () => Record<string, OverlayAnchor> } {
+// 図に重ねる口の作り物。今重ねているつまみと、その相手と置き場を持つ (box を渡さなければ、箱は「見えていない」と答え、当たり判定は作らせない)
+type Box = { width: number; height: number; fold: { x: number; y: number } | null };
+
+function handlesOnDiagram(box: Box | null = null): { handles: Handles; placed: () => Record<string, OverlayAnchor>; childAt: () => string } {
     const attached = new Map<FakeElement, OverlayAnchor>();
     const attach = (element: HTMLElement, anchor: OverlayAnchor): (() => void) => {
         attached.set(fake(element), anchor);
         return () => attached.delete(fake(element));
     };
-    const handles = new Handles(attach, () => null, { onDragStart: () => {}, onPlus: () => {} }, new AbortController().signal);
+    const handles = new Handles(attach, () => box, { onDragStart: () => {}, onPlus: () => {} }, new AbortController().signal);
     // 線を引く点は入れ物ごと重ねるので、中のつまみの名前で呼ぶ
     const nameOf = (element: FakeElement): string => element.dataset.handle ?? element.children.map((child) => child.dataset.handle).join();
-    return { handles, placed: () => Object.fromEntries([...attached].map(([element, anchor]) => [nameOf(element), anchor])) };
+    return {
+        handles,
+        placed: () => Object.fromEntries([...attached].map(([element, anchor]) => [nameOf(element), anchor])),
+        childAt: () => [...attached.keys()].find((element) => nameOf(element) === 'child')!.style.translate!,
+    };
 }
 
 const placesOf = (placed: Record<string, OverlayAnchor>): Record<string, unknown> => Object.fromEntries(Object.entries(placed).map(([name, anchor]) => [name, anchor.place]));
@@ -142,58 +155,76 @@ describe('つまみの置き場 (Handles): design.md 9 章のつまみの項', (
     });
 });
 
+describe('子の + と開閉の丸 (Handles)', () => {
+    // 丸は箱の右の端から 8px 右、題の高さ (上から 10px) にある。どれも図の倍率が 1 のときの長さ
+    const OPEN = { width: 120, foldX: 128, title: 10 };
+
+    // 丸がないときの置き場からの、子の + のずれ (画面の px)
+    function shiftOf(height: number, k: number, foldY: number, direction: Direction = 'LR'): { across: number; down: number } {
+        const at = (fold: Box['fold']): number[] => {
+            const { handles, childAt } = handlesOnDiagram({ width: OPEN.width * k, height: height * k, fold });
+            handles.setZoom(k);
+            handles.show([NODE], PLUSES, direction, fold !== null);
+            return childAt().split(' ').map(parseFloat);
+        };
+        const [free, beside] = [at(null), at({ x: OPEN.foldX * k, y: foldY * k })];
+        return { across: beside[0]! - free[0]!, down: beside[1]! - free[1]! };
+    }
+
+    // 中心どうしを、丸の外の縁 7.5k と間 2k と + の半径 9.6 を足した長さまで離す。横の差は、枠の外の縁 5k とすき間 1 と + の半径 9.6 から、丸までの 8k を引いた長さ
+    it.each([
+        { name: '詳細 1 行、倍率 1 (19.1 離す。横の差は 7.6)', height: 49, k: 1, down: 10 + Math.sqrt(19.1 ** 2 - 7.6 ** 2) - 49 / 2 },
+        { name: '詳細 1 行、倍率 0.5 (14.35 離す。横の差は 9.1)', height: 49, k: 0.5, down: 5 + Math.sqrt(14.35 ** 2 - 9.1 ** 2) - 24.5 / 2 },
+        { name: '詳細 1 行、倍率 2 はもう離れている', height: 49, k: 2, down: 0 },
+        { name: '詳細 2 行はもう離れている', height: 67, k: 1, down: 0 },
+        { name: '詳細 5 行はもう離れている', height: 121, k: 1, down: 0 },
+    ])('$name', ({ height, k, down }) => {
+        const shift = shiftOf(height, k, OPEN.title);
+        expect(shift.across).toBe(0);
+        expect(shift.down).toBeCloseTo(down, 6);
+    });
+
+    it('下線の高さの丸と、上から下の範囲の下の丸では、+ を動かさない', () => {
+        expect(shiftOf(20, 1, 20)).toEqual({ across: 0, down: 0 });
+        expect(shiftOf(49, 1, 49)).toEqual({ across: 0, down: 0 });
+        const below = (fold: Box['fold']): string => {
+            const { handles, childAt } = handlesOnDiagram({ width: 120, height: 49, fold });
+            handles.show([NODE], PLUSES, 'TB', fold !== null);
+            return childAt().split(' ')[0]!;
+        };
+        expect(below({ x: 60, y: 53.2 })).toBe(below(null));
+    });
+});
+
 // ---- 線を引くドラッグの予告線 ----
 
-// 曲線 1 本の始点、制御点 2 つ、終点
-function previewCurves(starts: readonly PreviewStart[], end: PreviewPoint): PreviewPoint[][] {
-    const layer = new FakeElement('div');
-    new LinkPreview(layer as unknown as HTMLElement).show(starts, end);
-    const paths = layer.children[0]!.children.filter((child) => child.tagName === 'path');
-    return paths.map((path) => {
-        const d = path.getAttribute('d') ?? '';
-        expect(d.replace(/[^A-Za-z]/g, ''), '曲線 1 本').toBe('MC');
-        const numbers = (d.match(/-?[0-9.]+/g) ?? []).map(Number);
-        expect(numbers, d).toHaveLength(8);
-        return [0, 2, 4, 6].map((at) => ({ x: numbers[at]!, y: numbers[at + 1]! }));
+describe('線を引くドラッグの予告線 (LinkPreview)', () => {
+    const draft = (paths: string[], scale = 1): LinkDraft => ({ paths, end: { x: 200, y: 50 }, scale });
+
+    function previewIn(): { preview: LinkPreview; shown: () => { lines: FakeElement[]; dot: FakeElement } } {
+        const layer = new FakeElement('div');
+        const parts = (tagName: string): FakeElement[] => layer.children[0]!.children.filter((child) => child.tagName === tagName);
+        return { preview: new LinkPreview(layer as unknown as HTMLElement), shown: () => ({ lines: parts('path'), dot: parts('circle')[0]! }) };
+    }
+
+    it('渡された線を 1 本ずつ描き、終わりの点に丸を置く', () => {
+        const { preview, shown } = previewIn();
+        preview.show(draft(['M0,0L200,0', 'M0,50L200,50']));
+        const { lines, dot } = shown();
+        expect(lines.map((line) => line.getAttribute('d'))).toEqual(['M0,0L200,0', 'M0,50L200,50']);
+        expect([dot.getAttribute('cx'), dot.getAttribute('cy')]).toEqual(['200', '50']);
     });
-}
 
-const START = { x: 200, y: 100 };
-
-describe('線を引くドラッグの予告線 (LinkPreview): design.md 9 章の予告線の項', () => {
     it.each([
-        { name: '右下', end: { x: 320, y: 400 } },
-        { name: '左下', end: { x: 40, y: 400 } },
-        { name: 'すぐ下', end: { x: 200, y: 110 } },
-        { name: '同じ高さの右', end: { x: 500, y: 100 } },
-        { name: '上', end: { x: 260, y: 20 } },
-    ])('上から下の範囲の始点: ポインタが $name でも、始点から真下へ出て、ポインタへ真上から入る', ({ end }) => {
-        const [[from, first, second, to]] = previewCurves([{ ...START, direction: 'TB' }], end) as [[PreviewPoint, PreviewPoint, PreviewPoint, PreviewPoint]];
-        expect(from).toEqual(START);
-        expect(to).toEqual(end);
-        expect(first.x, '出る所は縦').toBe(START.x);
-        expect(first.y, '下へ出る').toBeGreaterThan(START.y);
-        expect(second.x, '入る所は縦').toBe(end.x);
-        expect(second.y, '上から入る').toBeLessThan(end.y);
-    });
-
-    it.each([{ direction: 'LR' }, { direction: undefined }] as Array<{ direction: Direction | undefined }>)('左から右の範囲の始点 (direction: $direction): 真右へ出て、ポインタへ真左から入る', ({ direction }) => {
-        const end = { x: 60, y: 400 };
-        const [[from, first, second, to]] = previewCurves([{ ...START, ...(direction ? { direction } : {}) }], end) as [[PreviewPoint, PreviewPoint, PreviewPoint, PreviewPoint]];
-        expect(from).toEqual(START);
-        expect(to).toEqual(end);
-        expect(first.y, '出る所は横').toBe(START.y);
-        expect(first.x, '右へ出る').toBeGreaterThan(START.x);
-        expect(second.y, '入る所は横').toBe(end.y);
-        expect(second.x, '左から入る').toBeLessThan(end.x);
-    });
-
-    it('向きの違う範囲のノードから合流させるとき、曲線は始点ごとの向きで出る', () => {
-        const end = { x: 500, y: 400 };
-        const curves = previewCurves([{ ...START, direction: 'TB' }, { x: 100, y: 300, direction: 'LR' }], end);
-        expect(curves).toHaveLength(2);
-        expect(curves[0]![1]!.x, '1 本目は真下へ').toBe(START.x);
-        expect(curves[1]![1]!.y, '2 本目は真右へ').toBe(300);
+        { scale: 0.5, width: '1', radius: '1.5' },
+        { scale: 1, width: '2', radius: '3' },
+        { scale: 2, width: '4', radius: '6' },
+    ])('図の倍率が $scale なら、線の太さは $width px', ({ scale, width, radius }) => {
+        const { preview, shown } = previewIn();
+        preview.show(draft(['M0,50L200,50'], scale));
+        const { lines, dot } = shown();
+        expect(lines[0]!.style.strokeWidth).toBe(width);
+        expect(dot.getAttribute('r')).toBe(radius);
     });
 });
 

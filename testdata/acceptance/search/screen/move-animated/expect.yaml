@@ -7,7 +7,7 @@ spec:
     - 決まったこと: 図は、移る先が画面の外にあるときだけ動かす
 undecided: [U97]
 steps:
-    - place: { node: 看板の場所を決める, at: [0.5, 0.5], zoom: 2 }
+    - place: { node: 看板の場所を決める, at: [0.5, 0.5], zoom: 3 }
       expect: { in_view: [看板の場所を決める], out_of_view: [看板の明かりをつける] }
     - search: 看板
       expect: { count: 1 / 2, current: 看板の場所を決める, map: still }

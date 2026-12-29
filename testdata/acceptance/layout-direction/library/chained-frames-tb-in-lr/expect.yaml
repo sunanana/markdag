@@ -1,5 +1,5 @@
 kind: 正常
-checks: 同じ形で全体 LR、枠 TB。枠の中は上から下の 1 列、枠から枠へは右へ
+checks: 同じ形で全体 LR、枠 TB。枠の中は上から下の 1 列、枠から枠へは右へ (「ビルド」へは題の高さへ入り、「公開」へはまっすぐ入る)
 combos: [ 2-19 ]
 decisions: [ B-3 ]
 call:
@@ -14,4 +14,4 @@ expect:
         - { group: ci, members: [ ビルド, テスト ], inside: [] }
     overlap: { disjoint: 0, crossing: 0, nodes: 0 }
     intrusions: 0
-    edge_summary: { tree R>L: 1, chain B>T: 3, chain R>L: 2 }
+    edge_summary: { tree R>L: 1, chain B>T: 3, chain R>Ls: 1, chain R>L: 1 }

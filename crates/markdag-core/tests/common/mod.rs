@@ -3,11 +3,24 @@
 // テストのファイルごとに使う補助が違うので、使わないものの警告を止める。
 #![allow(dead_code)]
 
+pub mod figure;
+pub mod routing;
+
 use indexmap::IndexMap;
+use markdag_core::layout::layout::{LAYOUT_DEFAULTS, LayoutOptions};
 use markdag_core::model::model::{ModelOptions, build_model};
 use markdag_core::model::util::JsValue;
 use markdag_core::types::{GraphModel, NodeTag, OutlineNode, SourcePosition};
 use serde_json::{Value, json};
+
+// 公開したバージョン (親と子の間隔が、左から右 80、上から下はその半分) の配置の設定。旧実装の記録は、この間隔で書き出してある
+pub fn published_options() -> LayoutOptions {
+    LayoutOptions {
+        spacing_horizontal: 80.0,
+        spacing_depth_down: None,
+        ..LAYOUT_DEFAULTS
+    }
+}
 
 // 原文の Row: [参照用のテキスト, 親の位置 (0 始まり。ルートは None), グループ, $id, タグ]
 pub struct Row<'a> {

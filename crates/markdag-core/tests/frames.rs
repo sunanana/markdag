@@ -1,10 +1,9 @@
-// グループの枠 (layout/frames.rs) が旧実装 (src/view/frames.ts) と同じ値を出すかの確かめ。f64 は to_bits で比べる (許容なし)。
-// 入力と期待値は scripts/migration/fixtures/ の枠の生成器が旧実装を vite-node で動かして書いた乱数の入力
-// (tests/fixtures/frames/random.json)。1 件ごとに次を比べる:
-//   compute_frames (group の同一性は groups の添字)、harness と同じ繰り返し (layout_graph に extra_spacing を渡す) の回数と
-//   回ごとの count_intruders、最後の回の追加の間隔の呼び出しの組と値 (FrameSpacing::between と flextree に渡った spacing)、
-//   最後の回の枠の矩形と bounds、乱数の rects に対する frame_outline / count_intruders / between (rects あり、なし)
-// 件数を増やした突き合わせは #[ignore] のテストで、環境変数の JSON を読む。
+// グループの枠 (layout/frames.rs) を、乱数で作った 300 件の入力で確かめる。入力 (tests/fixtures/frames/random.json) ごとに次を見る。
+//   枠のメンバーと段が、記録してある答えと同じ
+//   枠の矩形が、メンバーの外側に決まった余白を足したもの
+//   枠に入り込んだノードの数と、兄弟の間に足す幅が、枠を 1 つずつ見て求めた答えと同じ
+//   配置が兄弟の間に取る間隔が、間隔の設定と線の太さに、足す幅を加えたもの
+// 矩形は、枠に入り込むノードがなくなるまで並べ直した配置の各回のものと、乱数で置いたものの両方を使う
 use std::fs;
 use std::path::Path;
 
@@ -18,115 +17,149 @@ use markdag_core::types::{GroupDef, Rect};
 use serde_json::{Value, json};
 
 const MAX_LAYOUT_PASSES: usize = 4;
+// 枠の余白。下は、下線の下を通る線のぶん広い
+const PADDING: f64 = 8.0;
+const PADDING_BELOW: f64 = 14.0;
+// 枠の上の辺の上に置くラベルの行
+const LABEL_ROW: f64 = 14.0;
+// 入れ子の 1 段ごとに、四辺へ広げる幅
+const NEST: f64 = 22.0;
 
-fn read_json(path: &Path) -> Value {
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+type Rects = IndexMap<u32, Rect>;
+
+fn is_near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
 }
 
-// JSON の数か、有限でない数と -0 の印を f64 に
-fn number_of(value: &Value) -> f64 {
-    if let Some(number) = value.as_f64() {
-        return number;
-    }
-    match value["$number"].as_str().unwrap() {
-        "-0" => -0.0,
-        "NaN" => f64::NAN,
-        "Infinity" => f64::INFINITY,
-        "-Infinity" => f64::NEG_INFINITY,
-        other => panic!("知らない印 {other}"),
-    }
+fn right(rect: &Rect) -> f64 {
+    rect.x + rect.width
 }
 
-fn same_bits(a: f64, b: f64) -> bool {
-    (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
-}
-
-fn rect_of(values: &[Value]) -> Rect {
-    Rect {
-        x: number_of(&values[0]),
-        y: number_of(&values[1]),
-        width: number_of(&values[2]),
-        height: number_of(&values[3]),
-    }
-}
-
-fn same_rect(expected: &Value, actual: Option<Rect>) -> bool {
-    match (expected.as_array(), actual) {
-        (None, None) => true,
-        (Some(values), Some(rect)) => {
-            let expected = rect_of(values);
-            same_bits(expected.x, rect.x)
-                && same_bits(expected.y, rect.y)
-                && same_bits(expected.width, rect.width)
-                && same_bits(expected.height, rect.height)
-        }
-        _ => false,
-    }
+fn bottom(rect: &Rect) -> f64 {
+    rect.y + rect.height
 }
 
 fn pairs_of<T: serde::de::DeserializeOwned>(value: &Value) -> IndexMap<u32, T> {
-    value
-        .as_array()
-        .unwrap()
+    let pairs: Vec<(u32, T)> = serde_json::from_value(value.clone()).expect("組の一覧が読める");
+    pairs.into_iter().collect()
+}
+
+// メンバーの外側に余白を足した矩形。矩形のあるメンバーがいなければ None
+fn outline_of(frame: &Frame, rects: &Rects) -> Option<Rect> {
+    let inside: Vec<&Rect> = (frame.members.iter())
+        .filter_map(|id| rects.get(id))
+        .collect();
+    let least = |of: fn(&Rect) -> f64| inside.iter().map(|rect| of(rect)).reduce(f64::min);
+    let most = |of: fn(&Rect) -> f64| inside.iter().map(|rect| of(rect)).reduce(f64::max);
+    let nest = f64::from(frame.level) * NEST;
+    let [x, y] = [least(|rect| rect.x)?, least(|rect| rect.y)?].map(|at| at - PADDING - nest);
+    Some(Rect {
+        x,
+        y,
+        width: most(right)? + PADDING + nest - x,
+        height: most(bottom)? + PADDING_BELOW + nest - y,
+    })
+}
+
+// 枠の矩形に重なっている、メンバーでないノードの数
+fn intruders_in(frames: &[Frame], rects: &Rects) -> usize {
+    let is_inside = |frame: &Frame, id: u32, rect: &Rect| {
+        let Some(outline) = outline_of(frame, rects) else {
+            return false;
+        };
+        let is_met = rect.x < right(&outline)
+            && right(rect) > outline.x
+            && rect.y < bottom(&outline)
+            && bottom(rect) > outline.y;
+        is_met && rect.width > 0.0 && rect.height > 0.0 && !frame.members.contains(&id)
+    };
+    let nodes = rects
         .iter()
-        .map(|pair| serde_json::from_value(pair.clone()).unwrap())
-        .collect()
+        .flat_map(|(&id, rect)| frames.iter().map(move |frame| (frame, id, rect)));
+    nodes
+        .filter(|&(frame, id, rect)| is_inside(frame, id, rect))
+        .count()
+}
+
+// 兄弟の間に足す幅。片方だけを囲む枠が、もう片方の側へ張り出す長さの、いちばん長いものどうしの和
+fn gap_between(frames: &[Frame], rects: Option<&Rects>, upper: u32, lower: u32) -> f64 {
+    let around = |inside: u32, outside: u32| {
+        let is_around = move |frame: &&Frame| {
+            frame.members.contains(&inside) && !frame.members.contains(&outside)
+        };
+        frames.iter().filter(is_around)
+    };
+    // 矩形が分かっていれば [枠、中のノード、外のノード]
+    let known = |frame: &Frame, inside: u32, outside: u32| {
+        let rects = rects?;
+        let outline = outline_of(frame, rects)?;
+        Some([outline, *rects.get(&inside)?, *rects.get(&outside)?])
+    };
+    // 外のノードが枠の横の範囲にいなければ、縦にどこへ置いても入らない
+    let is_apart =
+        |outline: &Rect, other: &Rect| other.x >= right(outline) || right(other) <= outline.x;
+    let below = around(upper, lower).map(|frame| match known(frame, upper, lower) {
+        Some([outline, _, other]) if is_apart(&outline, &other) => 0.0,
+        Some([outline, own, _]) => bottom(&outline) - bottom(&own),
+        None => PADDING_BELOW + f64::from(frame.level) * NEST,
+    });
+    let above = around(lower, upper).map(|frame| match known(frame, lower, upper) {
+        Some([outline, _, other]) if is_apart(&outline, &other) => 0.0,
+        Some([outline, own, _]) => own.y - outline.y + LABEL_ROW,
+        None => PADDING + LABEL_ROW + f64::from(frame.level) * NEST,
+    });
+    below.fold(0.0, f64::max) + above.fold(0.0, f64::max)
+}
+
+fn assert_outlines(name: &str, frames: &[Frame], rects: &Rects) {
+    for frame in frames {
+        let [actual, expected] = [frame_outline(frame, rects), outline_of(frame, rects)];
+        let is_same = match (&actual, &expected) {
+            (Some(a), Some(b)) => {
+                is_near(a.x, b.x)
+                    && is_near(a.y, b.y)
+                    && is_near(a.width, b.width)
+                    && is_near(a.height, b.height)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        assert!(is_same, "{name}: 枠の矩形 {actual:?} (期待 {expected:?})");
+    }
+    let count = count_intruders(frames, rects);
+    assert_eq!(count, intruders_in(frames, rects), "{name}: 入り込んだ数");
 }
 
 #[derive(Default)]
 struct Counts {
-    cases: usize,
     with_frames: usize,
-    frames: usize,
-    multi_pass: usize,
-    last_calls: usize,
-    pairs: usize,
+    laid_again: usize,
+    gaps: usize,
 }
 
-// 1 件を比べる。違えば最初の場所を返す
-fn check_case(case: &Value, counts: &mut Counts) -> Result<(), String> {
-    let name = case["name"].as_str().unwrap();
-    let graph: VisibleGraph = serde_json::from_value(case["graph"].clone()).unwrap();
-    let groups: Vec<GroupDef> = serde_json::from_value(case["groups"].clone()).unwrap();
+fn check_case(case: &Value, counts: &mut Counts) {
+    let name = case["name"].as_str().expect("名前がある");
+    let graph: VisibleGraph = serde_json::from_value(case["graph"].clone()).expect("図が読める");
+    let groups: Vec<GroupDef> =
+        serde_json::from_value(case["groups"].clone()).expect("グループが読める");
     let groups_of: IndexMap<u32, Vec<String>> = pairs_of(&case["groupsOf"]);
     let sibling_order: IndexMap<u32, Vec<u32>> = pairs_of(&case["siblingOrder"]);
 
+    // 同じ id のグループが 2 つあるので、groups の添字で比べる (label は添字から作ってある)
     let frames = compute_frames(&graph, &groups, &groups_of, &sibling_order);
-    // 枠の group は groups の添字で比べる (同じ id のグループが 2 つあっても取り違えない。label は添字から作ってある)
-    let rows: Vec<Value> = frames
-        .iter()
-        .map(|frame: &Frame| {
-            let index = frame
-                .group
-                .label
-                .trim_start_matches('g')
-                .parse::<usize>()
-                .unwrap();
-            assert_eq!(groups[index], frame.group, "{name}: group の中身");
+    let rows: Vec<Value> = (frames.iter())
+        .map(|frame| {
+            let index = frame.group.label.trim_start_matches('g').parse::<usize>();
+            let index = index.expect("label は g と添字");
+            assert_eq!(groups[index], frame.group, "{name}: グループの中身");
             json!([index, frame.members, frame.level])
         })
         .collect();
-    if json!(rows) != case["frames"] {
-        return Err(format!(
-            "{name}: frames (期待 {}、実際 {})",
-            case["frames"],
-            json!(rows)
-        ));
-    }
-    counts.cases += 1;
+    assert_eq!(json!(rows), case["frames"], "{name}: 枠のメンバーと段");
     counts.with_frames += usize::from(!frames.is_empty());
-    counts.frames += frames.len();
 
-    // harness と同じ繰り返し
-    let expected_loop = &case["loop"];
-    if expected_loop.get("error").is_some() {
-        return Err(format!(
-            "{name}: 旧実装が失敗した入力はこの生成器では出ない"
-        ));
-    }
-    let mut previous: Option<IndexMap<u32, Rect>> = None;
-    let mut intruders: Vec<usize> = Vec::new();
-    let (result, rects, last_previous) = loop {
+    let mut previous: Option<Rects> = None;
+    for pass in 1..=MAX_LAYOUT_PASSES {
         let options = LayoutOptions {
             extra_spacing: Some(ExtraSpacing {
                 frames: frames.clone(),
@@ -134,158 +167,76 @@ fn check_case(case: &Value, counts: &mut Counts) -> Result<(), String> {
             }),
             ..LAYOUT_DEFAULTS
         };
-        let result = layout_graph(&graph, Some(options)).map_err(|e| format!("{name}: {e}"))?;
-        let rects: IndexMap<u32, Rect> = result
-            .nodes
-            .iter()
+        let result = layout_graph(&graph, Some(options)).expect("配置できる");
+        let rects: Rects = (result.nodes.iter())
             .map(|(id, placed)| (*id, placed.rect))
             .collect();
-        let count = count_intruders(&frames, &rects);
-        intruders.push(count);
-        if count == 0 || intruders.len() == MAX_LAYOUT_PASSES {
-            break (result, rects, previous);
+        assert_outlines(name, &frames, &rects);
+        for call in &result.flextree_params.spacing {
+            let node = graph.nodes.iter().find(|node| node.id == call.upper);
+            let depth = node.expect("間隔を聞くノードがある").depth;
+            let [one, other] = [call.upper, call.lower].map(|id| graph.layout_parent.get(&id));
+            let rows = if one == other { 1.0 } else { 2.0 };
+            let expected = LAYOUT_DEFAULTS.spacing_vertical * rows
+                + LAYOUT_DEFAULTS.line_width.at(depth)
+                + gap_between(&frames, previous.as_ref(), call.upper, call.lower);
+            let actual = call.value;
+            assert!(
+                is_near(actual, expected),
+                "{name}: {pass} 回目の {} と {} の間 {actual} (期待 {expected})",
+                call.upper,
+                call.lower
+            );
+            counts.gaps += 1;
+        }
+        counts.laid_again += usize::from(pass == 2);
+        if count_intruders(&frames, &rects) == 0 {
+            break;
         }
         previous = Some(rects);
-    };
-    if json!(intruders.len()) != expected_loop["passes"]
-        || json!(intruders) != expected_loop["intruders"]
-    {
-        return Err(format!(
-            "{name}: 回数 (期待 {}、実際 {:?})",
-            expected_loop["intruders"], intruders
-        ));
-    }
-    counts.multi_pass += usize::from(intruders.len() > 1);
-
-    let calls = expected_loop["calls"].as_array().unwrap();
-    if calls.len() != result.flextree_params.spacing.len() {
-        return Err(format!("{name}: 最後の回の呼び出しの数"));
-    }
-    let spacing = frame_spacing(&frames, last_previous.as_ref());
-    for (index, (call, expected)) in result.flextree_params.spacing.iter().zip(calls).enumerate() {
-        if (json!(call.upper), json!(call.lower)) != (expected[0].clone(), expected[1].clone()) {
-            return Err(format!("{name}: 最後の回の {index} 回目の組"));
-        }
-        let value = number_of(&expected[2]);
-        if !same_bits(spacing.between(call.upper, call.lower), value) {
-            return Err(format!("{name}: 最後の回の {index} 回目の値"));
-        }
-        let depth = graph
-            .nodes
-            .iter()
-            .find(|node| node.id == call.upper)
-            .unwrap()
-            .depth;
-        let base = if graph.layout_parent.get(&call.upper) == graph.layout_parent.get(&call.lower) {
-            LAYOUT_DEFAULTS.spacing_vertical
-        } else {
-            LAYOUT_DEFAULTS.spacing_vertical * 2.0
-        };
-        if !same_bits(
-            call.value,
-            base + LAYOUT_DEFAULTS.line_width.at(depth) + value,
-        ) {
-            return Err(format!("{name}: 最後の回の {index} 回目の spacing"));
-        }
-    }
-    counts.last_calls += calls.len();
-    for (index, frame) in frames.iter().enumerate() {
-        if !same_rect(
-            &expected_loop["outlines"][index],
-            frame_outline(frame, &rects),
-        ) {
-            return Err(format!("{name}: 最後の回の枠 {index} の矩形"));
-        }
-    }
-    if !same_rect(&expected_loop["bounds"], Some(result.bounds)) {
-        return Err(format!("{name}: bounds"));
     }
 
-    // 乱数の rects
-    let random = &case["random"];
-    let random_rects: IndexMap<u32, Rect> = random["rects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| {
-            let row = row.as_array().unwrap();
-            (row[0].as_u64().unwrap() as u32, rect_of(&row[1..]))
+    let placed: Vec<(u32, f64, f64, f64, f64)> =
+        serde_json::from_value(case["random"]["rects"].clone()).expect("矩形が読める");
+    let rects: Rects = (placed.into_iter())
+        .map(|(id, x, y, width, height)| {
+            let rect = Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+            (id, rect)
         })
         .collect();
-    for (index, frame) in frames.iter().enumerate() {
-        if !same_rect(
-            &random["outlines"][index],
-            frame_outline(frame, &random_rects),
-        ) {
-            return Err(format!("{name}: 乱数の rects の枠 {index} の矩形"));
+    assert_outlines(name, &frames, &rects);
+    let pairs: Vec<(u32, u32)> =
+        serde_json::from_value(case["random"]["pairs"].clone()).expect("組が読める");
+    for (upper, lower) in pairs {
+        for rects in [Some(&rects), None] {
+            let actual = frame_spacing(&frames, rects).between(upper, lower);
+            let expected = gap_between(&frames, rects, upper, lower);
+            assert!(
+                is_near(actual, expected),
+                "{name}: {upper} と {lower} の間に足す幅 {actual} (期待 {expected})"
+            );
+            counts.gaps += 1;
         }
     }
-    if json!(count_intruders(&frames, &random_rects)) != random["intruders"] {
-        return Err(format!("{name}: 乱数の rects の count_intruders"));
-    }
-    let with_rects = frame_spacing(&frames, Some(&random_rects));
-    let without = frame_spacing(&frames, None);
-    for pair in random["pairs"].as_array().unwrap() {
-        let (upper, lower) = (
-            pair[0].as_u64().unwrap() as u32,
-            pair[1].as_u64().unwrap() as u32,
-        );
-        if !same_bits(with_rects.between(upper, lower), number_of(&pair[2]))
-            || !same_bits(without.between(upper, lower), number_of(&pair[3]))
-        {
-            return Err(format!("{name}: 乱数の rects の between({upper}, {lower})"));
-        }
-        counts.pairs += 1;
-    }
-    Ok(())
 }
 
-fn check_file(path: &Path) -> Counts {
-    let cases = read_json(path);
+#[test]
+fn frames_of_random_diagrams_follow_the_rules() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/frames/random.json");
+    let text = fs::read_to_string(path).expect("入力が読める");
+    let cases: Vec<Value> = serde_json::from_str(&text).expect("入力の一覧");
     let mut counts = Counts::default();
-    let mismatches: Vec<String> = cases
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|case| check_case(case, &mut counts).err())
-        .collect();
-    assert!(
-        mismatches.is_empty(),
-        "{} 件の不一致。最初: {}",
-        mismatches.len(),
-        mismatches[0]
-    );
-    eprintln!(
-        "cases {} withFrames {} frames {} multiPass {} lastCalls {} pairs {}",
-        counts.cases,
-        counts.with_frames,
-        counts.frames,
-        counts.multi_pass,
-        counts.last_calls,
-        counts.pairs
-    );
-    counts
-}
-
-#[test]
-fn frames_random_cases_match_the_old_implementation() {
-    let counts = check_file(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/frames/random.json"),
-    );
-    assert_eq!(counts.cases, 300);
-    // 枠ができる入力と、2 回以上配置する入力が十分にあること (生成器の件数と種の値)
-    assert!(counts.with_frames >= 100 && counts.multi_pass >= 50);
-}
-
-// MARKDAG_FRAMES_CASES=<json のパス (カンマ区切りで複数)> cargo test -p markdag-core --test frames -- --ignored。
-// json は枠の生成器に出力先のディレクトリと件数を渡して書く
-#[test]
-#[ignore]
-fn frames_random_cases_from_env_match_the_old_implementation() {
-    let Ok(paths) = std::env::var("MARKDAG_FRAMES_CASES") else {
-        panic!("MARKDAG_FRAMES_CASES が無い");
-    };
-    for path in paths.split(',') {
-        check_file(Path::new(path));
+    for case in &cases {
+        check_case(case, &mut counts);
     }
+    // 枠ができる入力と、並べ直す入力が十分にあること
+    assert_eq!(cases.len(), 300);
+    assert!(counts.with_frames >= 100, "{}", counts.with_frames);
+    assert!(counts.laid_again >= 50, "{}", counts.laid_again);
+    assert!(counts.gaps >= 10_000, "{}", counts.gaps);
 }

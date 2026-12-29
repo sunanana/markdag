@@ -1,0 +1,11 @@
+kind: 境界
+checks: 「実装」から「公開」への線は、子の並びを避けて枠の外を回る。枠の辺との間が 14px より狭い所があるのは、2 つの枠のすき間が 21px しかないため (認める)
+spec: [ 小さい形 ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    lines:
+        chain:実装>公開: { out: 下, into: 上, into_at: 中央 }
+        chain:設計>実装: { into: 上 }
+    broken_kinds: { on_node: 0, on_label: 0, on_fold: 0, diagonal: 0, close_lines: 0, near_frame: <=1 }

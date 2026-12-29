@@ -205,6 +205,8 @@
 
 /* 線と矢印の色は、描画の側が枝の色から決めて直接付ける (関係の線は出発ノードの色、木の線は子ノードの色) */
 .mdag-edge { fill: none; stroke-width: 1.6; }
+/* 同じ親から出る木の線の、親の色で描く側。色と太さは描画の側が付ける */
+.mdag-edge-trunk { fill: none; }
 /* 関係の線の下に敷く縁取り。線が交差したときに、どちらが手前を通っているかを分かるようにする */
 .mdag-edge-casing { fill: none; stroke: var(--markdag-bg); stroke-width: 5.2; }
 /* 線のクリックを受ける帯。線に沿って幅を広げるだけで、描かれる線の太さは変えない。
@@ -274,7 +276,7 @@
 .markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > .mdag-node:not([data-diff], [data-selected]) .mdag-box { filter: blur(var(--mdag-diff-blur)); opacity: var(--mdag-diff-fade); }
 .markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > .mdag-node[data-dimmed]:not([data-diff]) .mdag-box { opacity: 1; }
 /* 変わっていない線、下線、枠、開閉の丸。WebKit は SVG の中の要素の blur() を無視するので、描画の側が置いたフィルターを参照する */
-.markdag[data-diff]:not([data-diff-yield]) :is(.mdag-frame, .mdag-frame-label, .mdag-frame-icon, .mdag-edge, .mdag-edge-badge, .mdag-aggregate-point, .mdag-underline, .mdag-fold):not([data-diff], [data-selected]) {
+.markdag[data-diff]:not([data-diff-yield]) :is(.mdag-frame, .mdag-frame-label, .mdag-frame-icon, .mdag-edge, .mdag-edge-trunk, .mdag-edge-badge, .mdag-aggregate-point, .mdag-underline, .mdag-fold):not([data-diff], [data-selected]) {
     filter: var(--mdag-diff-line-blur, none); opacity: var(--mdag-diff-fade);
 }
 .mdag-diff-blur feGaussianBlur { stroke-width: var(--markdag-diff-blur); }
@@ -341,9 +343,9 @@
 .mdag-diff-line[data-line="relation"] { stroke-width: 2; }
 .mdag-diff-frame:not(:first-child) { display: none; }
 .mdag-diff-count { fill: var(--markdag-diff-added); }
-.markdag:not([data-diff-fading]) .mdag-edge[data-diff="added"] { stroke: var(--markdag-diff-added) !important; }
+.markdag:not([data-diff-fading]) :is(.mdag-edge, .mdag-edge-trunk)[data-diff="added"] { stroke: var(--markdag-diff-added) !important; }
 .markdag:not([data-diff-fading]) :is(.mdag-edge-badge, .mdag-aggregate-point)[data-diff="added"] { fill: var(--markdag-diff-added) !important; }
-.markdag[data-diff]:not([data-diff-yield], [data-diff-fading]) .mdag-edge[data-diff="added"] { stroke: transparent !important; marker-end: none; }
+.markdag[data-diff]:not([data-diff-yield], [data-diff-fading]) :is(.mdag-edge, .mdag-edge-trunk)[data-diff="added"] { stroke: transparent !important; marker-end: none; }
 .markdag[data-diff-yield] .mdag-diff-lines [data-line="flow"] { display: none; }
 /* 譲っている間、残像と差分の線は、強調から外れたノードと同じ薄さにする。重ねる色とコピーは、下のノードが強調から外れたときだけ
    (コピーは opacity を動かしているので filter で薄くする) */

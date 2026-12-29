@@ -282,9 +282,17 @@ async function expectDirections(page: Page, expected: Record<string, string>): P
 
 // グループの枠の名前を押してグループを選ぶ
 async function selectGroup(page: Page, group: string): Promise<void> {
-    const box = await page.locator(`#a .mdag-frame-label[data-group="${group}"]`).boundingBox();
-    if (!box) throw new Error(`グループ ${group} の枠の名前がない`);
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    // 枠どうしが一部だけ重なる図では、名前の一部がノードの下に入る。ノードに隠れていない所を押す
+    const at = await page.evaluate((group) => {
+        const label = document.querySelector(`#a .mdag-frame-label[data-group="${group}"]`);
+        if (!label) return null;
+        const { left, top, width, height } = label.getBoundingClientRect();
+        const inOrder = [0.5, 0.25, 0.75, 0.1, 0.9];
+        const places = inOrder.flatMap((down) => inOrder.map((across) => ({ x: left + width * across, y: top + height * down })));
+        return places.find(({ x, y }) => document.elementFromPoint(x, y) === label) ?? null;
+    }, group);
+    if (!at) throw new Error(`グループ ${group} の枠の名前の、押せる所がない`);
+    await page.mouse.click(at.x, at.y);
     await settle(page);
     const selection = await page.evaluate(() => (window as unknown as ProbeWindow).editor!.getSelection());
     expect(selection, `グループ ${group} を選んでいる`).toEqual({ kind: 'group', id: group });

@@ -1,0 +1,15 @@
+kind: 正常
+checks: 縦の図で、上の段へ戻る線は、始点の下から出て、行き先の下から入る
+spec: [ 出る所と入る所 ]
+decisions: [ poc-back-tb.png ]
+call:
+    api: "render(element, input.md, { animate: false, theme: dark, legend: false, onLayout }) を 1800x1100 の要素に描き、onLayout の rects と edges の points、枠と集約点の要素の属性を、図の座標で測る"
+expect:
+    diagnostics: []
+    broken: []
+    lines:
+        chain:相談>項目の一覧:
+            out: 下
+            into: 下
+            frames: [ design 下 ]
+        chain:画面の絵>相談: { out: 下, into: 上 }

@@ -1,9 +1,9 @@
 // 配置上の親子を、id を引かずにたどる表。合流の行き先の付け替えと、そのあとの集約の判定で、祖先を何度もたどるときに使う
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 
 use indexmap::IndexMap;
 
+use super::quick_map::QuickMap;
 use crate::layout::project::VisibleGraph;
 
 // この数までの祖先は、近道を作らずに 1 つずつたどる。ふつうの図の深さなら、これで決まる
@@ -240,13 +240,14 @@ impl<'a> LargestAbove<'a> {
 }
 
 /// ルートからの先行順での、ノードごとの配下の範囲。兄弟は配置上の子の並びの順
-pub(super) struct SubtreeSpans(HashMap<u32, [usize; 2]>);
+pub(super) struct SubtreeSpans(QuickMap<u32, [usize; 2]>);
 
 impl SubtreeSpans {
     /// ルートから届かないノードや、2 度届くノード (同じ id のノードが 2 つあるとき) があれば None
     pub fn new(graph: &VisibleGraph, children_of: &IndexMap<u32, Vec<u32>>) -> Option<Self> {
         let children = |id: u32| children_of.get(&id).map_or(&[][..], Vec::as_slice);
-        let mut spans: HashMap<u32, [usize; 2]> = HashMap::with_capacity(graph.nodes.len());
+        let mut spans: QuickMap<u32, [usize; 2]> = QuickMap::default();
+        spans.reserve(graph.nodes.len());
         let mut pending: Vec<(u32, usize)> = vec![(graph.root_id, 0)];
         spans.insert(graph.root_id, [0, 0]);
         while let Some((id, next)) = pending.last_mut() {

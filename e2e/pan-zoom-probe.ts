@@ -223,13 +223,15 @@ export async function openPanZoom(page: Page, figures: FigureSpec[] = [{}], { cl
                         const element = document.elementFromPoint(x, y);
                         return element !== null && figure.contains(element) && wanted(element);
                     };
-                    // 範囲の中の整数の点のうち、まわり 2px までが同じ相手に当たる、いちばん真ん中に近い点
+                    // 押す点のまわりと、押下のぶれで離す点 (右へ 4px、斜めに 3px)。離した点に別の要素があると、WebKit は click を出さない
+                    const around = [[0, 0], [-2, 0], [0, -2], [0, 2], [4, 0], [3, 3]];
+                    // 範囲の中の整数の点のうち、まわりの点も同じ相手に当たる、いちばん真ん中に近い点
                     const search = (rect: DOMRect, wanted: (element: Element) => boolean): Point => {
                         const center = { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
                         const points: Point[] = [];
                         for (let x = Math.ceil(rect.left); x <= rect.right; x += 1) for (let y = Math.ceil(rect.top); y <= rect.bottom; y += 1) points.push({ x, y });
                         points.sort((a, b) => Math.hypot(a.x - center.x, a.y - center.y) - Math.hypot(b.x - center.x, b.y - center.y));
-                        const found = points.find(({ x, y }) => [[0, 0], [-2, 0], [2, 0], [0, -2], [0, 2]].every(([dx = 0, dy = 0]) => hits(x + dx, y + dy, wanted)));
+                        const found = points.find(({ x, y }) => around.every(([dx = 0, dy = 0]) => hits(x + dx, y + dy, wanted)));
                         if (!found) throw new Error(`押す所がない: ${spot}`);
                         return found;
                     };
