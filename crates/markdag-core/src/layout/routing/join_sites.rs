@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 use super::joins::{Hub, Member};
 use super::numbers::{
     ARROW_RUNS, EXIT_RUN, FRAME_GAPS, GATHER_BEFORE, GATHER_BEFORE_DOWN, GATHER_BEFORE_DOWN_LEAST,
-    LINE_GAP, LONE_GATHER, NODE_ABOVE, NODE_BELOW, NODE_SIDE, TOLERANCE,
+    LINE_GAP, LONE_GATHER, NODE_ABOVE, NODE_BELOW, NODE_SIDE, STEP_LEFT, TOLERANCE,
 };
 use super::ports::Ports;
 use super::scene::Scene;
@@ -693,9 +693,29 @@ impl<'h> Site<'h> {
     }
 
     // 丸の高さのまま行き先へ入れるかを試す道。枠の中で行き先の高さへ寄せるものは、どの高さでも入れるので試さない
-    pub fn straight_to(&self, goal: &Goal) -> Option<Course> {
+    // can_move なら、丸を元の項目の高さへ移してみる
+    pub fn straight_to(&self, space: &Space, goal: &Goal, can_move: bool) -> Option<Course> {
         let is_usual = self.inn == self.out && goal.end.is_usual(self.out);
-        is_usual.then(|| self.course(goal, self.point, 0))
+        let from = if can_move {
+            self.level_with_origin(space, goal)
+        } else {
+            self.point
+        };
+        is_usual.then(|| self.course(goal, from, 0))
+    }
+
+    // 丸を、行き先の高さとわずかに違う元の項目の高さへ移した所。そういう項目がなければ、いまの丸。
+    // 移さないと、その項目の線は、集める線の上で少しだけ折れて進む
+    fn level_with_origin(&self, space: &Space, goal: &Goal) -> Point {
+        let across = self.inn.other();
+        let step_of = |point: Point| (across.get(point) - across.get(goal.to)).abs();
+        let near = self.before_gather().filter(|origin| {
+            let [exit, corner, _] = self.gathered(origin);
+            step_of(exit) < STEP_LEFT && space.all_clear(&[exit, corner], &self.ends_from(origin))
+        });
+        near.map(|origin| self.gathered(origin)[1])
+            .min_by(|&one, &other| step_of(one).total_cmp(&step_of(other)))
+            .unwrap_or(self.point)
     }
 
     // ---- 枠との関係 ----

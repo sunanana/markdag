@@ -132,6 +132,10 @@ pub(super) const INNER_FORK: f64 = 20.0;
 /// 出口の高さに合わせてまっすぐにしてよい、矢印の入る高さとの差。ツリーの線が入らない行き先、入る行き先
 pub(super) const STEP_ALONE: f64 = 12.0;
 pub(super) const STEP_WITH_TREE: f64 = 7.0;
+/// 合流の集める線の途中と、並べ終えた矢印の終わりに残る段のうち、これより短いものは、矢印の入る高さを合わせて消す
+pub(super) const STEP_LEFT: f64 = 6.0;
+/// 親の出口を子の高さに合わせてよい差。ずれは、開閉の丸の下に隠れる
+pub(super) const EXIT_STEP: f64 = 1.0;
 /// 上から入る三角を横へずらすときに、ノードの端から残す幅
 pub(super) const STEP_EDGE: f64 = 12.0;
 /// 枠のラベルの、枠の左の辺からの場所と、横切る線から空ける幅

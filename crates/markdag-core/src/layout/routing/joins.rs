@@ -298,10 +298,19 @@ fn level_entries(
 ) -> QuickMap<Entry, f64> {
     let mut heights: QuickMap<Entry, f64> = QuickMap::default();
     let mut courses: Vec<(usize, Course)> = Vec::new();
+    let mut arrows_into: QuickMap<u32, usize> = QuickMap::default();
+    for drawn in edges.iter().filter(|drawn| has_arrow(drawn.edge.kind)) {
+        *arrows_into.entry(drawn.edge.target).or_default() += 1;
+    }
     for site in sites.iter() {
         for goal in site.goals.iter().filter(|goal| goal.end.is_usual(site.out)) {
             heights.insert((goal.target, site.out), site.out.other().get(goal.to));
-            courses.extend(site.straight_to(goal).map(|course| (goal.edge, course)));
+            // ほかの矢印も入る行き先では、丸を元の項目の高さへ移すと、ほかの矢印がその項目の線の上に重なる
+            let own = site.hub.lines.iter();
+            let own = own.filter(|line| line.target == goal.target).count();
+            let is_alone = arrows_into.get(&goal.target) == Some(&own);
+            let course = site.straight_to(space, goal, is_alone);
+            courses.extend(course.map(|course| (goal.edge, course)));
         }
     }
     for drawn in edges {

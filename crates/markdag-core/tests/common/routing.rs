@@ -41,6 +41,10 @@ const BOTH_SHIFT: f64 = 12.0;
 // 小さな段をなくすために、矢印の入る高さをずらしてよい幅 (ツリーの線が入らない行き先、入る行き先)
 const STEP_ALONE: f64 = 12.0;
 const STEP_WITH_TREE: f64 = 7.0;
+// 並べ終えた矢印に残る段のうち、入る高さを合わせて消すもの
+const STEP_LEFT: f64 = 6.0;
+// 親の出口を、子の高さに合わせてよい差
+const EXIT_STEP: f64 = 1.0;
 // 出口からと、行き先の手前のまっすぐ (ツリーの線、三角のある線)
 pub const LEAVE: f64 = 12.0;
 pub const CHILD_RUN: f64 = 12.0;
@@ -458,6 +462,10 @@ pub struct Drawing {
     expected: Vec<(VisibleEdgeKind, u32, u32)>,
 }
 
+fn near_at(one: f64, other: f64) -> bool {
+    (one - other).abs() <= TOL
+}
+
 impl Drawing {
     /// 線の決まりを破った所がない
     #[track_caller]
@@ -659,7 +667,7 @@ impl Drawing {
             let near =
                 |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() <= TOL && (a[1] - b[1]).abs() <= TOL;
             let exit = self.exit_of(line);
-            if !near(start, exit) {
+            if !near(start, exit) && !self.leaves_level_with_child(line, start) {
                 return Some(format!("出る所の期待は {exit:?}"));
             }
             let entry = self.entry_of(line);
@@ -668,6 +676,29 @@ impl Drawing {
         })
     }
 
+    // 開閉の丸のある親で、高さのわずかに違う子のうち、差のいちばん小さい子に合わせた出口か
+    pub fn leaves_level_with_child(&self, line: &DrawnLine, start: [f64; 2]) -> bool {
+        let source = self.node(line.source);
+        if source.fold.is_none() || source.direction != line.flow {
+            return false;
+        }
+        let (along, across) = match line.flow {
+            Direction::Lr => (0, 1),
+            Direction::Tb => (1, 0),
+        };
+        let exit = self.exit_of(line);
+        let children = self.lines.iter().filter(|other| {
+            other.is_tree() && other.source == line.source && other.flow == line.flow
+        });
+        let steps = children.map(|child| self.entry_of(child)[across] - exit[across]);
+        let least = steps.min_by(|a, b| a.abs().total_cmp(&b.abs()));
+        (start[along] - exit[along]).abs() <= TOL
+            && least.is_some_and(|step| {
+                step.abs() <= EXIT_STEP && (start[across] - exit[across] - step).abs() <= TOL
+            })
+    }
+
+    /// 出る所。わずかに違う子の高さに合わせるずれは入れない
     pub fn exit_of(&self, line: &DrawnLine) -> [f64; 2] {
         let node = self.node(line.source);
         let rect = &node.rect;
@@ -725,13 +756,21 @@ impl Drawing {
         } else {
             STEP_ALONE
         };
+        let step = (end[1] - node.title).abs();
         let mut lines = self.lines.iter();
-        (end[1] - node.title).abs() <= reach + TOL
+        // 曲がって着く矢印は、手前を進んできた高さのまま入ることがある
+        step <= reach + TOL
             && lines.any(|other| {
                 other.target == line.target
                     && !other.is_tree()
-                    && other.bends() == 0
-                    && (self.exit_of(other)[1] - end[1]).abs() <= TOL
+                    && other
+                        .points
+                        .last()
+                        .is_some_and(|last| near_at(last[1], end[1]))
+                    && match other.bends() {
+                        0 => near_at(other.points[0][1], end[1]),
+                        _ => step < STEP_LEFT,
+                    }
             })
     }
 

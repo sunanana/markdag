@@ -137,6 +137,126 @@ fn a_line_that_cannot_go_straight_does_not_move_the_arrow() {
     drawing.assert_kept("間にノードがある図");
 }
 
+// 高さ 31 から 33 のすき間を抜けて、題の高さが title の行き先へ入る矢印
+fn through_gap(title: f64) -> (Plan, u32, u32) {
+    let mut plan = Plan::new();
+    let source = plan.alone(2, (0.0, 100.0, 60.0, 20.0));
+    plan.alone(2, (120.0, 5.0, 200.0, 20.0));
+    plan.alone(2, (120.0, 34.0, 200.0, 400.0));
+    let target = plan.alone(2, (400.0, title - 10.0, 40.0, 20.0));
+    plan.relate(source, target);
+    (plan, source, target)
+}
+
+#[test]
+fn arrow_out_of_a_gap_enters_at_the_height_it_came_at() {
+    for title in [30.0, 26.5, 37.5] {
+        let (mut plan, source, target) = through_gap(title);
+        let above = plan.alone(2, (300.0, -100.0, 60.0, 20.0));
+        plan.relate(above, target);
+        let drawing = plan.route();
+        for source in [source, above] {
+            let line = drawing.line(source, target);
+            assert_eq!(line.points.len(), 4, "題の高さ {title}: {:?}", line.points);
+            assert_near(line.points[3][1], 32.0, "すき間を抜けた高さ");
+        }
+    }
+}
+
+#[test]
+fn arrow_out_of_a_gap_keeps_a_step_of_6_or_more() {
+    for title in [26.0, 38.0] {
+        let (plan, source, target) = through_gap(title);
+        let drawing = plan.route();
+        let line = drawing.line(source, target);
+        assert_eq!(line.points.len(), 6, "題の高さ {title}: {:?}", line.points);
+        assert_near(line.points[5][1], title, "題の高さ");
+    }
+}
+
+#[test]
+fn arrow_out_of_a_gap_keeps_its_step_above_a_node() {
+    // 行き先のすぐ手前に、上の端 32 のノードがある。高さ 30 の線は上を通れて、32 の線は当たる
+    let (mut plan, source, target) = through_gap(30.0);
+    plan.alone(2, (372.0, 32.0, 10.0, 20.0));
+    let drawing = plan.route();
+    let line = drawing.line(source, target);
+    assert_eq!(line.points.len(), 6, "{:?}", line.points);
+    assert_near(line.points[5][1], 30.0, "題の高さ");
+}
+
+#[test]
+fn arrow_out_of_a_gap_keeps_its_step_beside_another_line() {
+    // 行き先のすぐ手前から、高さ 23 をまっすぐ進む線がある。32 で入ると、間が 10 より狭くなる
+    let (mut plan, source, target) = through_gap(34.0);
+    let beside = plan.alone(2, (355.0, 10.0, 10.0, 13.0));
+    let beyond = plan.alone(2, (500.0, 13.0, 40.0, 20.0));
+    plan.relate(beside, beyond);
+    let drawing = plan.route();
+    assert_points(
+        drawing.line(beside, beyond),
+        &[[365.0, 23.0], [500.0, 23.0]],
+    );
+    let line = drawing.line(source, target);
+    assert_eq!(line.points.len(), 6, "{:?}", line.points);
+    assert_near(line.points[5][1], 34.0, "題の高さ");
+}
+
+#[test]
+fn tree_line_goes_straight_to_a_child_at_almost_the_same_height() {
+    for step in [0.5, 1.0, -1.0] {
+        let mut plan = Plan::new();
+        let parent = plan.alone(2, (0.0, 0.0, 60.0, 20.0));
+        let child = plan.child(parent, (140.0, step, 40.0, 20.0));
+        let drawing = plan.route();
+        let height = 20.0 + step;
+        assert_points(
+            drawing.line(parent, child),
+            &[[60.0, height], [140.0, height]],
+        );
+    }
+}
+
+#[test]
+fn tree_line_keeps_a_step_of_more_than_1() {
+    for step in [1.5, -1.5, 8.0] {
+        let mut plan = Plan::new();
+        let parent = plan.alone(2, (0.0, 0.0, 60.0, 20.0));
+        let child = plan.child(parent, (140.0, step, 40.0, 20.0));
+        let line = plan.route().line(parent, child).clone();
+        assert_eq!(line.points.len(), 4, "差 {step}: {:?}", line.points);
+        assert_near(line.points[0][1], 20.0, "下線の高さ");
+    }
+}
+
+#[test]
+fn every_line_leaves_at_the_height_of_the_nearest_child() {
+    // 子の下線は、親の下線から -30、0.75、30.5 の所。親から出る矢印も、同じ所から出る
+    let mut plan = Plan::new();
+    let parent = plan.alone(2, (0.0, 0.0, 60.0, 20.0));
+    let children = [-30.0, 0.75, 30.5].map(|top| plan.child(parent, (140.0, top, 40.0, 20.0)));
+    let other = plan.alone(2, (140.0, 100.0, 40.0, 20.0));
+    plan.relate(parent, other);
+    let drawing = plan.route();
+    for target in children.into_iter().chain([other]) {
+        let start = drawing.line(parent, target).points[0];
+        assert_near(start[1], 20.75, "いちばん近い子の高さ");
+    }
+    assert_eq!(drawing.line(parent, children[1]).bends(), 0);
+}
+
+#[test]
+fn tree_line_going_down_goes_straight_to_a_child_almost_below() {
+    let mut plan = Plan::new();
+    plan.direction = Some(markdag_core::types::Direction::Tb);
+    let parent = plan.alone(2, (0.0, 0.0, 60.0, 20.0));
+    let child = plan.child(parent, (0.5, 100.0, 60.0, 20.0));
+    let drawing = plan.route();
+    let line = drawing.line(parent, child);
+    assert_eq!(line.bends(), 0, "{:?}", line.points);
+    assert_near(line.points[0][0], 30.5, "子の真ん中");
+}
+
 // ---- 詳細を開いたノード ----
 
 fn open(plan: &mut Plan, id: u32) {

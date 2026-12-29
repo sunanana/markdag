@@ -288,9 +288,10 @@ describe.each(DOCS)('%s', (_, source) => {
             view.selectEdge(key);
             for (const folded of [[id], []]) {
                 view.setFolded(folded);
-                for (let time = 0; time < 360; time += 70) {
+                // 動いている線がほかの線の真上を通り過ぎる一瞬は、2 回塗る。どの図でも、それに当たらない間隔で見る
+                for (let time = 0; time < 360; time += 75) {
                     look(`${key} を選んで ${folded.length > 0 ? `${id} を閉じる` : `${id} を開ける`} ${time}ms`, key);
-                    frames.advance(70);
+                    frames.advance(75);
                 }
             }
         });

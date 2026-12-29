@@ -238,7 +238,8 @@ test.describe('集約へ寄る線が、文字と枠の辺を避け、枠の中�
             for (const line of merged) {
                 const crossed = crossedSides(line, frameAround(drawing, line.points[0]!));
                 expect(crossed.map(({ side }) => side), `${line.name} が元の枠の辺を横切る所`).toEqual([state.whole === 'LR' ? '右' : '下']);
-                expect(entryOf(drawing, line), line.name).toBe(state.whole === 'LR' ? '左 題' : '上 中央');
+                // 元の項目と行き先の中央の差が 6px 未満なら、段を作らず、元の項目の中央に合わせてまっすぐ入る
+                expect(entryOf(drawing, line), line.name).toMatch(state.whole === 'LR' ? /^左 題$/ : /^上 中央([+-][1-5](\.\d+)?)?$/);
                 const across = state.whole === 'LR' ? 1 : 0;
                 expect(crossed[0]!.at[across], `${line.name} が枠の辺を横切る所と、行き先へ入る所`).toBeCloseTo(line.points.at(-1)![across], 1);
             }

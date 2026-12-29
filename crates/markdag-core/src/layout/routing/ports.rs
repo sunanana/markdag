@@ -4,8 +4,8 @@ use std::cell::OnceCell;
 
 use super::nests::Nests;
 use super::numbers::{
-    ARROW_ABOVE, ARROW_RUNS, EXIT_RUN, OPEN_ARROW_LIFT, OPEN_TREE_DROP, PORT_EDGE, PORT_SHIFT,
-    TITLE_MIDDLE, TITLE_TOP,
+    ARROW_ABOVE, ARROW_RUNS, EXIT_RUN, EXIT_STEP, OPEN_ARROW_LIFT, OPEN_TREE_DROP, PORT_EDGE,
+    PORT_SHIFT, TITLE_MIDDLE, TITLE_TOP,
 };
 use super::quick_map::{QuickMap, QuickSet};
 use super::scene::Scene;
@@ -33,6 +33,8 @@ pub(super) struct Ports<'s> {
     entered_by_arrow: QuickSet<(u32, Direction)>,
     // 後ろの列へ戻る矢印が、左の辺から出るノード
     left_backward: QuickSet<u32>,
+    // 高さのわずかに違う子へまっすぐ進むために、出口をずらす幅。線の向きごと
+    exit_shifts: QuickMap<(u32, Direction), f64>,
 }
 
 impl<'s> Ports<'s> {
@@ -48,6 +50,7 @@ impl<'s> Ports<'s> {
             entered_by_tree: QuickSet::default(),
             entered_by_arrow: QuickSet::default(),
             left_backward: QuickSet::default(),
+            exit_shifts: QuickMap::default(),
         };
         for edge in scene.graph.edges.iter() {
             if !is_drawn(scene, edge) {
@@ -64,6 +67,7 @@ impl<'s> Ports<'s> {
                 ports.entered_by_arrow.insert((target, direction));
             }
         }
+        ports.exit_shifts = ports.shifts_to_children();
         // どちらの辺から出るかは、ツリーの線の入る辺で変わる
         let backward = scene.graph.edges.iter().filter(|edge| {
             let VisibleEdge { source, target, .. } = **edge;
@@ -75,6 +79,36 @@ impl<'s> Ports<'s> {
         });
         ports.left_backward = backward.map(|edge| edge.source).collect();
         ports
+    }
+
+    // 開閉の丸を持つ親の出口を、差のいちばん小さい子の高さへずらす幅。差が大きければ、ずらさない
+    fn shifts_to_children(&self) -> QuickMap<(u32, Direction), f64> {
+        let mut shifts: QuickMap<(u32, Direction), f64> = QuickMap::default();
+        for edge in self.scene.graph.edges.iter() {
+            let VisibleEdge { source, target, .. } = *edge;
+            if !is_drawn(self.scene, edge) || has_arrow(edge.kind) || !self.folds.contains(&source)
+            {
+                continue;
+            }
+            let direction = self.direction_in(self.range_between(source, target));
+            let enters = self.nests.direction_into(source, target, direction);
+            if enters != direction || self.direction_at(source) != direction {
+                continue;
+            }
+            let exit = self.exit_of(source, direction);
+            let Some((from, to)) = exit.zip(self.entry_of(target, direction, false)) else {
+                continue;
+            };
+            let across = Axis::of(direction).other();
+            let shift = across.get(to) - across.get(from);
+            if shift.abs() <= EXIT_STEP {
+                let least = shifts.entry((source, direction)).or_insert(shift);
+                if shift.abs() < least.abs() {
+                    *least = shift;
+                }
+            }
+        }
+        shifts
     }
 
     /// 両端を含むいちばん内側の範囲
@@ -153,12 +187,18 @@ impl<'s> Ports<'s> {
     /// 線が出る点
     pub fn exit_of(&self, id: u32, direction: Direction) -> Option<[f64; 2]> {
         let rect = self.scene.rect_of(id)?;
+        let shift = self.exit_shifts.get(&(id, direction));
+        let shift = shift.copied().unwrap_or(0.0);
         Some(match direction {
-            Direction::Lr if self.shows_details(id) => [right(rect), self.title_of(id, rect)],
-            Direction::Lr => [right(rect), bottom(rect)],
+            Direction::Lr if self.shows_details(id) => {
+                [right(rect), self.title_of(id, rect) + shift]
+            }
+            Direction::Lr => [right(rect), bottom(rect) + shift],
             Direction::Tb => match self.fold_of(id) {
-                Some([x, y]) if self.direction_at(id) == Direction::Tb => [x, y + FOLD_RADIUS],
-                _ => [middle(rect), bottom(rect)],
+                Some([x, y]) if self.direction_at(id) == Direction::Tb => {
+                    [x + shift, y + FOLD_RADIUS]
+                }
+                _ => [middle(rect) + shift, bottom(rect)],
             },
         })
     }

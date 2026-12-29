@@ -456,6 +456,7 @@ impl Sheet {
             (false, false) => return false,
         };
         near(first.from[0], place[0]) && near(first.from[1], place[1])
+            || self.drawing.leaves_level_with_child(line, first.from)
     }
 
     // 入る所。上から下の範囲で、ツリーの線と矢印の両方が入るときは、ツリーの線が左へ 12 ずれる

@@ -9,6 +9,7 @@ use super::ports::{Ports, has_arrow};
 use super::quick_map::QuickMap;
 use super::search::Budget;
 use super::space::Space;
+use super::steps::level_last_steps;
 use super::tree_lines::tree_lines;
 use super::{DrawnEdge, Route, RoutedLine, finished_line, relation_lines};
 
@@ -102,6 +103,7 @@ fn drawn_once(
         mut shortages,
         to_swap,
     } = place_lanes(ports, &space, edges, &mut route_of);
+    level_last_steps(ports, &space, edges, &mut route_of);
     shortages.extend(narrow);
     let can_swap = !to_swap.is_empty();
     let gathered = route_of

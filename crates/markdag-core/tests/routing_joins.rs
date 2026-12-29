@@ -318,6 +318,41 @@ fn join_without_a_frame_stands_40_before_the_target() {
 }
 
 #[test]
+fn join_goes_straight_on_from_an_item_at_almost_the_same_height() {
+    // 題の高さと、上の項目の出口 20 との差は 4 と 6。6 からは、集める線の上で折れたまま
+    for (top, entry) in [(14.0, 20.0), (16.0, 26.0)] {
+        let mut plan = Plan::new();
+        let sources = [0.0, 60.0].map(|top| plan.alone(2, (0.0, top, 60.0, 20.0)));
+        let target = plan.alone(2, (200.0, top, 40.0, 20.0));
+        join(&mut plan, &sources, target);
+        let drawn = Drawn::of(&plan);
+        let hub = [160.0, entry];
+        let end = [200.0, entry];
+        let mut straight = vec![[60.0, 20.0], [160.0, 20.0], hub, end];
+        straight.dedup();
+        drawn.assert_road(sources[0], target, &straight, hub);
+        let bent = [[60.0, 80.0], [160.0, 80.0], hub, end];
+        drawn.assert_road(sources[1], target, &bent, hub);
+    }
+}
+
+#[test]
+fn join_keeps_its_step_when_another_arrow_enters_the_target() {
+    // 上の項目の高さで入れると、ほかの矢印が、上の項目の線の上に重なる
+    let mut plan = Plan::new();
+    let sources = [0.0, 60.0].map(|top| plan.alone(2, (0.0, top, 60.0, 20.0)));
+    let other = plan.alone(2, (0.0, -80.0, 60.0, 20.0));
+    let target = plan.alone(2, (200.0, 14.0, 40.0, 20.0));
+    join(&mut plan, &sources, target);
+    plan.relate(other, target);
+    let drawn = Drawn::of(&plan);
+    for source in sources.into_iter().chain([other]) {
+        let end = drawn.line(source, target).points.last().copied();
+        assert_near(end.expect("線の終わり")[1], 24.0, "題の高さ");
+    }
+}
+
+#[test]
 fn join_without_a_frame_going_down_stands_20_above_the_target() {
     let mut plan = Plan::new();
     plan.direction = Some(TB);
