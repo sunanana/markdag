@@ -4,15 +4,19 @@
 // 選んだノードの点からのドラッグ (1 つなら右下の点で線を引く、2 つ以上なら全体の右の点で合流させる)。図の受け口 (view.addHooks に足すもの) を作り、ドラッグの間だけ window の pointermove と pointerup を受ける。
 // どのドラッグも 4px より動いてから始め (図のクリックの判定と同じ)、それまでに離したらクリックとして扱う。
 // 矩形は離したときに矩形にかかった (箱が一部でも重なる) ノードを知らせる。付け替えは、ポインタに名前の影を付け、ポインタの下のノードを
-// 移す先の枠の相手として知らせ、離したときにポインタの下のノード (ノードの外なら null) を知らせる。
+// 移す先の枠の相手として知らせ、相手が替わったときだけ、今離したときの結果を聞いて影に出し、離したときにポインタの下のノード
+// (ノードの外なら null) を知らせる。
 // 線を引くドラッグと合流させるドラッグは、始点のそれぞれからポインタへ集まる線を出し、始点でないポインタの下のノードを枠の相手として知らせ、
 // 離したときにポインタの下のノード (ノードの外なら null) を知らせる。枠の相手がいる間、線はそのノードの、離したあとの線が入る所に着ける。
+// 付け替えと線のドラッグは、ポインタを動かさずに図だけが動いたとき (パン、ズーム、枝の開閉、図の領域の大きさの変化) も、同じ位置のまま
+// 上のことをやり直す (figureMoved)。図が別の文書を描いたか、始点が閉じた枝の中に隠れたら、何も知らせずにやめる。
 // どのドラッグも、pointercancel とウィンドウのフォーカスが外れたときは何も知らせずにやめる。Esc でもやめられる (cancelDrag。矩形は、やめたあとに離したときのクリックでも選択を変えない)。
 // 指のドラッグと、手のひらと中ボタンと Space のドラッグは図のパンに任せ、矩形にも付け替えにもしない。
 // 修飾キーは Shift と ⌘、macOS 以外では Ctrl も。macOS の Ctrl +クリックはブラウザのメニューを出す副ボタンのクリックなので、選択に使わない。
 // どのノードを選ぶか (ルートを入れない決まりなど)、どのノードを動かせて、どこへ枠を出すか、離したら何をするかは知らせた先が決める
 import type { EdgeTarget, NodeTarget, OutlineNode, PlacedEdge, Rect, ViewListeners } from '../core';
 import { LinkPreview, type LinkDraft } from './ui/link-preview';
+import { MoveGhost, type MovePreview } from './ui/move-ghost';
 
 interface PointerHandlers {
     // 押下を選択に読み替えるか (GUI 編集のとき)
@@ -35,10 +39,16 @@ interface PointerHandlers {
     linkDraft(sources: readonly number[], end: { node: number } | { x: number; y: number }): LinkDraft | null;
     // 押したノードを付け替えで動かすなら、描いている図のそのノード。動かさないノード (ルート、描いている図にないノード) は null
     moveSource(node: OutlineNode): NodeTarget | null;
+    // 図が受け取った文書の数 (替わったら、ノードの番号は前の図のもの)
+    documentCount(): number;
+    // 見えているノードか (閉じた枝の中と、文書にない番号は false)
+    isShown(id: number): boolean;
     // ポインタの下のノードに、移す先の枠を出すか
     canDropOn(source: NodeTarget, id: number): boolean;
-    // 移す先の枠を付ける相手を替える (null で外す)
+    // 移す先の枠を付ける相手を替える。null なら枠を外し、previewMove が図に付けた印も元に戻す
     showDropTarget(id: number | null): void;
+    // 今 id のノードの上で離したときの結果 (断られる組み合わせなら null)。消える線は図の中に印を付ける
+    previewMove(source: NodeTarget, id: number): MovePreview | null;
     // 付け替えのドラッグを離した。id は離した所のノード (ノードの外なら null)
     dropNode(source: NodeTarget, id: number | null): void;
     // 線のクリック (図の線の種類と両端。集約の 1 本か集約点の丸なら集約のキーも)
@@ -50,13 +60,15 @@ interface PointerHandlers {
 // 押してからこれより動いたらドラッグ (図のクリックの判定と同じ)
 const CLICK_SLOP = 4;
 
-// 名前の影をポインタから離す量 (図の要素の中の px。ポインタの下の移す先の枠を隠さないよう、右下にずらす)
-const GHOST_OFFSET = { x: 14, y: 12 };
+// ポインタの位置 (画面の座標)
+type PointerPlace = Pick<PointerEvent, 'clientX' | 'clientY'>;
 
-// ドラッグの共通の欄。押した所と、ドラッグの間だけ付ける window の受け口を外すもの
+// ドラッグの共通の欄。押した所と今の所、押したときに図が受け取っていた文書の数、ドラッグの間だけ付ける window の受け口を外すもの
 interface Press {
     pointerId: number;
-    start: { x: number; y: number };
+    start: PointerPlace;
+    last: PointerPlace;
+    documents: number;
     listening: AbortController;
 }
 
@@ -70,8 +82,8 @@ interface MarqueeDrag extends Press {
 interface MoveDrag extends Press {
     kind: 'move';
     source: NodeTarget;
-    // 4px より動いて影を出したら、その要素
-    ghost: HTMLDivElement | null;
+    // 4px より動いて出した影
+    ghost: MoveGhost | null;
     // 移す先の枠を付けているノード
     over: number | null;
 }
@@ -107,8 +119,8 @@ function overlaps(rect: Rect, left: number, top: number, right: number, bottom: 
     return rect.x < right && rect.x + rect.width > left && rect.y < bottom && rect.y + rect.height > top;
 }
 
-function moved(drag: Press, event: PointerEvent): boolean {
-    return Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) > CLICK_SLOP;
+function moved({ start, last }: Press): boolean {
+    return Math.hypot(last.clientX - start.clientX, last.clientY - start.clientY) > CLICK_SLOP;
 }
 
 export class PointerInput {
@@ -150,7 +162,8 @@ export class PointerInput {
                 // 修飾キーの押下は文字の選択 (Shift で広げるなど) にしない
                 if (additive) event.preventDefault();
                 handlers.pressNode(node, additive);
-                if (!drags) return;
+                // 押したことを知らせる中で、アプリが閲覧に替えることがある
+                if (!drags || !handlers.editing()) return;
                 // 付け替えのドラッグがノードの文字の上を通っても、文字を選ばない (動かさないルートの押下も同じ)
                 event.preventDefault();
                 const source = handlers.moveSource(node);
@@ -190,17 +203,34 @@ export class PointerInput {
 
     // ドラッグの途中なら、何も知らせずにやめる (矩形は選ばず、付け替えは移す先の枠と影を、線は引く線と枠を外す)
     cancel(): void {
-        const drag = this.drag;
-        if (!drag) return;
-        this.drag = null;
-        drag.listening.abort();
-        if (drag.kind === 'marquee') {
-            drag.element?.remove();
+        const drag = this.discard();
+        if (drag && drag.kind !== 'marquee' && drag.over !== null) this.handlers.showDropTarget(null);
+    }
+
+    // 図の中でノードが動いたか、図が別の文書を描いた (描いている途中を含む)。矩形選択は、囲む所が図でなくポインタで決まるので、そのまま続ける
+    figureMoved(): void {
+        const { drag } = this;
+        if (!drag || drag.kind === 'marquee') return;
+        // 枠と点線は図の側が文書の差し替えで捨てているので、描いている途中の図には何も頼まない
+        if (!this.isCurrent(drag)) {
+            this.discard();
             return;
         }
-        if (drag.kind === 'move') drag.ghost?.remove();
+        const sources = drag.kind === 'move' ? [drag.source] : drag.sources;
+        if (!sources.every(({ id }) => this.handlers.isShown(id))) this.cancel();
+        else this.follow(drag);
+    }
+
+    // ドラッグをやめて、編集の層で出したものと受け口を外す。図に付けた枠と点線は残る
+    private discard(): Drag | null {
+        const { drag } = this;
+        if (!drag) return null;
+        this.drag = null;
+        drag.listening.abort();
+        if (drag.kind === 'marquee') drag.element?.remove();
+        else if (drag.kind === 'move') drag.ghost?.remove();
         else this.preview.hide();
-        if (drag.over !== null) this.handlers.showDropTarget(null);
+        return drag;
     }
 
     // 矩形選択のドラッグ (押しただけで、まだ動かしていないものを含む) の途中か
@@ -221,8 +251,15 @@ export class PointerInput {
         return true;
     }
 
+    // 図が、ドラッグを始めたときの文書のままか。枠と点線を外したことに反応して、アプリが文書を替えることがある
+    private isCurrent(drag: Drag): boolean {
+        return this.handlers.documentCount() === drag.documents;
+    }
+
     private pressOf(event: PointerEvent): Press {
-        return { pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY }, listening: new AbortController() };
+        const { pointerId, clientX, clientY } = event;
+        const place = { clientX, clientY };
+        return { pointerId, start: place, last: place, documents: this.handlers.documentCount(), listening: new AbortController() };
     }
 
     private begin(drag: Drag): void {
@@ -233,9 +270,8 @@ export class PointerInput {
             'pointermove',
             (move) => {
                 if (move.pointerId !== drag.pointerId) return;
-                if (drag.kind === 'marquee') this.extend(drag, move);
-                else if (drag.kind === 'move') this.carry(drag, move);
-                else this.stretch(drag, move);
+                drag.last = { clientX: move.clientX, clientY: move.clientY };
+                this.follow(drag);
             },
             { signal },
         );
@@ -243,9 +279,11 @@ export class PointerInput {
             'pointerup',
             (up) => {
                 if (up.pointerId !== drag.pointerId) return;
-                if (drag.kind === 'marquee') this.finish(drag, up);
-                else if (drag.kind === 'move') this.drop(drag, up);
-                else this.release(drag, up);
+                const isStill = up.clientX === drag.last.clientX && up.clientY === drag.last.clientY;
+                drag.last = { clientX: up.clientX, clientY: up.clientY };
+                if (drag.kind === 'marquee') this.finish(drag);
+                else if (drag.kind === 'move') this.drop(drag, isStill);
+                else this.release(drag, isStill);
             },
             { signal },
         );
@@ -256,30 +294,41 @@ export class PointerInput {
             },
             { signal },
         );
+        // ページや、図を入れた枠がスクロールすると、図の領域の中では何も動かずに、ポインタの下のノードが替わる
+        const scrolled = (): void => this.figureMoved();
+        window.addEventListener('scroll', scrolled, { capture: true, signal });
+        // ShadowRoot の中のスクロールは window に届かないので、図を含む ShadowRoot のどれでも受ける
+        for (let tree = this.layer.getRootNode(); tree instanceof ShadowRoot; tree = tree.host.getRootNode()) tree.addEventListener('scroll', scrolled, { capture: true, signal });
         // ウィンドウのフォーカスが外れたら (離したことが届かないことがあるので) やめる
         window.addEventListener('blur', () => this.cancel(), { signal });
     }
 
+    // ドラッグの途中の絵を、ポインタの今の所に合わせる
+    private follow(drag: Drag): void {
+        if (drag.kind === 'marquee') this.extend(drag);
+        else if (drag.kind === 'move') this.carry(drag);
+        else this.stretch(drag);
+    }
+
     // ポインタの位置を、図の領域の左上からの、図の要素の中の px にする
-    private local(event: PointerEvent): { x: number; y: number } {
-        return this.handlers.toFigure(event.clientX, event.clientY);
+    private local({ clientX, clientY }: PointerPlace): { x: number; y: number } {
+        return this.handlers.toFigure(clientX, clientY);
     }
 
     // 押した所と今の所を角とする矩形 (図の領域の左上からの、図の要素の中の px)
-    private areaOf(drag: MarqueeDrag, event: PointerEvent): { left: number; top: number; right: number; bottom: number } {
-        const from = this.handlers.toFigure(drag.start.x, drag.start.y);
-        const to = this.local(event);
+    private areaOf({ start, last }: MarqueeDrag): { left: number; top: number; right: number; bottom: number } {
+        const [from, to] = [this.local(start), this.local(last)];
         return { left: Math.min(from.x, to.x), top: Math.min(from.y, to.y), right: Math.max(from.x, to.x), bottom: Math.max(from.y, to.y) };
     }
 
-    private extend(drag: MarqueeDrag, event: PointerEvent): void {
+    private extend(drag: MarqueeDrag): void {
         if (!drag.element) {
-            if (!moved(drag, event)) return;
+            if (!moved(drag)) return;
             drag.element = document.createElement('div');
             drag.element.className = 'mdag-editor-marquee';
             this.layer.append(drag.element);
         }
-        const area = this.areaOf(drag, event);
+        const area = this.areaOf(drag);
         Object.assign(drag.element.style, {
             left: `${area.left}px`,
             top: `${area.top}px`,
@@ -288,12 +337,12 @@ export class PointerInput {
         });
     }
 
-    private finish(drag: MarqueeDrag, event: PointerEvent): void {
+    private finish(drag: MarqueeDrag): void {
         const drawn = drag.element !== null;
         this.cancel();
         if (!drawn) return;
         this.marqueeEnded = true;
-        const { left, top, right, bottom } = this.areaOf(drag, event);
+        const { left, top, right, bottom } = this.areaOf(drag);
         const hits = [...this.handlers.nodeRects()].flatMap(([id, rect]) => (overlaps(rect, left, top, right, bottom) ? [id] : []));
         this.handlers.boxNodes(hits, drag.additive);
     }
@@ -309,38 +358,45 @@ export class PointerInput {
         return null;
     }
 
-    // 付け替えのドラッグの途中: 影をポインタに付け、ポインタの下のノードが移せる先なら枠を付ける
-    private carry(drag: MoveDrag, event: PointerEvent): void {
+    // 付け替えのドラッグの途中: 影をポインタに付け、ポインタの下のノードが移せる先なら枠を付けて、離したときの結果を影に出す
+    private carry(drag: MoveDrag): void {
         if (!drag.ghost) {
-            if (!moved(drag, event)) return;
-            drag.ghost = document.createElement('div');
-            drag.ghost.className = 'mdag-editor-ghost';
-            drag.ghost.textContent = drag.source.refText === '' ? '名前のないノード' : drag.source.refText;
-            this.layer.append(drag.ghost);
+            if (!moved(drag)) return;
+            drag.ghost = new MoveGhost(this.layer, drag.source.refText);
         }
-        const point = this.local(event);
-        Object.assign(drag.ghost.style, { left: `${point.x + GHOST_OFFSET.x}px`, top: `${point.y + GHOST_OFFSET.y}px` });
+        const point = this.local(drag.last);
         const id = this.nodeAt(point);
         const over = id !== null && this.handlers.canDropOn(drag.source, id) ? id : null;
-        if (over === drag.over) return;
-        drag.over = over;
-        this.handlers.showDropTarget(over);
+        if (over !== drag.over) {
+            // 相手を先に覚える。知らせた先が図の見た目を替え、図が動いた知らせが入れ子に来ても、同じ相手をもう 1 度知らせない
+            drag.over = over;
+            this.handlers.showDropTarget(over);
+            drag.ghost.show(over === null ? null : this.handlers.previewMove(drag.source, over));
+        }
+        drag.ghost.place(point, this.handlers.figureSize());
     }
 
     // 付け替えのドラッグを離した: 枠と影を外してから、離した所のノードを知らせる。動かす前 (4px まで) ならクリックなので何もしない
-    private drop(drag: MoveDrag, event: PointerEvent): void {
+    private drop(drag: MoveDrag, isStill: boolean): void {
         const started = drag.ghost !== null;
+        const id = this.releasedOn(drag, isStill);
         this.cancel();
-        if (started) this.handlers.dropNode(drag.source, this.nodeAt(this.local(event)));
+        if (started && this.isCurrent(drag)) this.handlers.dropNode(drag.source, id);
+    }
+
+    // 離した所のノード。最後に動いた所で離した (isStill) なら、枠を付けている相手にする。ページの中で図の位置だけがずれると、
+    // 何も届かないままポインタの下のノードが替わり、見せていた結果と違うことが起きるため
+    private releasedOn(drag: MoveDrag | LinkDrag, isStill: boolean): number | null {
+        return (isStill ? drag.over : null) ?? this.nodeAt(this.local(drag.last));
     }
 
     // 線のドラッグの途中: 始点のそれぞれからポインタへ線を引く。ポインタの下のノードが始点でなければ、枠を付け、線をそのノードに着ける
-    private stretch(drag: LinkDrag, event: PointerEvent): void {
+    private stretch(drag: LinkDrag): void {
         if (!drag.drawing) {
-            if (!moved(drag, event)) return;
+            if (!moved(drag)) return;
             drag.drawing = true;
         }
-        const point = this.local(event);
+        const point = this.local(drag.last);
         const id = this.nodeAt(point);
         const over = id !== null && !drag.sources.some((source) => source.id === id) ? id : null;
         const draft = this.handlers.linkDraft(drag.sources.map((source) => source.id), over === null ? point : { node: over });
@@ -351,9 +407,10 @@ export class PointerInput {
     }
 
     // 線のドラッグを離した: 引く線と枠を外してから、離した所のノードを知らせる。動かす前 (4px まで) なら何もしない
-    private release(drag: LinkDrag, event: PointerEvent): void {
+    private release(drag: LinkDrag, isStill: boolean): void {
         const started = drag.drawing;
+        const id = this.releasedOn(drag, isStill);
         this.cancel();
-        if (started) this.handlers.linkTo(drag.sources, this.nodeAt(this.local(event)));
+        if (started && this.isCurrent(drag)) this.handlers.linkTo(drag.sources, id);
     }
 }

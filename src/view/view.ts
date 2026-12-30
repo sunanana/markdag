@@ -55,14 +55,8 @@ import { setSearchPort, type GroupMark, type SearchListener, type SearchMarks, t
 /** @internal */
 export type LayoutOverride = (graph: VisibleGraph) => { rects: Map<number, Rect>; edges: PlacedEdge[] };
 
-// 線 1 本だけに付ける見た目。書かない欄は、いつもの見た目のまま
-/** @internal */
-export interface LineStyle {
-    stroke?: string;
-    dasharray?: string;
-    linecap?: 'butt' | 'round' | 'square';
-    width?: number;
-}
+// 付け替えのドラッグを今離すと消える線の見た目 (差分の消えた線と同じ赤い点線。点滅は CSS が data-blink を見て付ける)
+const REMOVED_LINE = { stroke: 'var(--markdag-diff-removed)', strokeDasharray: '0.1 5', strokeLinecap: 'round', strokeWidth: '2' } as const;
 
 // ノードごとの実効の詳細の見せ方。文書の指定に、薄く表示するノードで「出さない」(never) が加わる
 type NodeDetailsMode = DisplayMode | 'never';
@@ -850,12 +844,15 @@ export class MarkdagView {
     // 重ね置きの層 (attachOverlay が初めて呼ばれたときに作る) と、重ねた要素 (重ねた順)
     private overlayLayer: HTMLDivElement | null = null;
     private overlays: OverlayEntry[] = [];
+    // 図が動いたことの聞き手 (setMoveListener)
+    private moveListener: (() => void) | null = null;
     // 図の領域、重ね置きの層 (図の領域と同じ大きさ)、重ねた要素の大きさが変わったら、親の倍率を測り直して、重ね置きを置き直す。
     // 開いている吹き出しは、前の倍率で置いたときだけ置き直す (倍率が同じなら、図の大きさが変わっても出した位置を保つ)。
     // 知らせは描く前に来るので、前の倍率で置いた位置は画面に出ない
     private readonly overlayObserver = new ResizeObserver(() => {
         if (this.overlays.length === 0 && this.popover.hidden) {
             this.knownScale = null;
+            this.moveListener?.();
             return;
         }
         const { scale } = this.clientSpace();
@@ -893,8 +890,9 @@ export class MarkdagView {
     private ghostEdges: PlacedEdge[] = [];
     // 差分の消した線のうち、道筋を求めて描くもの
     private goneLines: readonly ExtraLine[] = [];
-    // 1 本だけ見た目を変えた線 (setLineLook)
-    private readonly lineLooks = new Map<string, LineStyle>();
+    // 今離すと消える relations の線 (「始点>行き先」。setRelationsLook) と、今の図でそれに当たる線のキー
+    private relationsLook: ReadonlySet<string> | null = null;
+    private readonly lineLooks = new Set<string>();
     // 配置上の親。残像があるときは、残像も入る (graph のものは、ドキュメントのノードだけ)
     private layoutParents: ReadonlyMap<number, number> = new Map();
     // 受け取ったドキュメントの数
@@ -1224,6 +1222,7 @@ export class MarkdagView {
         this.edgeElements.clear();
         this.aggregateElements.clear();
         this.lineLooks.clear();
+        this.relationsLook = null;
         this.elements.clear();
         this.boxes.clear();
         this.decorations.clear();
@@ -1623,7 +1622,8 @@ export class MarkdagView {
 
     // キーを受けるか。フォーカスが図の要素の中にあるか、フォーカスがどこにもなく (body か null) 最後のポインタの位置が図の上にあるとき。
     // 図の外の入力欄で打ったキーと、同じページのほかの図に向けたキーを受けない
-    private ownsKeys(): boolean {
+    /** @internal */
+    ownsKeys(): boolean {
         return isFocusNowhere() ? this.pointerOnRoot : this.root.contains(focusedIn(this.root));
     }
 
@@ -1775,6 +1775,7 @@ export class MarkdagView {
         this.added = [];
         this.observer.disconnect();
         this.overlayObserver.disconnect();
+        this.moveListener = null;
         for (const entry of this.overlays) this.detachOverlay(entry);
         this.overlayLayer = null;
         cancelAnimationFrame(this.animation);
@@ -2333,6 +2334,20 @@ export class MarkdagView {
         return { x: (cx - rect.x - paddingX) * k, y: (cy - rect.y) * k };
     }
 
+    // 図の領域の中でノードが動いたかもしれないときに呼ぶ聞き手を付ける (1 つだけ。null で外す)。重ねた要素を置き直すのと同じ時
+    // (パン、ズーム、枝の開閉の毎コマ、図の領域の大きさの変化、文書の差し替え) に、重ねた要素がなくても、置き直したあとに呼ぶ。
+    // 文書を差し替えている途中にも呼ぶので、聞き手は documentCount で見分ける
+    /** @internal */
+    setMoveListener(listener: (() => void) | null): void {
+        this.moveListener = listener;
+    }
+
+    // 受け取った文書の数。同じ文書を渡し直されても増えるので、番号で指したノードと線がまだ同じ図のものかを見分けられる
+    /** @internal */
+    get documentCount(): number {
+        return this.documents;
+    }
+
     // 線を引くドラッグの途中に出す線。sources のそれぞれから、重ねている相手のノードか、マウスカーソルの位置まで。
     // 座標は nodeRects と同じ。相手のノードが見えていなければ null
     /** @internal */
@@ -2457,7 +2472,12 @@ export class MarkdagView {
     }
 
     // 重ねた要素を今の相手の位置へ置く。相手の矩形は描いてある要素から読むので、描画とパンとズームのあとに呼ぶ
-    private placeOverlays(entries: readonly OverlayEntry[] = this.overlays): void {
+    private placeOverlays(entries?: readonly OverlayEntry[]): void {
+        this.placeEntries(entries ?? this.overlays);
+        if (!entries) this.moveListener?.();
+    }
+
+    private placeEntries(entries: readonly OverlayEntry[]): void {
         if (entries.length === 0) return;
         const isOver = this.watchDocument();
         this.whilePlacing(() => {
@@ -2465,7 +2485,7 @@ export class MarkdagView {
             for (const entry of entries) if (!isOver()) this.placeOverlay(entry, context);
         });
         // 重ねた要素か、置き場の範囲を答える関数が文書を替えたら、途中まで前の文書で決めた位置なので、替わった図に合わせて置き直す
-        if (isOver() && !this.destroyed) this.placeOverlays();
+        if (isOver() && !this.destroyed) this.placeEntries(this.overlays);
     }
 
     private placeOverlay(entry: OverlayEntry, context: OverlayContext): void {
@@ -2550,7 +2570,8 @@ export class MarkdagView {
     }
 
     // 閉じた枝の中でないか (祖先がどれも閉じていない)
-    private isShown(id: number): boolean {
+    /** @internal */
+    isShown(id: number): boolean {
         if (!this.hasNode(id)) return false;
         for (let parent = this.nodes[id - 1]?.parent ?? null; parent !== null; parent = this.nodes[parent - 1]?.parent ?? null) {
             if (this.folded.has(parent)) return false;
@@ -3838,6 +3859,7 @@ export class MarkdagView {
             this.edgeElements.delete(key);
         }
         this.removeStaleAggregates();
+        this.matchRelationsLook();
         const pressable = this.edgesPressable();
         for (const placed of this.edges) {
             const key = this.edgeKey(placed);
@@ -3949,8 +3971,8 @@ export class MarkdagView {
         const elements = this.edgeElements.get(key) ?? this.aggregateElements.get(key);
         if (!elements) return null;
         const { path, casing } = elements;
-        // 差分の印は、選択と検索の強調に譲る
-        const mark = this.dimsLines ? undefined : this.drawnDiff?.lines.markOf(key);
+        // 差分の印は、選択と検索の強調と、今離すと消える線に譲る
+        const mark = this.dimsLines || this.lineLooks.size > 0 ? undefined : this.drawnDiff?.lines.markOf(key);
         const opacity = path.style.opacity === '' ? 1 : Number(path.style.opacity);
         return {
             line,
@@ -3967,29 +3989,53 @@ export class MarkdagView {
         };
     }
 
-    // 線 1 本だけの見た目を変える。key は線か集約の data-key で、null を渡すと元に戻す。指定した線は、ほかの線と重なる所も、
-    // 始点から行き先までの全部をその見た目で描く。開閉などで描き直しても残り、線がなくなっている間は
-    // 何もしない。key はノードの番号なので、ドキュメントを差し替えると消える
+    // relations の線 (始点と行き先の組) を、今離すと消える線の見た目にする。空の並びで全部を元に戻す。閉じた枝の配下の線は、見えている祖先どうしの
+    // 1 本にまとまっているので、元の線が 1 本でも入っていればその 1 本を変える。集約点から行き先への 1 本は、集約点に入る線が 1 本ずつ
+    // 見えていて、残る線も使うので、入る線の全部が入っているときだけ変える。枝の開け閉めでまとまり方が替わると、当たる線も替わる。
+    // 番号で指すので、ドキュメントを差し替えると消える
     /** @internal */
-    setLineLook(key: string, look: LineStyle | null): void {
-        if (look === null) this.lineLooks.delete(key);
-        else this.lineLooks.set(key, look);
-        const elements = this.edgeElements.get(key) ?? this.aggregateElements.get(key);
-        if (look === null && elements) Object.assign(elements.path.style, { strokeDasharray: '', strokeLinecap: '' });
-        // 色と太さは、線の要素をそろえ直すと元に戻る
+    setRelationsLook(lines: ReadonlyArray<{ source: number; target: number }>): void {
+        if (lines.length === 0 && this.relationsLook === null) return;
+        this.relationsLook = new Set(lines.map(({ source, target }) => `${source}>${target}`));
         this.syncEdgeElements();
+        if (lines.length === 0) this.relationsLook = null;
         this.applyHighlight();
     }
 
-    // 1 本だけ変えた見た目を、線の要素に付ける
+    // setRelationsLook に当たる線を、今の線のまとまり方で決め直す
+    private matchRelationsLook(): void {
+        const ends = this.relationsLook;
+        if (ends === null) return;
+        for (const key of this.lineLooks) this.dropLineLook(key);
+        const relations = this.model?.relations ?? [];
+        const isChosen = (index: number): boolean => {
+            const relation = relations[index];
+            return relation !== undefined && ends.has(`${relation.source}>${relation.target}`);
+        };
+        const membersOf = (index: number): readonly number[] => this.edges[index]?.edge.memberRelationIndexes ?? [];
+        const chosen = [
+            ...this.edges.flatMap((placed, index) => (membersOf(index).some(isChosen) ? [this.edgeKey(placed)] : [])),
+            ...this.aggregates.flatMap(({ key, edges }) => (edges.flatMap(membersOf).every(isChosen) ? [key] : [])),
+        ];
+        for (const key of chosen) this.lineLooks.add(key);
+    }
+
+    // 線の見た目を元に戻す。色と太さは、線の要素をそろえ直すと元に戻る
+    private dropLineLook(key: string): void {
+        this.lineLooks.delete(key);
+        const path = (this.edgeElements.get(key) ?? this.aggregateElements.get(key))?.path;
+        if (!path) return;
+        Object.assign(path.style, { strokeDasharray: '', strokeLinecap: '' });
+        path.removeAttribute('data-blink');
+    }
+
+    // 今離すと消える線の見た目を、線の要素に付ける
     private dressLines(): void {
-        for (const [key, { stroke, dasharray, linecap, width }] of this.lineLooks) {
-            const { style } = (this.edgeElements.get(key) ?? this.aggregateElements.get(key))?.path ?? {};
-            if (!style) continue;
-            if (stroke !== undefined) style.stroke = stroke;
-            if (dasharray !== undefined) style.strokeDasharray = dasharray;
-            if (linecap !== undefined) style.strokeLinecap = linecap;
-            if (width !== undefined) style.strokeWidth = String(width);
+        for (const key of this.lineLooks) {
+            const path = (this.edgeElements.get(key) ?? this.aggregateElements.get(key))?.path;
+            if (!path) continue;
+            path.setAttribute('data-blink', '');
+            Object.assign(path.style, REMOVED_LINE);
         }
     }
 
@@ -4032,7 +4078,7 @@ export class MarkdagView {
             if (!elements) continue;
             writeAttribute(elements.path, 'stroke-dasharray', dashes);
             if (elements.casing) writeAttribute(elements.casing, 'stroke-dasharray', casingDashes);
-            const color = this.lineLooks.get(key)?.stroke;
+            const color = this.lineLooks.has(key) ? REMOVED_LINE.stroke : undefined;
             const markerEnd = !showsArrow ? 'none' : color !== undefined && elements.path.hasAttribute('marker-end') ? this.markerFor(color) : '';
             if (elements.path.style.markerEnd !== markerEnd) elements.path.style.markerEnd = markerEnd;
         }
@@ -4459,8 +4505,8 @@ export class MarkdagView {
         const turn = ++this.highlights;
         this.host.setAttribute('data-edge-selected', picked !== undefined ? '' : null);
         if (this.highlights !== turn) return;
-        // 差分の印は、選択と検索の強調に譲る。足した線は、強調の付く図の線のほうを見せる
-        this.host.setAttribute('data-diff-yield', this.drawnDiff !== null && (dim || searching) ? '' : null);
+        // 差分の印は、選択と検索の強調と、今離すと消える線に譲る。足した線は、強調の付く図の線のほうを見せる
+        this.host.setAttribute('data-diff-yield', this.drawnDiff !== null && (dim || searching || this.lineLooks.size > 0) ? '' : null);
     }
 
     // 選んだグループ以外の枠を薄くする。枠は描き直しのたびに作り直すので、選択が変わったときにも付け直す。

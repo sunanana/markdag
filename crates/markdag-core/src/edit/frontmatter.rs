@@ -169,6 +169,7 @@ pub(super) fn markdag_notes(added: &MarkdagAdded, changed: u32) -> Vec<EditNote>
             code: EditNoteCode::FrontmatterAdded,
             count: 1,
             message: "frontmatter がなかったので、文書の先頭に作りました".to_string(),
+            lines: None,
         });
     }
     if !added.markdag {
@@ -184,6 +185,7 @@ pub(super) fn markdag_notes(added: &MarkdagAdded, changed: u32) -> Vec<EditNote>
         } else {
             "frontmatter に markdag: を足しました (行末の %、#、$ は印として読まれます)".to_string()
         },
+        lines: None,
     });
     notes
 }

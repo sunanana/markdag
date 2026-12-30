@@ -86,7 +86,7 @@ import {
     type ViewTransform,
     type VisibleDiff,
 } from '../core';
-import { EditCommands, isDropCandidate } from './commands';
+import { EditCommands, isDropCandidate, previewMove } from './commands';
 import { nodeFacts } from './facts';
 import { carriedFolds } from './folds';
 import { commandForKey, isComposingKey, type KeyCommand, type KeyPlatform } from './keys';
@@ -127,6 +127,7 @@ import { toggledDirection } from './ui/direction-toggle';
 import { Handles, type DragHandleKind, type PlusHandleKind } from './ui/handles';
 import { Hint, type HintSelection } from './ui/hint';
 import { LegendPanel, type LegendAction } from './ui/legend-panel';
+import type { MovePreview } from './ui/move-ghost';
 import { Segment } from './ui/segment';
 import { Snackbar } from './ui/snackbar';
 import type { TagPanelKind } from './ui/tag-panel';
@@ -435,8 +436,14 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             nodeRects: () => view.nodeRects(),
             linkDraft: (sources, end) => view.linkDraft(sources, end),
             moveSource,
+            documentCount: () => view.documentCount,
+            isShown: (id) => view.isShown(id),
             canDropOn: (source, id) => isDropCandidate(view.getDocument()?.parsed.nodes ?? [], source.id, id),
-            showDropTarget: (id) => view.setDropTarget(id),
+            showDropTarget: (id) => {
+                view.setDropTarget(id);
+                if (id === null) view.setRelationsLook([]);
+            },
+            previewMove: showMovePreview,
             dropNode,
             clickEdge,
             linkTo,
@@ -465,6 +472,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     // 選んだノードがタスクでないときの、ノードの左のチェック。置き場は選択の枠に合わせるので、図の倍率が変わるたびに直す
     const taskCheck = new TaskCheck((element, anchor) => view.attachOverlay(element, anchor), pressTaskCheck, teardown.signal);
     taskCheck.setZoom(view.getTransform().k);
+    view.setMoveListener(() => pointer.figureMoved());
     const removeHooks = view.addHooks({
         ...pointer.hooks,
         onTransform: (transform) => {
@@ -1220,6 +1228,16 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         return node.parent !== null && isDrawn(target) ? target : null;
     }
 
+    // 今離したときの結果。消える線は図の中で赤い点線にする。図に描いている文と原文が違う (transformSource) と番号がずれて別の線を
+    // 指すので、両端が図のノードと同じ線だけに付ける
+    function showMovePreview(moved: NodeTarget, id: number): MovePreview | null {
+        const parent = view.getDocument()?.parsed.nodes.find((node) => node.id === id);
+        const preview = parent ? previewMove(source.source, moved, targetOf(parent)) : null;
+        const lines = preview?.removed.filter((line) => isDrawn(line.source) && isDrawn(line.target)) ?? [];
+        view.setRelationsLook(lines.map((line) => ({ source: line.source.id, target: line.target.id })));
+        return preview;
+    }
+
     // 付け替えのドラッグを離した。ノードの外なら案内し、動かしたノード自身の上なら何もしない。
     // ほかのノードなら付け替えの命令にする (配下は理由が出て、もとの親は何もしない。どちらも命令の結果で決まる)
     function dropNode(source: NodeTarget, id: number | null): void {
@@ -1626,8 +1644,10 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     function keyDown(event: KeyboardEvent): void {
         // Space を押している間にほかのキーを押したら、Space を離してもタスクの印を進めない (どこに向けたキーでも)
         if (event.key !== ' ') tools.interruptSpace();
+        // Shadow DOM の中の図では、document から見えるフォーカスが外側の要素になる。ドラッグの途中の Esc だけは、図の中のフォーカスを見る図の側の答えで受ける
+        const owns = ownsKeys() || (event.key === 'Escape' && pointer.dragging && view.ownsKeys());
         // 変換中 (IME) のキーは何にも使わない。タグのパネルの中のキーはパネルのもの、検索バーと札の中のキーは検索のもの
-        if (destroyed || isComposingKey(event) || !ownsKeys() || commands.tagPanelContains(event.target) || link.contains(event.target)) return;
+        if (destroyed || isComposingKey(event) || !owns || commands.tagPanelContains(event.target) || link.contains(event.target)) return;
         // 閲覧はキーの操作を切る。削除になるキーは既定の動きだけを止める (文字を打つ要素の上を除く)
         if (mode !== 'edit') {
             if (commandForKey(event, keyPlatform) === 'delete' && !isTextEntry(event.target)) event.preventDefault();
@@ -1812,6 +1832,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         teardown.abort();
         // 図に足した受け口と、重ねた帯と外枠と点と、選択の印を外す
         removeHooks();
+        view.setMoveListener(null);
         detachBar?.();
         detachBounds?.();
         handles.hide();

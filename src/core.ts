@@ -10,7 +10,7 @@ export type { BeforeHookEvent, HookApi, HookContext, HookContexts, HookDecoratio
 export { diffDocuments, visibleDiff } from './diff/diff';
 export type { ChangeKind, ChangeRef, CodeLine, ContentDiff, ContentPart, DiffInput, DiffVisibility, DocumentDiff, KeyedChanges, LineDiff, NodeDiff, NodeKind, NodeRef, NodeSide, Op, Place, RelationChange, RelationRef, RemovedNode, SetChange, ValueChange, VisibleDiff } from './diff/diff';
 export { editSource, inspectNode } from './edit/edit';
-export type { EdgeTarget, EditNote, EditNoteCode, EditOp, EditOutcome, EditReason, EditReasonCode, EditRename, EditSelection, InspectNodeResult, NodeTarget } from './edit/edit';
+export type { EdgeTarget, EditLine, EditNote, EditNoteCode, EditOp, EditOutcome, EditReason, EditReasonCode, EditRename, EditSelection, InspectNodeResult, NodeTarget } from './edit/edit';
 export { buildModel, checkFrontmatter } from './model/model';
 export type { Diagnostic, DimDisplayMode, Direction, DisplayMode, EditorModeSetting, EditorSettings, GraphModel, GroupDef, IconColor, IconDef, IconKind, IconTable, LegendItem, LegendPosition, ModelOptions, SegmentPosition, SourcePosition, TagDisplayMode, TaskDimOptions } from './model/model';
 export { formatTag, PRIMITIVES, suggestTagKeys, suggestTagValues } from './model/tags';

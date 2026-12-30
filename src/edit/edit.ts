@@ -57,13 +57,31 @@ export type EditSelection = { kind: 'none' } | { kind: 'nodes'; nodes: NodeTarge
 // 書き換えたあとに、すぐ名前の入力を開く相手
 export type EditRename = { kind: 'node'; node: NodeTarget } | { kind: 'group'; id: string } | null;
 
-export type EditNoteCode = 'relations-removed' | 'refs-rewritten' | 'sources-cycle' | 'sources-existing' | 'id-added' | 'markdag-added' | 'frontmatter-added';
+export type EditNoteCode =
+    | 'relations-removed'
+    | 'relations-undrawn'
+    | 'relations-added'
+    | 'refs-rewritten'
+    | 'sources-cycle'
+    | 'sources-existing'
+    | 'id-added'
+    | 'markdag-added'
+    | 'frontmatter-added';
+
+// relations の線 1 本。ノードは書き換える前の id と refText (書き換えたあとにだけいるノードは、書き換えたあとのもの)
+export interface EditLine {
+    kind: RelationKind;
+    source: NodeTarget;
+    target: NodeTarget;
+}
 
 // 書き換えに添える知らせ。message は日本語の 1 文
 export interface EditNote {
     code: EditNoteCode;
     count: number;
     message: string;
+    // 付け替え (moveNode) の relations-removed にだけ入る: 消した線と、chain の前後をつないだ線
+    lines?: { removed: EditLine[]; joined: EditLine[] };
 }
 
 export type EditReasonCode =

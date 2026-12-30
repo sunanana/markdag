@@ -141,9 +141,23 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
         expectTypeOf<Extract<core.EditSelection, { kind: 'nodes' }>>().toEqualTypeOf<{ kind: 'nodes'; nodes: core.NodeTarget[] }>();
         expectTypeOf<core.EditRename>().toEqualTypeOf<{ kind: 'node'; node: core.NodeTarget } | { kind: 'group'; id: string } | null>();
         expectTypeOf<core.EditNoteCode>().toEqualTypeOf<
-            'relations-removed' | 'refs-rewritten' | 'sources-cycle' | 'sources-existing' | 'id-added' | 'markdag-added' | 'frontmatter-added'
+            | 'relations-removed'
+            | 'relations-undrawn'
+            | 'relations-added'
+            | 'refs-rewritten'
+            | 'sources-cycle'
+            | 'sources-existing'
+            | 'id-added'
+            | 'markdag-added'
+            | 'frontmatter-added'
         >();
-        expectTypeOf<core.EditNote>().toEqualTypeOf<{ code: core.EditNoteCode; count: number; message: string }>();
+        expectTypeOf<core.EditLine>().toEqualTypeOf<{ kind: core.RelationKind; source: core.NodeTarget; target: core.NodeTarget }>();
+        expectTypeOf<core.EditNote>().toEqualTypeOf<{
+            code: core.EditNoteCode;
+            count: number;
+            message: string;
+            lines?: { removed: core.EditLine[]; joined: core.EditLine[] };
+        }>();
         expectTypeOf<core.EditReasonCode>().toEqualTypeOf<
             | 'stale-node'
             | 'no-source-line'
@@ -201,6 +215,7 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
         expectTypeOf<markdag.EditOutcome>().toEqualTypeOf<core.EditOutcome>();
         expectTypeOf<markdag.EditSelection>().toEqualTypeOf<core.EditSelection>();
         expectTypeOf<markdag.EditRename>().toEqualTypeOf<core.EditRename>();
+        expectTypeOf<markdag.EditLine>().toEqualTypeOf<core.EditLine>();
         expectTypeOf<markdag.EditNote>().toEqualTypeOf<core.EditNote>();
         expectTypeOf<markdag.EditReason>().toEqualTypeOf<core.EditReason>();
         expectTypeOf<markdag.InspectNodeResult>().toEqualTypeOf<core.InspectNodeResult>();

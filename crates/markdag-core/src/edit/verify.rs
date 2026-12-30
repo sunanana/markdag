@@ -130,9 +130,14 @@ pub(super) struct Correspondence {
 impl Correspondence {
     /// ノードが 1 つだけの原文どうしの対応
     pub(super) fn of_only_node() -> Self {
+        Self::of_same_nodes(1)
+    }
+
+    /// ノードの数も並びも同じ原文どうしの対応
+    pub(super) fn of_same_nodes(count: u32) -> Self {
         Correspondence {
-            ids: vec![Some(1)],
-            stand_ins: vec![None],
+            ids: (1..=count).map(Some).collect(),
+            stand_ins: vec![None; count as usize],
             placed: None,
         }
     }
@@ -141,6 +146,12 @@ impl Correspondence {
     pub(super) fn new_id(&self, old: u32) -> Option<u32> {
         let index = (old as usize).checked_sub(1)?;
         self.ids.get(index).copied().flatten()
+    }
+
+    /// 書き換えたあとの id から、書き換える前の id への対応
+    pub(super) fn old_ids(&self) -> HashMap<u32, u32> {
+        let ids = (1..).zip(&self.ids);
+        ids.filter_map(|(old, new)| Some(((*new)?, old))).collect()
     }
 
     /// 書き換える前の id のノードを選び直すときのノード。図に出なくなっていれば、代わりのノード

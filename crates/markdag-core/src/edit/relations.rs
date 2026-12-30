@@ -8,7 +8,7 @@
 // 書き足しと書いたあとの確かめは参照の書き直しの側が行う (名前で 1 つに決まらないノードは 1 行目の末尾に $n<番号> を足して指す)。
 use std::collections::HashSet;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use super::blocks::ParsedSource;
 use super::body::sibling_edit;
@@ -21,7 +21,7 @@ use crate::layout::project::VisibleEdgeKind;
 use crate::model::model::{ModelOptions, build_model};
 use crate::types::{
     EdgeTarget, EditNote, EditNoteCode, EditReasonCode, EditRename, EditSelection,
-    EditSourceResult, LineSplice, NodeTarget, OutlineNode, RelationKind,
+    EditSourceResult, LayoutInputRelation, LineSplice, NodeTarget, OutlineNode, RelationKind,
 };
 
 /// from から to への線を引く。markdag.relations.depends の末尾に足し、引いた線を選ぶ
@@ -214,12 +214,14 @@ pub(super) fn join_into_new(source: &str, sources: &[NodeTarget], label: &str) -
 }
 
 /// 図の線のつながり: 木の親から子への線と、relations の線 (chain、fork、join が展開したものを含む、どの kind でも)
-struct Edges {
+pub(super) struct Edges {
     successors: IndexMap<u32, Vec<u32>>,
+    /// 図に描かれる relations の線 (書いてある順)
+    pub(super) relations: Vec<LayoutInputRelation>,
 }
 
 impl Edges {
-    fn of(source: &str, read: &ParsedSource<'_>) -> Self {
+    pub(super) fn of(source: &str, read: &ParsedSource<'_>) -> Self {
         let mut successors: IndexMap<u32, Vec<u32>> = IndexMap::new();
         for node in &read.parsed.nodes {
             if let Some(parent) = node.parent {
@@ -238,11 +240,14 @@ impl Edges {
                 .or_default()
                 .push(relation.target);
         }
-        Edges { successors }
+        Edges {
+            successors,
+            relations: model.relations,
+        }
     }
 
     /// from から to への線がもうあるか
-    fn exists(&self, from: u32, to: u32) -> bool {
+    pub(super) fn exists(&self, from: u32, to: u32) -> bool {
         self.successors
             .get(&from)
             .is_some_and(|next| next.contains(&to))
@@ -255,17 +260,53 @@ impl Edges {
 
     /// from から線をたどって届くノード (from そのものも入る)
     fn reached_from(&self, from: u32) -> HashSet<u32> {
-        let mut seen: HashSet<u32> = HashSet::from([from]);
-        let mut stack = vec![from];
-        while let Some(current) = stack.pop() {
-            for next in self.successors.get(&current).into_iter().flatten() {
-                if seen.insert(*next) {
-                    stack.push(*next);
-                }
+        reached(&self.successors, from)
+    }
+
+    /// 線をたどって to へ届くノード (to そのものも入る)
+    pub(super) fn reaching(&self, to: u32) -> HashSet<u32> {
+        let mut predecessors: IndexMap<u32, Vec<u32>> = IndexMap::new();
+        for (from, next) in &self.successors {
+            for to in next {
+                predecessors.entry(*to).or_default().push(*from);
             }
         }
-        seen
+        reached(&predecessors, to)
     }
+
+    /// 線 (始点と終点) を足す。1 本でも、自分への線か、もうある線か、輪を閉じる線なら、どれも足さずに false
+    pub(super) fn add_all(&mut self, lines: IndexSet<(u32, u32)>) -> bool {
+        let mut added = Vec::with_capacity(lines.len());
+        for &(from, to) in &lines {
+            // 自分へは、線がなくても届く
+            if self.exists(from, to) || self.reaches(to, from) {
+                break;
+            }
+            self.successors.entry(from).or_default().push(to);
+            added.push(from);
+        }
+        let is_whole = added.len() == lines.len();
+        if !is_whole {
+            for from in added.iter().rev() {
+                self.successors.entry(*from).or_default().pop();
+            }
+        }
+        is_whole
+    }
+}
+
+// from から next をたどって届くノード (from そのものも入る)
+fn reached(next: &IndexMap<u32, Vec<u32>>, from: u32) -> HashSet<u32> {
+    let mut seen: HashSet<u32> = HashSet::from([from]);
+    let mut stack = vec![from];
+    while let Some(current) = stack.pop() {
+        for next in next.get(&current).into_iter().flatten() {
+            if seen.insert(*next) {
+                stack.push(*next);
+            }
+        }
+    }
+    seen
 }
 
 // 指したノードを文書の順に並べ、重ねて指したノードを 1 つにしたもの。どれかが見つからなければ None
@@ -289,6 +330,7 @@ fn skipped_notes(cycle: u32, existing: u32) -> Vec<EditNote> {
             message: format!(
                 "合流先からたどって届く始点が {cycle} 個あり、線を引くと閉路になるので外しました"
             ),
+            lines: None,
         });
     }
     if existing > 0 {
@@ -296,6 +338,7 @@ fn skipped_notes(cycle: u32, existing: u32) -> Vec<EditNote> {
             code: EditNoteCode::SourcesExisting,
             count: existing,
             message: format!("合流先へもう線がある始点が {existing} 個あったので外しました"),
+            lines: None,
         });
     }
     notes

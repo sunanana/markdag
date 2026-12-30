@@ -48,6 +48,7 @@ import { lockedTaskOf, taskLocksOf, taskPlan, type TaskFacts } from './tasks';
 import { DetailsEditor, type DetailsEditorAction } from './ui/details-editor';
 import { DIRECTION_NAMES } from './ui/direction-toggle';
 import type { HintInput } from './ui/hint';
+import type { MovePreview } from './ui/move-ghost';
 import { NameInput, type NameInputAction, type NameInputFor } from './ui/name-input';
 import type { NoticeKind } from './ui/snackbar';
 import { TagPanel, type TagPanelContent, type TagPanelKind, type TagRow } from './ui/tag-panel';
@@ -326,6 +327,14 @@ export function attemptEdit(source: string, op: EditOp): EditAttempt {
     } catch (error) {
         return { status: 'failed', message: `書き換えに失敗しました (${error instanceof Error ? error.message : String(error)})` };
     }
+}
+
+// 付け替えのドラッグを今離したときの結果。離したときと同じ書き換えを試して読む。断られるか何も変わらないなら null
+export function previewMove(source: string, node: NodeTarget, parent: NodeTarget): MovePreview | null {
+    const attempt = attemptEdit(source, moveNodeOp(node, parent));
+    if (attempt.status !== 'edited') return null;
+    const { removed = [], joined = [] } = attempt.notes.find(({ lines }) => lines !== undefined)?.lines ?? {};
+    return { parent: parent.refText, removed, joined };
 }
 
 // 通知の文の中のノードの呼び方 (名前が空なら「ノード」)

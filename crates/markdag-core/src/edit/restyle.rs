@@ -6,9 +6,13 @@
 // なら、値のないキーにする (そのあとの書き込みで中身が入る)。中に空のフロー形式があれば、その値は `{}` か `[]` のまま残す。
 // コメント、アンカー、別名、タグ、明示のキー (?)、フロー形式の一覧の中の 1 組の写像、行をまたぐスカラを含むブロックは書き直さない。
 // | や > の値は、中身の行のうち空でない行ごとに 1 項目の一覧にする (書いた見た目どおり。キーの行の記号のあとのコメントは残す)。
+// ただし、値の全体が 1 つの式として読めて線が描かれているなら、その線を残すために、つないで 1 項目にする
+// (改行を空白に替えると別のノードを指すなら、書き直さない)。
 // どちらも、書き直したあとの frontmatter を読み直して、書き直した所のほかの値が変わらないことを確かめる。
+use super::blocks::ParsedSource;
 use super::frontmatter::{indent_width, split_key_line, yaml_value};
 use super::lines::{LinePlan, carriage_of, split_carriage};
+use super::refs::reads_the_same;
 use crate::model::locator::{BlockShape, FrontmatterBlock, FrontmatterLocator};
 use crate::model::util::JsValue;
 use crate::parse::parse_yaml;
@@ -28,6 +32,7 @@ pub(super) fn restyled(source: &str, reason: &EditReason) -> Option<(Vec<LineSpl
         Some(dotted) => path_of(&locator, &mut Vec::new(), dotted)?,
     };
     let site = Site {
+        source,
         locator: &locator,
         lines: &lines,
         fences,
@@ -67,6 +72,7 @@ struct Rewrite {
 
 // 書き直す frontmatter
 struct Site<'s> {
+    source: &'s str,
     locator: &'s FrontmatterLocator,
     lines: &'s [&'s str],
     fences: (u32, u32),
@@ -120,7 +126,7 @@ impl Site<'_> {
         })
     }
 
-    // | や > の複数行の文字の値を、中身の行のうち空でない行ごとに 1 項目の一覧に書き直す
+    // | や > の複数行の文字の値を、中身の行のうち空でない行ごとに 1 項目 (全体が 1 つの式として読めているなら、つないで 1 項目) の一覧に書き直す
     fn listed(&self, path: &[PathStep]) -> Option<Rewrite> {
         let block = self.locator.block(path)?;
         if block.shape != BlockShape::Scalar || block.flow {
@@ -138,7 +144,7 @@ impl Site<'_> {
         if !after_indicator.is_empty() && !after_indicator.starts_with('#') {
             return None;
         }
-        let items: Vec<String> = self
+        let mut items: Vec<String> = self
             .lines
             .get(key_line + 1..=(block.last_line as usize).max(key_line))
             .unwrap_or_default()
@@ -146,6 +152,12 @@ impl Site<'_> {
             .map(|line| split_carriage(line).0.trim_matches([' ', '\t']).to_string())
             .filter(|item| !item.is_empty())
             .collect();
+        let joined = items.join(" ");
+        match reads_the_same(&ParsedSource::read(self.source), path, &joined) {
+            Some(true) => items = vec![joined],
+            Some(false) => return None,
+            None => {}
+        }
         let comment = if after_indicator.is_empty() {
             String::new()
         } else {

@@ -630,6 +630,8 @@ pub enum EditRename {
 #[serde(rename_all = "kebab-case")]
 pub enum EditNoteCode {
     RelationsRemoved,
+    RelationsUndrawn,
+    RelationsAdded,
     RefsRewritten,
     SourcesCycle,
     SourcesExisting,
@@ -639,6 +641,8 @@ pub enum EditNoteCode {
 }
 str_enum_impl!(EditNoteCode {
     RelationsRemoved => "relations-removed",
+    RelationsUndrawn => "relations-undrawn",
+    RelationsAdded => "relations-added",
     RefsRewritten => "refs-rewritten",
     SourcesCycle => "sources-cycle",
     SourcesExisting => "sources-existing",
@@ -654,6 +658,26 @@ pub struct EditNote {
     pub code: EditNoteCode,
     pub count: u32,
     pub message: String,
+    /// 付け替えの relations-removed だけに入る
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<EditNoteLines>,
+}
+
+/// 付け替えで消した線と、chain の前後をつないだ線
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditNoteLines {
+    pub removed: Vec<EditLine>,
+    pub joined: Vec<EditLine>,
+}
+
+/// relations の線 1 本。ノードは書き換える前の id と refText (書き換えたあとにだけいるノードは、書き換えたあとのもの)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditLine {
+    pub kind: RelationKind,
+    pub source: NodeTarget,
+    pub target: NodeTarget,
 }
 
 /// 書き換えを断る理由と、変えない理由 (same-name、already-child、nothing-to-change) の種類

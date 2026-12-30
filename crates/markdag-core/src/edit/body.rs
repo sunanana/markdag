@@ -11,8 +11,10 @@
 // 本文を書き換えたあと、frontmatter の参照の追随 (名前の変更、削除) と守り (読み方が変わって
 // 指せなくなった参照の書き直し) を当てる (書き方は参照の書き直しの側が決める)。
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use super::blocks::{FirstLine, ParsedSource, is_titled_root, start_line, title_label};
+use super::collisions::Collisions;
 use super::cutting::{Cut, cut_nodes, is_bare_marker, needs_blank_before_bare_marker};
 use super::first_line::{
     Rewrite, above_block, definitions_end, interrupts_paragraph, label_of, opened_with, renamed,
@@ -23,7 +25,7 @@ use super::items::{ItemId, ItemPlace, Leaving};
 use super::lines::{LinePlan, carriage_of, is_blank};
 use super::names::{added_line, name_line, normalize_label};
 use super::raised_html::ways_on_one_line;
-use super::refs::{Follow, Guard, rewrite_references};
+use super::refs::{Follow, Guard, has_relations, rewrite_references};
 use super::renumber::{Renumbering, aligned, renumber_lines, renumbered_lists};
 use super::shape::{
     Indentation, LineShape, MovedLines, Side, Spacing, after_marks, blank_lines_around, inner_line,
@@ -53,7 +55,7 @@ pub(super) struct BodyEdit<'a> {
     pub(super) selected: u32,
     /// 選ぶノードの名前の入力を開くか
     pub(super) rename: bool,
-    /// 参照に求めること (名前の変更の追随、削除の追随)
+    /// 参照に求めること (名前の変更の追随、削除の追随、付け替えで消す線)
     pub(super) follow: Follow,
 }
 
@@ -1018,12 +1020,22 @@ fn moved(source: &str, target: &NodeTarget, parent: &NodeTarget, form: Form) -> 
             "このノードは原文に行を持たないので、動かせません",
         );
     }
+    // 消す線は、書く形を替えて試しても同じ
+    let collisions =
+        has_relations(&before).then(|| Arc::new(Collisions::of(source, &before, node, parent)));
     // 切り出す: 削除と同じ規則で行を外す。もとのリストが番号付きなら、残った兄弟の番号を振り直す (全部同じ番号のリストは
     // 振り直さない。移す先の振り直しは足したあと)
     let run = |name: Option<&str>| {
         let written = Written { form, name };
         let edit = after_cut(&before, &[node.id], true, carriage_of(source), |cut| {
             placed_after_cut(source, &before, node, parent, cut, written)
+        });
+        let edit = edit.map(|edit| BodyEdit {
+            follow: Follow {
+                collisions: collisions.clone(),
+                ..edit.follow
+            },
+            ..edit
         });
         finish(&before, edit)
     };

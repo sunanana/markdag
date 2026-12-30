@@ -267,7 +267,7 @@
 /* ---- 差分 ---- */
 /* 変わったところだけを元のまま残し、ほかはぼかして薄くする。印の枠は outline で描き、字の大きさと余白も変えない (差分のあるなしと、
    動きの途中のどの時刻でも、箱の大きさは同じ)。
-   図の要素の data-diff は差分を出している間、data-diff-fading は薄れている間、data-diff-yield は選択か検索の強調に譲っている間に付く。
+   図の要素の data-diff は差分を出している間、data-diff-fading は薄れている間、data-diff-yield は選択か検索の強調か、付け替えで消える線の点線に譲っている間に付く。
    ぼかしと薄さは次の 2 つの変数を通して読み、薄れるときはここだけを替える */
 .markdag { --mdag-diff-blur: var(--markdag-diff-blur); --mdag-diff-fade: var(--markdag-diff-fade); --mdag-diff-veil: var(--markdag-diff-veil); }
 .markdag[data-diff-fading] { --mdag-diff-blur: 0px; --mdag-diff-fade: 1; --mdag-diff-veil: transparent; }
@@ -343,7 +343,7 @@
 .mdag-diff-line[data-line="relation"] { stroke-width: 2; }
 .mdag-diff-frame:not(:first-child) { display: none; }
 .mdag-diff-count { fill: var(--markdag-diff-added); }
-.markdag:not([data-diff-fading]) :is(.mdag-edge, .mdag-edge-trunk)[data-diff="added"] { stroke: var(--markdag-diff-added) !important; }
+.markdag:not([data-diff-fading]) :is(.mdag-edge, .mdag-edge-trunk)[data-diff="added"]:not([data-blink]) { stroke: var(--markdag-diff-added) !important; }
 .markdag:not([data-diff-fading]) :is(.mdag-edge-badge, .mdag-aggregate-point)[data-diff="added"] { fill: var(--markdag-diff-added) !important; }
 .markdag[data-diff]:not([data-diff-yield], [data-diff-fading]) :is(.mdag-edge, .mdag-edge-trunk)[data-diff="added"] { stroke: transparent !important; marker-end: none; }
 .markdag[data-diff-yield] .mdag-diff-lines [data-line="flow"] { display: none; }
@@ -387,6 +387,8 @@
 @media (prefers-reduced-motion: reduce) {
     .mdag-diff-ins { text-decoration: underline var(--markdag-diff-added); }
     .mdag-diff-pulses { display: none; }
+    /* 検索がほかの線を薄くしている間も、今離すと消える線は薄くしない (点滅するときは、点滅が濃さを決める) */
+    .mdag-edge[data-blink] { opacity: 1 !important; }
 }
 @media not (prefers-reduced-motion: reduce) {
     /* 動く層に重なるものを、WebKit は 1 つずつ別の層にする。ノードと丸は、先に 1 枚ずつの層にまとめておく */
@@ -403,6 +405,9 @@
     .markdag:not([data-lod]) :is(.mdag-diff-del, .mdag-diff-gone):not(:is(.mdag-diff-del, .mdag-diff-gone) *) { animation: mdag-diff-blink 1.6s ease-in-out -0.8s infinite; }
     .markdag:not([data-lod]) .mdag-nodes svg[data-diff-task], .markdag[data-diff]:not([data-lod]) .mdag-nodes > [data-diff-milestone="added"] :is(.mdag-content, .mdag-content p)::before { animation: mdag-diff-swell 1.6s ease-in-out infinite; }
     .mdag-diff-flowing:not([data-still]) .mdag-diff-frame { display: block; animation: mdag-diff-frame 0.4s step-end calc((var(--mdag-frame) - 7) * 0.4s / 7) infinite; }
+
+    /* 付け替えのドラッグの間だけ、今離すと消える線。何本かだけなので、線の要素をそのまま動かす */
+    .mdag-edge[data-blink] { animation: mdag-diff-blink 1.6s ease-in-out infinite; }
 
     /* 薄れている間。明滅とふくらみは、続けたまま消していく (止めて薄れさせると、途中の値から飛ぶ) */
     .markdag[data-diff-fading] :is(.mdag-diff-lines, .mdag-diff-ghosts, .mdag-diff-copies, .mdag-diff-pulses, .mdag-diff-chips) { opacity: 0; transition: opacity var(--mdag-diff-time) ease-in-out; }
@@ -707,13 +712,18 @@
     position: absolute; pointer-events: none;
     border: 1px solid var(--markdag-accent); background: color-mix(in srgb, var(--markdag-accent) 10%, transparent);
 }
-/* 付け替えのドラッグでポインタに付いてくる、動かすノードの名前の影。押下は受けない (ポインタの下のノードを隠さない) */
+/* 付け替えのドラッグでポインタに付いてくる、動かすノードの名前と、今離したときの結果の箱。押下は受けない (ポインタの下のノードを隠さない)。
+   幅が足りない行は名前だけを省き、続きの「は消える」などを残す */
 .mdag-editor-ghost {
-    position: absolute; pointer-events: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    position: absolute; pointer-events: none; width: max-content; max-width: min(240px, 100%); white-space: nowrap;
     padding: 2px 8px; border: 1px solid var(--markdag-accent); border-radius: 4px; opacity: 0.9;
     background: color-mix(in srgb, var(--markdag-panel) 94%, transparent); box-shadow: var(--mdag-editor-shadow);
     font: 12px/1.5 system-ui, sans-serif; color: var(--markdag-text);
 }
+.mdag-editor-ghost > div { display: flex; }
+.mdag-editor-ghost span { flex: none; }
+.mdag-editor-ghost .mdag-editor-ghost-name { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.mdag-editor-ghost [data-row="removed"] { color: var(--markdag-diff-removed); }
 /* 名前の入力。ノードの文字の上に重ね、図の倍率で拡大する (幅と高さは図の座標で、字は図の字をそのまま使う)。
    幅と高さは文字の箱に合わせるので、枠と余白はその外に出し (content-box と負の margin)、打つ文字が名前の文字と同じ所に来るようにする。
    短い名前でも打てる幅を残し、詳細を開いたノードでも 1 行目の高さにとどめる */

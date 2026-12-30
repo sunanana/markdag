@@ -12,6 +12,7 @@
 // 操作の失敗は戻り値の status で返し、誤り (境界の封筒の error) にはしない。DOM も JS も知らない。
 pub(crate) mod blocks;
 mod body;
+mod collisions;
 mod cutting;
 mod details;
 mod first_line;
@@ -21,6 +22,7 @@ mod headings;
 mod items;
 mod keyed;
 mod left_definitions;
+mod line_changes;
 mod lines;
 mod names;
 mod patch;

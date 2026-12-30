@@ -99,8 +99,8 @@ test.each(LINES)('%s を選んだ図', (key) => {
 });
 
 // どの線も同じ濃さのまま描き分けるので、重なった所を描く線が太さで決まる
-test.each(LINES)('%s だけ見た目を変えた図', (key) => {
-    const { plain, units, before } = compare((view) => view.setLineLook(key, { stroke: 'red', width: 2.4 }));
+test.each(LINES.filter((key) => !key.startsWith('tree:') && !key.startsWith('aggregate:')))('%s だけ見た目を変えた図', (key) => {
+    const { plain, units, before } = compare((view) => view.setRelationsLook([{ source: Number(key.replace(/^[a-z]+:/, '').split('>')[0]), target: Number(key.split('>')[1]) }]));
     expect(plain).not.toEqual(before);
     expect(units).toEqual(plain);
 });

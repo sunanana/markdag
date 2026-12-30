@@ -316,7 +316,7 @@ describe.each(DOCS)('%s', (_, source) => {
                 fire(hit, 'pointerenter');
                 const hovered = seen();
                 // 見た目の指定をやめる操作は、何もなくても全部を描き分け直す
-                view.setLineLook('ない線', null);
+                view.setRelationsLook([{ source: -1, target: -1 }]);
                 expect(hovered, `${chosen} を選んで ${hit.dataset.key} に乗せる`).toEqual(seen());
                 fire(hit, 'pointerleave');
                 expect(seen(), `${hit.dataset.key} から離す`).toEqual(rest);

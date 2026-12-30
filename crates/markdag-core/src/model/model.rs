@@ -640,32 +640,35 @@ impl<'a> Resolver<'a> {
     /// 原文: expand。参照を解決し、範囲に応じてノードの id の並びに広げる
     fn expand(&mut self, selector: &Selector) -> Result<Vec<u32>, SelectorError> {
         let id = self.resolve_ref(&selector.ref_text)?;
-        match selector.scope {
-            SelectorScope::SelfScope | SelectorScope::Branch => Ok(vec![id]),
+        let ids = self.spread(id, selector.scope);
+        if ids.is_empty() {
+            return Err(SelectorError::new(
+                "selector-empty",
+                format!(
+                    "「{}/*」は、配下にノードがないので展開できません",
+                    selector.ref_text
+                ),
+                &selector.ref_text,
+                Some("このノード自身を指すなら、末尾の /* を外します"),
+            ));
+        }
+        Ok(ids)
+    }
+
+    /// 解決したノードを、範囲に応じて id の並びに広げる。配下の末端の範囲で、配下にノードがなければ空
+    pub(crate) fn spread(&self, id: u32, scope: SelectorScope) -> Vec<u32> {
+        match scope {
+            SelectorScope::SelfScope | SelectorScope::Branch => vec![id],
             SelectorScope::All => {
                 let mut ids = vec![id];
                 ids.extend(self.descendants(id));
-                Ok(ids)
+                ids
             }
-            SelectorScope::Leaves => {
-                let leaves: Vec<u32> = self
-                    .descendants(id)
-                    .into_iter()
-                    .filter(|&descendant| self.children_of(descendant).is_empty())
-                    .collect();
-                if leaves.is_empty() {
-                    return Err(SelectorError::new(
-                        "selector-empty",
-                        format!(
-                            "「{}/*」は、配下にノードがないので展開できません",
-                            selector.ref_text
-                        ),
-                        &selector.ref_text,
-                        Some("このノード自身を指すなら、末尾の /* を外します"),
-                    ));
-                }
-                Ok(leaves)
-            }
+            SelectorScope::Leaves => self
+                .descendants(id)
+                .into_iter()
+                .filter(|&descendant| self.children_of(descendant).is_empty())
+                .collect(),
         }
     }
 }

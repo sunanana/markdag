@@ -8,20 +8,26 @@
 // 書き直し (名前の変更の追随)、残ったノードを指せなくなった参照はそのノードの今の書き方に書き直す (参照の守り)。
 // ノードを消したときは、relations の項のうち消したノード (と配下) を指す項だけを外す (削除の追随。chain は前後で分け、
 // join と fork は始点か終点が 1 つになれば depends に移す)。branches と members の項目は外さない。
+// ノードを付け替えたときは、新しい親子の線とぶつかる線だけを式から切る (付け替えの追随)。chain の途中の段を抜いた前後をつなぐかは、
+// つながずに書いた原文の図を見て決め、つなぐものがあれば、もとの項目への書き直しをつなぐ形で当て直す。
 // 書き直しと relations の書き足し (線を引く、合流) は、本文を書き換えたあとの原文の frontmatter の行に当て、書いたあとの原文を
 // 解析し直して、本文の形が変わらず、frontmatter が書いたとおりの値に読まれ、書いた参照がねらいのノードを指すことを確かめる。
 // 式の読み方と解決には解析の読み方 (式の区切り、参照の読み方、解決) をそのまま使い、書き換えの側で写しを作らない。
 // 数えるのは markdag キーのある原文 (markdag: を足す操作では足したあとの原文。足す前は行末の印が名前に入るため)。
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use super::blocks::{ParsedSource, display_name};
+use super::collisions::{Collisions, Split, Spread, pairs};
 use super::first_line::{Rewrite, own_line, starts_apart};
 use super::frontmatter::ListAppend;
 use super::headings::atx_heading;
+use super::line_changes::{Line, Lines, Rewriting, after_move, known, line_notes};
 use super::lines::{LinePlan, split_carriage};
+use super::relations::Edges;
 use super::value_edits::{Applied, ValueChange, ValueEdit};
 use super::verify::{Correspondence, Expectation, keeps_structure};
 use super::{STRUCTURE_CHANGED, reason as fixed_reason};
@@ -255,6 +261,8 @@ pub(super) struct Follow {
     pub(super) renamed: Option<u32>,
     /// 消したノードと配下 (書き換える前の id)。relations の項のうち、これを指す項を外す
     pub(super) removed: HashSet<u32>,
+    /// 付け替えで消す線
+    pub(super) collisions: Option<Arc<Collisions>>,
 }
 
 /// 本文の書き換えの前の原文と、書き換える前のノードから書き換えたあとのノードへの対応 (参照の守りと追随に使う)
@@ -285,20 +293,234 @@ pub(super) struct Rewritten<'a> {
 }
 
 /// 本文を書き換えたあとの原文 (after) の frontmatter に、参照の追随と守り (guard) と relations の書き足し (drawing) を当てる。
-/// 書き直すものがなければ None。frontmatter の形で書けないとき、参照を書けないとき、書いたあとの確かめに通らないときは断る理由
+/// 付け替えでは、前と後の図の線を見比べた知らせも付ける。
+/// 書き直すものも知らせもなければ None。frontmatter の形で書けないとき、参照を書けないとき、書いたあとの確かめに通らないときは断る理由
 pub(super) fn rewrite_references<'a>(
     after: &'a ParsedSource<'a>,
     guard: Option<Guard<'_>>,
     drawing: Option<&NewRelation>,
 ) -> Result<Option<Rewritten<'a>>, EditReason> {
-    let mut planner = Planner::new(after);
-    let mut edits: Vec<SiteEdit> = Vec::new();
-    if let Some(guard) = &guard {
-        let mut before_resolver = Resolver::new(&guard.before.parsed.nodes);
-        for site in sites_of(&guard.before.parsed.frontmatter) {
-            if let Some(edit) = planner.plan_site(guard, &mut before_resolver, site)? {
-                edits.push(edit);
+    let mut sites = guard
+        .as_ref()
+        .map(|guard| read_sites(after, guard))
+        .unwrap_or_default();
+    let has_links = sites
+        .iter()
+        .filter_map(|site| site.split.as_ref())
+        .any(Split::has_links);
+    // つなぐ候補があれば、書いてある $n の番号は使わない。何も指していなかった参照が、足した印を指して図に線が出ると、
+    // つなぐかを決めた図と食い違う
+    let written_ids: Vec<String> = if has_links {
+        let terms = sites.iter().flat_map(|site| site.stages.iter().flatten());
+        terms
+            .filter_map(|term| term.selector.as_ref()?.1.strip_prefix('$'))
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut rewritten = rewrite_sites(after, guard.as_ref(), &sites, &written_ids, drawing)?;
+    if let Some(apart) = rewritten.as_ref().filter(|_| has_links) {
+        let mut edges = Edges::of(&apart.text, &ParsedSource::read(&apart.text));
+        let id_of = |id: u32| apart.correspondence.new_id(id);
+        let mut is_joined = false;
+        for site in &mut sites {
+            if let (Some(split), Some(spreads)) = (&mut site.split, &site.spreads) {
+                is_joined |= split.join(spreads, &mut edges, id_of);
             }
+        }
+        if is_joined {
+            rewritten = rewrite_sites(after, guard.as_ref(), &sites, &written_ids, drawing)?;
+        }
+    }
+    let Some((guard, collisions)) = guard
+        .as_ref()
+        .and_then(|guard| Some((guard, guard.follow.collisions.as_ref()?)))
+    else {
+        return Ok(rewritten);
+    };
+    let rewritten = rewritten.unwrap_or_else(|| Rewritten {
+        plan: LinePlan::new(&after.lines),
+        text: after.lines.join("\n"),
+        correspondence: Correspondence::of_same_nodes(
+            u32::try_from(after.parsed.nodes.len()).unwrap_or(u32::MAX),
+        ),
+        drawn: None,
+        notes: Vec::new(),
+    });
+    let mut notes = notes_of_move(guard, collisions, &sites, &rewritten);
+    notes.extend(rewritten.notes);
+    let rewritten = Rewritten { notes, ..rewritten };
+    Ok(Some(rewritten))
+}
+
+// 付け替えの前と後の図の線を見比べた知らせ
+fn notes_of_move(
+    guard: &Guard<'_>,
+    collisions: &Collisions,
+    sites: &[ReadSite],
+    rewritten: &Rewritten<'_>,
+) -> Vec<EditNote> {
+    let last = ParsedSource::read(&rewritten.text);
+    let old_ids = guard
+        .correspondence
+        .then(&rewritten.correspondence)
+        .old_ids();
+    let line_after = |line: (u32, u32)| after_move(line, &old_ids);
+    let edges = Edges::of(&rewritten.text, &last);
+    let written = written_lines(&last).into_iter().map(line_after).collect();
+    let after = Lines::new(&edges.relations, line_after, written);
+    let relations = || {
+        let sites = sites.iter();
+        sites.filter_map(|site| Some((site.split.as_ref(), site.spreads.as_deref()?)))
+    };
+    let written = relations().flat_map(|(_, stages)| lines_before(&whole(stages)));
+    let before = Lines::new(&collisions.edges.relations, known, written.collect());
+    let splits = || relations().filter_map(|(split, stages)| Some((split?, stages)));
+    let cut: HashSet<Line> = splits()
+        .flat_map(|(split, _)| split.lines.iter().map(|line| known(*line)))
+        .collect();
+    let last_id = |id: u32| rewritten.correspondence.new_id(id);
+    let joined = splits()
+        .flat_map(|(split, stages)| split.joined_lines(stages))
+        .filter_map(|(source, target)| Some(line_after((last_id(source)?, last_id(target)?))))
+        .collect();
+    // 付け替えで広がらなくなった項のある式の、前に描かれていた線
+    let mut unreadable: IndexSet<Line> = IndexSet::new();
+    for (split, stages) in relations() {
+        let pieces: Vec<Vec<Vec<&Spread>>> = match split {
+            Some(split) => {
+                let pieces = split.pieces(stages).into_iter();
+                pieces.map(|piece| piece.stages).collect()
+            }
+            None => vec![whole(stages)],
+        };
+        for piece in pieces {
+            if piece.iter().flatten().any(|term| term.after.is_empty()) {
+                let lines = lines_before(&piece).into_iter();
+                unreadable.extend(lines.filter(|line| before.drawn.contains_key(line)));
+            }
+        }
+    }
+    let rewriting = Rewriting {
+        is_loop: collisions.is_loop,
+        chosen: collisions.lines.iter().map(|line| known(*line)).collect(),
+        cut,
+        joined,
+        unreadable,
+    };
+    line_notes((guard.before, &before), (&last, &after), &rewriting)
+}
+
+fn whole(stages: &[Vec<Spread>]) -> Vec<Vec<&Spread>> {
+    stages.iter().map(|stage| stage.iter().collect()).collect()
+}
+
+// 式の段ごとの項を、移す前の木で広げた線
+fn lines_before(stages: &[Vec<&Spread>]) -> Vec<Line> {
+    let nodes = |stage: &Vec<&Spread>| -> Vec<u32> {
+        let terms = stage.iter();
+        terms.flat_map(|term| term.before.clone()).collect()
+    };
+    let nodes: Vec<Vec<u32>> = stages.iter().map(nodes).collect();
+    adjacent_lines(&nodes).into_iter().map(known).collect()
+}
+
+// 隣り合う段の間の線
+fn adjacent_lines(stages: &[Vec<u32>]) -> Vec<(u32, u32)> {
+    let ends = stages.iter().zip(stages.iter().skip(1));
+    ends.flat_map(|(sources, targets)| pairs(sources, targets))
+        .collect()
+}
+
+// relations の式のうち、全体が読めるものを広げた線 (書いてある順)
+fn written_lines(read: &ParsedSource<'_>) -> Vec<(u32, u32)> {
+    let mut resolver = Resolver::new(&read.parsed.nodes);
+    let mut lines = Vec::new();
+    for site in sites_of(&read.parsed.frontmatter) {
+        if !matches!(site.place, Place::Relation(_)) {
+            continue;
+        }
+        let Some(stages) = stages_of(&site, &mut resolver) else {
+            continue;
+        };
+        let nodes_of = |term: &Term| -> Option<Vec<u32>> {
+            let (scope, _) = term.selector.as_ref()?;
+            let nodes = resolver.spread(*term.matched.as_ref()?.last()?, *scope);
+            (!nodes.is_empty()).then_some(nodes)
+        };
+        let nodes: Option<Vec<Vec<u32>>> = stages
+            .iter()
+            .map(|stage| {
+                let nodes: Option<Vec<Vec<u32>>> = stage.iter().map(nodes_of).collect();
+                nodes.map(|nodes| nodes.concat())
+            })
+            .collect();
+        lines.extend(nodes.iter().flat_map(|nodes| adjacent_lines(nodes)));
+    }
+    lines
+}
+
+// 参照の値を読み、付け替えで切る式には切り方を付けたもの。式として読めない値は書き直さないので入らない
+fn read_sites(after: &ParsedSource<'_>, guard: &Guard<'_>) -> Vec<ReadSite> {
+    let mut resolver = Resolver::new(&guard.before.parsed.nodes);
+    let mut sites: Vec<ReadSite> = sites_of(&guard.before.parsed.frontmatter)
+        .into_iter()
+        .filter_map(|site| {
+            Some(ReadSite {
+                stages: stages_of(&site, &mut resolver)?,
+                site,
+                spreads: None,
+                split: None,
+            })
+        })
+        .collect();
+    let Some(collisions) = &guard.follow.collisions else {
+        return sites;
+    };
+    let after_resolver = Resolver::new(&after.parsed.nodes);
+    let old_ids = guard.correspondence.old_ids();
+    let spread = |term: &Term| -> Option<Spread> {
+        let (scope, _) = term.selector.as_ref()?;
+        let node = *term.matched.as_ref()?.last()?;
+        let moved = guard.correspondence.new_id(node);
+        let after = moved.map_or_else(Vec::new, |id| after_resolver.spread(id, *scope));
+        let before = resolver.spread(node, *scope);
+        (!before.is_empty()).then(|| Spread {
+            before,
+            after: after
+                .into_iter()
+                .map(|id| (id, old_ids.get(&id).copied()))
+                .collect(),
+        })
+    };
+    for read in &mut sites {
+        let Place::Relation(kind) = read.site.place else {
+            continue;
+        };
+        let stages = read.stages.iter();
+        read.spreads = stages
+            .map(|stage| stage.iter().map(spread).collect())
+            .collect();
+        let spreads = read.spreads.as_deref();
+        read.split = spreads.and_then(|stages| collisions.split(kind, stages));
+    }
+    sites
+}
+
+// sites の書き直しと relations の書き足しを当てる。written_ids は、足す印に使わない $id
+fn rewrite_sites<'a>(
+    after: &'a ParsedSource<'a>,
+    guard: Option<&Guard<'_>>,
+    sites: &[ReadSite],
+    written_ids: &[String],
+    drawing: Option<&NewRelation>,
+) -> Result<Option<Rewritten<'a>>, EditReason> {
+    let mut planner = Planner::new(after, written_ids);
+    let mut edits: Vec<SiteEdit> = Vec::new();
+    if let Some(guard) = guard {
+        for site in sites {
+            edits.extend(planner.plan_site(guard, site)?);
         }
     }
     // 書き足す先の形を、参照を書く前に確かめる (frontmatter の形で断るときは、本文に $n を書く前に断る)
@@ -362,7 +584,7 @@ pub(super) fn rewrite_references<'a>(
     if let Some(locator) = &locator {
         edits.sort_by_cached_key(|edit| std::cmp::Reverse(edit.position(locator)));
     }
-    let moved_any = edits.iter().any(|edit| edit.moved.is_some());
+    let moved_any = edits.iter().any(|edit| !edit.moved.is_empty());
     let value_edits: Vec<ValueEdit<'_>> = edits
         .iter()
         .map(|edit| {
@@ -390,7 +612,7 @@ pub(super) fn rewrite_references<'a>(
     .with_values(locator, &value_edits)?;
     let mut appended: Vec<(RelationKind, String)> = edits
         .iter()
-        .filter_map(|edit| edit.moved.clone())
+        .flat_map(|edit| edit.moved.clone())
         .map(|moved| (RelationKind::Depends, moved))
         .collect();
     appended.extend(drawn.clone());
@@ -492,6 +714,7 @@ pub(super) fn rewrite_references<'a>(
                 "書き換えで指せなくなる frontmatter の参照を {} 個、同じノードを指す書き方に書き直しました",
                 planner.rewritten
             ),
+            lines: None,
         });
     }
     if !planner.markers.given.is_empty() {
@@ -531,6 +754,7 @@ fn id_added_note(read: &ParsedSource<'_>, markers: &[(u32, u32, String)]) -> Edi
             "名前で 1 つに決まらないノードを指すため、1 行目の末尾に印を足しました ({})",
             named.join("、")
         ),
+        lines: None,
     }
 }
 
@@ -553,22 +777,32 @@ struct Site {
     text: String,
 }
 
+// 参照の値 1 つと、段と項に分けて解決したもの
+struct ReadSite {
+    site: Site,
+    stages: Vec<Vec<Term>>,
+    // 付け替えのときの、relations の式の項が広がるノード。移す前に式の全体が読めなければ (線は 1 本も描かれていない) None
+    spreads: Option<Vec<Vec<Spread>>>,
+    // 付け替えで切る式の切り方
+    split: Option<Split>,
+}
+
 // 値の書き直し
 enum Outcome {
     Replace(Vec<String>),
     Remove,
 }
 
-struct SiteEdit {
-    site: Site,
+struct SiteEdit<'s> {
+    site: &'s Site,
     outcome: Outcome,
-    // depends の一覧の末尾に移す式 (join と fork の始点か終点が 1 つになった)
-    moved: Option<String>,
+    // depends の一覧の末尾に移す式 (join と fork の始点か終点が 1 つになった、付け替えで切った所に残った)
+    moved: Vec<String>,
     // 削除の追随で直した項目の知らせ
     note: Option<EditNote>,
 }
 
-impl SiteEdit {
+impl SiteEdit<'_> {
     // 書き換える値の frontmatter の中の行 (後ろから当てる順を決める)
     fn position(&self, locator: &FrontmatterLocator) -> u32 {
         locator
@@ -610,12 +844,14 @@ struct Planner<'p> {
 }
 
 impl<'p> Planner<'p> {
-    fn new(after: &'p ParsedSource<'p>) -> Self {
+    // written_ids は、ノードに付いていなくても印に使わない $id
+    fn new(after: &'p ParsedSource<'p>, written_ids: &[String]) -> Self {
         let ref_ids = after
             .parsed
             .nodes
             .iter()
-            .filter_map(|node| node.ref_id.as_deref());
+            .filter_map(|node| node.ref_id.as_deref())
+            .chain(written_ids.iter().map(String::as_str));
         Planner {
             after,
             after_text: after.lines.join("\n"),
@@ -660,16 +896,16 @@ impl<'p> Planner<'p> {
     }
 
     // 値 1 つの書き直し。書き直さなければ None
-    // before_resolver は本文を書き換える前の原文のノードの解決
-    fn plan_site(
+    fn plan_site<'s>(
         &mut self,
         guard: &Guard<'_>,
-        before_resolver: &mut Resolver<'_>,
-        site: Site,
-    ) -> Result<Option<SiteEdit>, EditReason> {
-        let Some(stages) = stages_of(&site, before_resolver) else {
-            return Ok(None);
-        };
+        ReadSite {
+            site,
+            stages,
+            split,
+            ..
+        }: &'s ReadSite,
+    ) -> Result<Option<SiteEdit<'s>>, EditReason> {
         // 消したノード (と配下) を指す項。branches と members の項目は外さない
         let removed = &guard.follow.removed;
         let is_hit = |term: &Term| {
@@ -686,10 +922,13 @@ impl<'p> Planner<'p> {
             .collect();
         let hit = stages.iter().flatten().any(is_hit);
         let Place::Relation(kind) = site.place else {
-            return self.rewrite_in_place(guard, site, &stages);
+            return self.rewrite_in_place(guard, site, stages);
         };
+        if let Some(split) = split {
+            return self.cut_apart(guard, site, kind, split, stages).map(Some);
+        }
         if !hit {
-            return self.rewrite_in_place(guard, site, &stages);
+            return self.rewrite_in_place(guard, site, stages);
         }
         let before = site.text.clone();
         let name = kind.as_str();
@@ -705,7 +944,7 @@ impl<'p> Planner<'p> {
             } else {
                 let mut pieces = Vec::with_capacity(runs.len());
                 for run in runs {
-                    pieces.push(self.written_stages(guard, &site, run)?);
+                    pieces.push(self.written_stages(guard, site, run)?);
                 }
                 let named: Vec<String> =
                     pieces.iter().map(|piece| format!("「{piece}」")).collect();
@@ -716,21 +955,8 @@ impl<'p> Planner<'p> {
             let note = format!("{name}「{before}」を外した (片側の項が全部なくなった)");
             (Outcome::Remove, None, note)
         } else {
-            let value = self.written_stages(guard, &site, &kept)?;
-            // 1 つのノード (X/* でも X/** でもない項 1 つ) か
-            let single = |terms: &Vec<&Term>| match terms.as_slice() {
-                [term] => !matches!(
-                    term.selector,
-                    Some((SelectorScope::Leaves | SelectorScope::All, _))
-                ),
-                _ => false,
-            };
-            let one_side = match (kind, kept.as_slice()) {
-                (RelationKind::Join, [sources, _]) if single(sources) => Some("始点"),
-                (RelationKind::Fork, [_, targets]) if single(targets) => Some("終点"),
-                _ => None,
-            };
-            match one_side {
+            let value = self.written_stages(guard, site, &kept)?;
+            match single_side(kind, &kept) {
                 Some(side) => {
                     let note =
                         format!("{name}「{before}」→ depends「{value}」({side}が 1 つになった)");
@@ -745,22 +971,59 @@ impl<'p> Planner<'p> {
         Ok(Some(SiteEdit {
             site,
             outcome,
-            moved,
+            moved: moved.into_iter().collect(),
             note: Some(EditNote {
                 code: EditNoteCode::RelationsRemoved,
                 count: 1,
                 message: note,
+                lines: None,
             }),
         }))
     }
 
-    // 項を外さない値: 書き直す項だけを差し替え、ほかの字 (区切りの空白など) は原文のまま残す
-    fn rewrite_in_place(
+    // 付け替えで切る式: chain と depends の段の続きと、depends の切った所に残る組は、もとの場所に書く。chain の切った所に残る組と、
+    // 2 つ以上の式に分かれた join と fork は、depends に移す。join と fork が式 1 つのままなら、項を外したときと同じ場所に書く
+    fn cut_apart<'s>(
         &mut self,
         guard: &Guard<'_>,
-        site: Site,
+        site: &'s Site,
+        kind: RelationKind,
+        split: &Split,
         stages: &[Vec<Term>],
-    ) -> Result<Option<SiteEdit>, EditReason> {
+    ) -> Result<SiteEdit<'s>, EditReason> {
+        let pieces = split.pieces(stages);
+        let is_single = pieces.len() == 1;
+        let (mut kept, mut moved) = (Vec::new(), Vec::new());
+        for piece in &pieces {
+            let value = self.written_stages(guard, site, &piece.stages)?;
+            let stays = match kind {
+                RelationKind::Depends => true,
+                RelationKind::Chain => piece.is_run,
+                RelationKind::Join | RelationKind::Fork => {
+                    is_single && single_side(kind, &piece.stages).is_none()
+                }
+            };
+            if stays { &mut kept } else { &mut moved }.push(value);
+        }
+        Ok(SiteEdit {
+            site,
+            outcome: if kept.is_empty() {
+                Outcome::Remove
+            } else {
+                Outcome::Replace(kept)
+            },
+            moved,
+            note: None,
+        })
+    }
+
+    // 項を外さない値: 書き直す項だけを差し替え、ほかの字 (区切りの空白など) は原文のまま残す
+    fn rewrite_in_place<'s>(
+        &mut self,
+        guard: &Guard<'_>,
+        site: &'s Site,
+        stages: &[Vec<Term>],
+    ) -> Result<Option<SiteEdit<'s>>, EditReason> {
         let mut value = String::with_capacity(site.text.len());
         let mut from = 0;
         let mut changed = false;
@@ -779,7 +1042,7 @@ impl<'p> Planner<'p> {
         Ok(Some(SiteEdit {
             site,
             outcome: Outcome::Replace(vec![value]),
-            moved: None,
+            moved: Vec::new(),
             note: None,
         }))
     }
@@ -855,6 +1118,22 @@ impl<'p> Planner<'p> {
     }
 }
 
+// join の始点か fork の終点が 1 つのノード (X/* でも X/** でもない項 1 つ) になった式の、その側
+fn single_side(kind: RelationKind, stages: &[Vec<&Term>]) -> Option<&'static str> {
+    let single = |terms: &[&Term]| match terms {
+        [term] => !matches!(
+            term.selector,
+            Some((SelectorScope::Leaves | SelectorScope::All, _))
+        ),
+        _ => false,
+    };
+    match (kind, stages) {
+        (RelationKind::Join, [sources, _]) if single(sources) => Some("始点"),
+        (RelationKind::Fork, [_, targets]) if single(targets) => Some("終点"),
+        _ => None,
+    }
+}
+
 // 参照 (範囲の記号を除いたもの) がそのノードに解決するか
 fn resolves_to(resolver: &mut Resolver<'_>, ref_text: &str, id: u32) -> bool {
     resolver
@@ -875,6 +1154,40 @@ fn scoped(scope: SelectorScope, reference: &str) -> String {
 /// frontmatter に、ノードを指す参照が書いてあるか
 pub(super) fn has_references(read: &ParsedSource<'_>) -> bool {
     !sites_of(&read.parsed.frontmatter).is_empty()
+}
+
+/// frontmatter の relations に、式が書いてあるか
+pub(super) fn has_relations(read: &ParsedSource<'_>) -> bool {
+    sites_of(&read.parsed.frontmatter)
+        .iter()
+        .any(|site| matches!(site.place, Place::Relation(_)))
+}
+
+/// 道すじ path の relations の値が全体で 1 つの式として読めている (どの項もノードを指す) なら、joined と書いても、段と項の並びと
+/// 指すノードが同じに読めるか。1 つの式として読めていなければ None
+pub(super) fn reads_the_same(
+    read: &ParsedSource<'_>,
+    path: &[PathStep],
+    joined: &str,
+) -> Option<bool> {
+    let mut resolver = Resolver::new(&read.parsed.nodes);
+    let mut nodes_of = |site: &Site| -> Option<Vec<Vec<(SelectorScope, u32)>>> {
+        let node_of =
+            |term: &Term| Some((term.selector.as_ref()?.0, *term.matched.as_ref()?.last()?));
+        let stages = stages_of(site, &mut resolver)?;
+        stages
+            .iter()
+            .map(|stage| stage.iter().map(node_of).collect())
+            .collect()
+    };
+    let mut sites = sites_of(&read.parsed.frontmatter).into_iter();
+    let site = sites.find(|site| site.path == path)?;
+    let nodes = nodes_of(&site)?;
+    let joined = Site {
+        text: joined.to_string(),
+        ..site
+    };
+    Some(nodes_of(&joined).as_ref() == Some(&nodes))
 }
 
 // frontmatter の参照の値。relations は 4 つの kind の式 (一覧の項目か式 1 つのスカラ)、branches と members は一覧の項目
@@ -1033,7 +1346,7 @@ fn reference_lists(frontmatter: &JsValue) -> IndexMap<Vec<String>, Vec<JsValue>>
 // 書き直しと書き足しを当てたあとに読まれるはずの一覧
 fn expected_lists(
     frontmatter: &JsValue,
-    edits: &[SiteEdit],
+    edits: &[SiteEdit<'_>],
     appended: &[(RelationKind, String)],
 ) -> IndexMap<Vec<String>, Vec<JsValue>> {
     let mut lists = reference_lists(frontmatter);

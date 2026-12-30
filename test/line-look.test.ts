@@ -20,7 +20,8 @@ const RELATIONS = [
     { source: 3, target: 5, kind: 'join' as const, origin: 'r1' },
     { source: 2, target: 4, kind: 'chain' as const, origin: 'r2' },
 ];
-const DOTS = { stroke: 'red', dasharray: '0.1 5', linecap: 'round' } as const;
+const RED = 'var(--markdag-diff-removed)';
+const endsOf = (key: string) => { const [source, target] = key.replace(/^[a-z]+:/, '').split('>').map(Number); return [{ source: source ?? 0, target: target ?? 0 }]; };
 
 let root: FakeElement;
 let view: MarkdagView;
@@ -52,26 +53,26 @@ const lookOf = (key: string) => {
     return [style.stroke, style.strokeDasharray || '', style.strokeLinecap || '', lineOf(key).getAttribute('d')];
 };
 
-test.each(['chain:2>4', 'tree:1>3', 'join:2>5'])('%s だけを赤い点線にすると、始点から行き先までの全部が替わり、null で元に戻る', (key) => {
+test.each(['chain:2>4', 'join:2>5'])('%s だけを赤い点線にすると、始点から行き先までの全部が替わり、null で元に戻る', (key) => {
     const others = ['chain:2>4', 'tree:1>3', 'join:2>5', 'tree:4>5'].filter((each) => each !== key);
     const [before, around] = [lookOf(key), others.map((each) => lookOf(each)[0])];
-    view.setLineLook(key, DOTS);
-    expect(lookOf(key)).toEqual(['red', '0.1 5', 'round', before[3]]);
+    view.setRelationsLook(endsOf(key));
+    expect(lookOf(key)).toEqual([RED, '0.1 5', 'round', before[3]]);
     expect(others.map((each) => lookOf(each)[0])).toEqual(around);
-    view.setLineLook(key, null);
+    view.setRelationsLook([]);
     expect(lookOf(key)).toEqual(before);
 });
 
 test('枝を開け閉めして描き直しても、替えた見た目が残る', () => {
-    view.setLineLook('chain:2>4', DOTS);
+    view.setRelationsLook(endsOf('chain:2>4'));
     view.setFolded([4]);
     view.setFolded([]);
-    expect(lookOf('chain:2>4').slice(0, 3)).toEqual(['red', '0.1 5', 'round']);
+    expect(lookOf('chain:2>4').slice(0, 3)).toEqual([RED, '0.1 5', 'round']);
 });
 
 test('ドキュメントを差し替えると、替えた見た目は消える。キーはノードの番号なので、新しいドキュメントでは別の線を指す', () => {
     const before = lookOf('chain:2>4');
-    view.setLineLook('chain:2>4', DOTS);
+    view.setRelationsLook(endsOf('chain:2>4'));
     view.setDocument(DOC.parsed, { ...DOC.model, relations: RELATIONS }, false);
     expect(lookOf('chain:2>4')).toEqual(before);
 });
@@ -80,14 +81,14 @@ test('ほかの線を選んでいる間は、選んだ線のほうが、重な�
     const shown = (key: string): string => [lineOf(key).getAttribute('stroke-dasharray') ?? '全部', lineOf(key).style.opacity].join('、');
     view.selectEdge('chain:2>4');
     const chosen = shown('chain:2>4');
-    view.setLineLook('join:2>5', DOTS);
+    view.setRelationsLook(endsOf('join:2>5'));
     expect(chosen).toBe('全部、1');
     expect(shown('chain:2>4')).toBe(chosen);
 });
 
 test('線のないキーを指しても、何も起きない', () => {
     const before = lookOf('chain:2>4');
-    view.setLineLook('chain:4>2', DOTS);
+    view.setRelationsLook(endsOf('chain:4>2'));
     expect(lookOf('chain:2>4')).toEqual(before);
 });
 
