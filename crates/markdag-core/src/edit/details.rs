@@ -149,6 +149,7 @@ pub(super) fn set_details(source: &str, target: &NodeTarget, text: &str) -> Edit
         },
         rename: None,
         notes: marking.notes(&unmarked),
+        tag: None,
     }
 }
 

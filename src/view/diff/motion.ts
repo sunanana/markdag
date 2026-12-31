@@ -4,6 +4,7 @@
 import type { Rect } from '../../layout/layout';
 import type { Point } from '../edges/polyline';
 import { placeAfter } from '../svg';
+import { goneRowOf } from '../tag-line';
 import { evenPointsOf, lengthOfPath, travelTimeOf } from './links';
 import { staticContent, staticSvg } from './static-content';
 
@@ -144,14 +145,16 @@ function shellOf(element: Element): HTMLElement {
     return shell;
 }
 
-// 今の見た目のコピー。原文から来た中身 (見出しと詳細) は静的な形にし、描画の側が作った部品 (色帯、名前、タグ、印) は複製する
+// 今の見た目のコピー。原文から来た中身 (見出しと詳細) は静的な形にし、描画の側が作った部品 (色帯、名前、タグ、印) は複製する。
+// どちらも、リンクは行き先を外して残す
 function copyOf(body: HTMLElement): HTMLElement {
     const copy = shellOf(body);
     copy.classList.add('mdag-diff-copy');
     const outer = document.createElement('div');
     outer.className = 'mdag-outer';
     const box = document.createElement('div');
-    box.className = 'mdag-box';
+    const drawn = body.querySelector(':scope > .mdag-outer > .mdag-box');
+    box.className = drawn?.className ?? 'mdag-box';
     for (const part of body.querySelectorAll<HTMLElement>(':scope > .mdag-outer > .mdag-box > *')) {
         if (part.classList.contains('mdag-content')) {
             const content = shellOf(part);
@@ -159,6 +162,9 @@ function copyOf(body: HTMLElement): HTMLElement {
             box.append(content);
         } else box.append(partCopy(part));
     }
+    // 消えたタグの行は、内容の要素の中にあっても、描画の側が作った部品
+    const goneRow = drawn && goneRowOf(drawn);
+    if (goneRow) goneRowOf(box)?.replaceWith(partCopy(goneRow));
     outer.append(box);
     copy.append(outer);
     return copy;
@@ -166,7 +172,7 @@ function copyOf(body: HTMLElement): HTMLElement {
 
 function partCopy(part: HTMLElement): Node {
     const copy = part.cloneNode(true) as HTMLElement;
-    for (const element of [copy, ...copy.querySelectorAll('*')]) for (const name of ['id', 'title']) element.removeAttribute(name);
+    for (const element of [copy, ...copy.querySelectorAll('*')]) for (const name of ['id', 'title', 'href']) element.removeAttribute(name);
     // 絵の中の id は塗りの参照に使われるので、本体の絵から作り直して付け直す
     const drawn = part.querySelectorAll('svg');
     copy.querySelectorAll('svg').forEach((svg, index) => {

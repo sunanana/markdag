@@ -46,13 +46,20 @@
                 "tags": {
                     "type": "object",
                     "description": "タグ (本文の #キー:値) の表示と検査のオプション。タグそのものは定義なしで使える",
-                    "x-hint": "tags: の下に display, lint, unknownKey, keys を字下げして書きます",
+                    "x-hint": "tags: の下に display, direction, lint, unknownKey, keys を字下げして書きます",
                     "properties": {
                         "display": {
                             "type": "string",
                             "description": "タグの見せ方。always は本文に書いたとおりにノードの中に出す、hover はノードに重ねると出す、click は印のクリックで出す、never は出さない。指定がなければ always",
                             "x-hint": "always, hover, click, never のどれかを書きます",
                             "enum": ["always", "hover", "click", "never"]
+                        },
+                        "direction": {
+                            "type": "string",
+                            "description": "タグの並ぶ向き。TB は題の下に 1 つずつ縦に並べる、LR は題の右に横に並べる。指定がなければ TB。図の並べ方の向き (markdag.direction) とは別に決まる",
+                            "x-hint": "TB (題の下に縦) か LR (題の右に横) を大文字で書きます",
+                            "x-near-skip-swap": true,
+                            "enum": ["TB", "LR"]
                         },
                         "lint": {
                             "type": "string",

@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::model::util::{JsValue, marked_map};
-use crate::types::{Diagnostic, NodeKind, RelationKind, TaskState};
+use crate::types::{Diagnostic, NodeKind, RelationKind, TagLink, TaskState};
 
 /// 比べるドキュメント 1 つ分の入力。原文と、原文が指す外のファイルの中身 (キーは原文に書いたとおりの文字。
 /// 利用者が決めるキーなので、読むときに境界の印の包みを外す)
@@ -171,6 +171,8 @@ pub enum ChangeKind {
     Format,
     Details,
     Tag,
+    /// 値の増減はなく、値のリンクだけが違う
+    TagLink,
     Task,
     Milestone,
     Group,
@@ -284,7 +286,7 @@ pub enum ChangeStatus {
     Changed,
 }
 
-/// タグのキー 1 つの変化。added と removed は増えた値と消えた値
+/// タグのキー 1 つの変化。added と removed は増えた値と消えた値 (表示の文字)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TagChange {
@@ -292,6 +294,42 @@ pub struct TagChange {
     pub status: ChangeStatus,
     pub added: Vec<String>,
     pub removed: Vec<String>,
+    /// 前と後の両方にある値のうち、リンクの違うもの。1 つもなければ JSON から省く
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<TagLinkChange>,
+}
+
+impl TagChange {
+    /// キーか値の増減があるか。偽なら、リンクだけが違う
+    pub fn changes_values(&self) -> bool {
+        self.status != ChangeStatus::Changed || !self.added.is_empty() || !self.removed.is_empty()
+    }
+}
+
+/// 値 1 つのリンクの変化。value は表示の文字で、None の側ではリンクが付いていない
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagLinkChange {
+    pub value: String,
+    pub from: Option<LinkTarget>,
+    pub to: Option<LinkTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkTarget {
+    pub href: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+impl From<&TagLink> for LinkTarget {
+    fn from(link: &TagLink) -> Self {
+        LinkTarget {
+            href: link.href.clone(),
+            title: link.title.clone(),
+        }
+    }
 }
 
 /// 所属の変化。own はそのノードに直接決まる所属、effective は親から受け継いだ分も入れた所属

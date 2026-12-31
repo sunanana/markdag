@@ -4,6 +4,9 @@
 // 1 行に同じキーのタグが 2 つあれば、最初のものだけを扱う。キーは改行を空白にして前後の空白と先頭の # を 1 つ外し、空になるキーだけを断る。
 // 値は改行を空白にして前後の空白を外す (空の値を渡せば値のないタグ)。タグは本文に書く形 (format_tag) で書く: キーは文字、数字、_、- の外の字を
 // 含むか数字だけなら、値は空白、`,`、`"`、`\` のどれかを含むか空なら "…" で囲み、囲みの中の " と \ を逃がす。
+// 編集のパネルは、図にあるタグの値を解析の結果のまま渡せる (setTag の replace、removeTag の tag、toggleTag の exact)。このときは渡した値だけを
+// 書き換え、同じタグのほかの値と、`[表示](URL)` と書いた値の字は変えない。replace と tag は、同じキーの 2 つ目のタグからも値を探す。
+// tag を渡した removeTag は、その値を持つノードの行だけを書き換える (選んだほかのノードは、印を書けるかも見ない)。
 // toggleTag は、選んだノードの全部にそのキー (値を渡せばその値) があれば外し、なければ持たないノードに足す。複数の値を持てるキー
 // (定義がないか multiple: true) には `,` で値を足し、持てないキーは値を置き換える。
 // 印を読まない見出し (下線の見出しと行頭に空白のある見出し) は、ATX の見出しに書き直してから書く (外すときは書き直さない)。
@@ -13,48 +16,114 @@
 // 書いたあとの原文を解析し直し、選んだノードのタグがねらいのキーと値の並びに読まれ、本文の形と、ほかのノードの印が変わらないことを確かめる
 use std::collections::{HashMap, HashSet};
 
-use super::blocks::{FirstLine, ParsedSource, display_name, model_of, start_line};
+use super::blocks::{ParsedSource, display_name, model_of, start_line};
 use super::first_line::close_gaps;
 use super::frontmatter::Marking;
 use super::headings::with_markable_lines;
-use super::lines::{LinePlan, split_carriage};
+use super::lines::LinePlan;
+use super::marked_line::{MarkedLine, TagValue};
 use super::names::normalize_label;
-use super::verify::{Expectation, LineMap, keeps_structure, target_of};
+use super::verify::{Expectation, LineMap, keeps_structure, same_tags, target_of};
 use super::{STALE_NODE, STRUCTURE_CHANGED, refused, unchanged};
-use crate::model::tags::format_tag;
-use crate::parse::{is_mark_line, merge_tags, parse_tag, trailing_marks};
+use crate::model::util::JS_WHITESPACE;
+use crate::parse::quoted_content;
 use crate::types::{
     EditReasonCode, EditSelection, EditSourceResult, GraphModel, NodeKind, NodeTag, NodeTarget,
-    OutlineNode, SourcePosition,
+    OutlineNode, TagRef,
 };
 
-// タグ 1 つのキーと値 (解析の NodeTag のうち、比べる所)
-type TagRow = (String, Vec<String>);
+/// 付けるタグ
+#[derive(Clone, Copy)]
+pub(super) struct WantedTag<'o> {
+    pub(super) key: &'o str,
+    pub(super) value: Option<&'o str>,
+    pub(super) replace_key: Option<&'o str>,
+    pub(super) replace: Option<&'o TagRef>,
+    pub(super) input: bool,
+}
+
+/// 一覧で押したタグ
+#[derive(Clone, Copy)]
+pub(super) struct PressedTag<'o> {
+    pub(super) key: &'o str,
+    pub(super) value: Option<&'o str>,
+    pub(super) exact: bool,
+    pub(super) written: Option<&'o str>,
+}
 
 /// 選んだノードにタグを付ける。同じキーのタグはその位置で書き換える。replace_key (キーを変える編集のもとのキー) があれば、
-/// そのタグの位置に新しいタグを書き (新しいキーのタグがもうあれば、そちらを書き換えてもとのキーのタグを外す)。選ぶのは同じノード
+/// そのタグの位置に新しいタグを書き (新しいキーのタグがもうあれば、そちらを書き換えてもとのキーのタグを外す)。
+/// replace (直す前の値) があれば、その値だけを直し、ほかの値は残す。選ぶのは同じノード
 pub(super) fn set_tag(
     source: &str,
     targets: &[NodeTarget],
-    key: &str,
-    value: Option<&str>,
-    replace_key: Option<&str>,
+    wanted: &WantedTag<'_>,
 ) -> EditSourceResult {
     let (before, nodes) = match selected(source, targets) {
         Ok(selected) => selected,
         Err(result) => return result,
     };
+    let read_value = || {
+        tag_value(wanted.value).map(|value| match wanted.input {
+            true => typed_value(value),
+            false => TagValue::text(value),
+        })
+    };
+    let tag_ref = |key: &str, value: Option<&TagValue>| TagRef {
+        key: key.to_string(),
+        value: value.map(|value| value.text.clone()),
+        written: value.and_then(|value| value.written().map(str::to_string)),
+    };
+    if let Some(old) = wanted.replace {
+        if let Err(result) = markable(&before, &nodes, false) {
+            return result;
+        }
+        let lacks = |node: &&OutlineNode| found_value(&before, node, old).is_none();
+        if let Some(node) = nodes.iter().find(lacks) {
+            return refused(
+                EditReasonCode::TagNotFound,
+                &format!(
+                    "「{}」に直す前のタグが見つからないので、書き換えません",
+                    display_name(node)
+                ),
+            );
+        }
+        let key = if wanted.key == old.key {
+            Some(old.key.clone())
+        } else {
+            tag_key(wanted.key)
+        };
+        let Some(key) = key else {
+            return key_invalid();
+        };
+        // 欄の字が、直す前の値を書いた字のままなら、整えずにそのリンクを使う (URL の中の行の区切りを空白にすると、リンクに読めなくなる)
+        let is_untouched =
+            wanted.input && old.written.is_some() && wanted.value == old.written.as_deref();
+        let value = if is_untouched {
+            let mut found = nodes.iter().map(|node| found_value(&before, node, old));
+            found.next().flatten().flatten()
+        } else {
+            read_value()
+        };
+        // 書いた値か、キーだけが残ったノードがあるか
+        let mut stays = value.is_some();
+        let result = rewrite_marks(source, &before, &nodes, true, |line, model| {
+            replace_value(line, model, old, &key, value.as_ref());
+            stays |= line.is_bare(&key);
+        });
+        return with_tag(result, stays.then(|| tag_ref(&key, value.as_ref())));
+    }
     // 印を読まない見出しは、ATX の見出しに書き直した原文で付ける
     let chosen: Vec<&OutlineNode> = nodes.iter().collect();
     if let Some(result) = with_markable_lines(source, &before, &chosen, |text| {
-        set_tag(text, targets, key, value, replace_key)
+        set_tag(text, targets, wanted)
     }) {
         return result;
     }
-    let Some(key) = tag_key(key) else {
+    let Some(key) = tag_key(wanted.key) else {
         return key_invalid();
     };
-    let replaced = match replace_key {
+    let replaced = match wanted.replace_key {
         None => None,
         Some(raw) => match tag_key(raw) {
             Some(old) if old == key => None,
@@ -65,59 +134,200 @@ pub(super) fn set_tag(
     if let Err(result) = markable(&before, &nodes, true) {
         return result;
     }
-    let tag: TagRow = (key.clone(), tag_value(value).into_iter().collect());
-    rewrite_marks(source, &before, &nodes, true, |line, _| {
-        let at_key = line.find(&key);
-        match (&replaced, at_key) {
-            (Some(old), Some(at)) => {
-                line.replace(at, tag.clone());
-                if let Some(at_old) = line.find(old) {
-                    line.remove(at_old);
+    let value = read_value();
+    // 値を渡さないときは、同じキーの値がほかの所に残ると、値のないタグはノードに付いていない
+    let mut stays = value.is_some();
+    let result = rewrite_marks(source, &before, &nodes, true, |line, _| {
+        let values: Vec<TagValue> = value.iter().cloned().collect();
+        let old = replaced.as_deref().and_then(|old| line.find(old));
+        match (line.find(&key), old) {
+            (Some(at), old) => {
+                line.replace(at, &key, values);
+                if let Some(old) = old {
+                    line.remove(old);
                 }
             }
-            (Some(old), None) => match line.find(old) {
-                Some(at_old) => line.replace(at_old, tag.clone()),
-                None => line.append(tag.clone()),
-            },
-            (None, Some(at)) => line.replace(at, tag.clone()),
-            (None, None) => line.append(tag.clone()),
+            (None, Some(old)) => line.replace(old, &key, values),
+            (None, None) => line.append(&key, values),
         }
-    })
+        stays |= line.is_bare(&key);
+    });
+    let tells = wanted.input && stays;
+    with_tag(result, tells.then(|| tag_ref(&key, value.as_ref())))
+}
+
+// 行の old の値を、key のタグの value に直す。old のタグのほかの値と、key のタグにもうある値は残す
+fn replace_value(
+    line: &mut MarkedLine,
+    model: &GraphModel,
+    old: &TagRef,
+    key: &str,
+    value: Option<&TagValue>,
+) {
+    let Some((at, index)) = line.find_value(old) else {
+        return;
+    };
+    let mut values = line.values(at);
+    let taken = index.map(|index| values.remove(index));
+    let is_known = |values: &[TagValue]| {
+        value.is_some_and(|value| values.iter().any(|known| known.is_same(value)))
+    };
+    if key != old.key {
+        let next = if values.is_empty() { at } else { at + 1 };
+        let is_new = line.find(key).is_none();
+        if !is_new && let Some(value) = value {
+            add_value(line, model, key, value);
+        }
+        match (is_new, values.is_empty()) {
+            (true, true) => line.replace(at, key, value.into_iter().cloned().collect()),
+            (true, false) => {
+                line.replace(at, &old.key, values);
+                line.insert(next, key, value.into_iter().cloned().collect());
+            }
+            (false, _) => line.keep_values(at, &old.key, values),
+        }
+        return;
+    }
+    match (index, taken, value) {
+        // リンクの付いた値を、同じリンクに決めた
+        (_, Some(taken), Some(value)) if taken.has_link() && taken.is_same(value) => {}
+        // 替えた結果と同じ値が、このタグか、同じキーのほかのタグにもうある
+        (_, taken, Some(value))
+            if (taken.as_ref()).is_none_or(|taken| !taken.is_same(value))
+                && (is_known(&values)
+                    || (line.places(key).into_iter())
+                        .any(|other| other != at && is_known(&line.values(other)))) =>
+        {
+            line.keep_values(at, key, values);
+        }
+        (index, _, Some(value)) => {
+            values.insert(index.unwrap_or(0), value.clone());
+            line.replace(at, key, values);
+        }
+        (Some(_), Some(taken), None) => {
+            let places = line.places(key);
+            let count: usize = places.iter().map(|at| line.values(*at).len()).sum();
+            if count == 1 {
+                line.replace(at, key, Vec::new());
+            } else if !taken.text.is_empty() {
+                line.keep_values(at, key, values);
+            }
+        }
+        (_, _, None) => line.replace(at, key, Vec::new()),
+    }
+}
+
+// key のタグ (もうある) に value を足す。同じ値がもうあれば足さず、値を 1 つしか持てないキーなら替える
+fn add_value(line: &mut MarkedLine, model: &GraphModel, key: &str, value: &TagValue) {
+    let places = line.places(key);
+    let has = |at: &usize| {
+        let values = line.values(*at);
+        let mut values = values.iter();
+        values.any(|known| known.is_same(value))
+    };
+    let Some(&at) = places.first().filter(|_| !places.iter().any(has)) else {
+        return;
+    };
+    let mut values = line.values(at);
+    if !takes_many(model, key) {
+        values.clear();
+    }
+    values.push(value.clone());
+    line.replace(at, key, values);
+}
+
+// 書き換えたなら、いまノードに付いている値を添える
+fn with_tag(mut result: EditSourceResult, found: Option<TagRef>) -> EditSourceResult {
+    if let EditSourceResult::Edited { tag, .. } = &mut result {
+        *tag = found.map(Box::new);
+    }
+    result
 }
 
 /// 選んだノードからそのキーのタグを外す (値ごと)。どのノードにもそのキーがなければ変えない。選ぶのは同じノード
 pub(super) fn remove_tag(source: &str, targets: &[NodeTarget], key: &str) -> EditSourceResult {
+    // 空のキーのタグはないので、確かめずに探す (見つからなければ変えない)
+    let key = trimmed_key(key);
+    let key = key.as_str();
     let (before, nodes) = match selected(source, targets) {
         Ok(selected) => selected,
         Err(result) => return result,
     };
-    // 空のキーのタグはないので、確かめずに探す (見つからなければ変えない)
-    let key = trimmed_key(key);
-    let key = key.as_str();
     if !nodes.iter().any(|node| has_key(node, key)) {
-        return unchanged(
-            EditReasonCode::NothingToChange,
-            "選んだノードにそのキーのタグがないので、外すものがありません",
-        );
+        return nothing_to_remove("選んだノードにそのキーのタグがないので、外すものがありません");
     }
-    // 外すときは印を書かないので、印を読まない見出し (外すタグを持たない) は書き直さずにそのまま残す
-    if let Err(result) = markable(&before, &nodes, false) {
-        return result;
-    }
-    rewrite_marks(source, &before, &nodes, false, |line, _| {
+    remove_marks(source, &before, &nodes, &nodes, |line| {
         if let Some(at) = line.find(key) {
             line.remove(at);
         }
     })
 }
 
+/// 選んだノードから、その値だけを全部外す。値が残らないタグはタグごと外し、そのキーの値が 1 つも残らなければ、値のないタグも外す。
+/// 書き換えるのはその値を持つノードだけで、どのノードにもなければ変えない。選ぶのは同じノード
+pub(super) fn remove_value(source: &str, targets: &[NodeTarget], tag: &TagRef) -> EditSourceResult {
+    let (before, nodes) = match selected(source, targets) {
+        Ok(selected) => selected,
+        Err(result) => return result,
+    };
+    let holders: Vec<OutlineNode> = (nodes.iter())
+        .filter(|node| found_value(&before, node, tag).is_some())
+        .cloned()
+        .collect();
+    if holders.is_empty() {
+        // キーのタグはあることがある
+        return nothing_to_remove("選んだノードに、指した値のタグがないので、外すものがありません");
+    }
+    let is_removed = |value: &TagValue| {
+        let text = tag.value.as_deref();
+        text.is_some_and(|text| value.is(text, tag.written.as_deref()))
+    };
+    remove_marks(source, &before, &holders, &nodes, |line| {
+        let mut rows: Vec<(usize, usize, Vec<TagValue>)> = (line.places(&tag.key).into_iter())
+            .map(|at| (at, line.values(at)))
+            .map(|(at, mut values)| {
+                let count = values.len();
+                values.retain(|value| !is_removed(value));
+                (at, count, values)
+            })
+            .collect();
+        let takes_bare = rows.iter().all(|(_, _, values)| values.is_empty());
+        rows.retain(|(_, count, values)| match count {
+            0 => takes_bare,
+            count => values.len() < *count,
+        });
+        // 外すと後ろの位置がずれるので、後ろから
+        for (at, _, values) in rows.into_iter().rev() {
+            line.keep_values(at, &tag.key, values);
+        }
+    })
+}
+
+fn nothing_to_remove(message: &str) -> EditSourceResult {
+    unchanged(EditReasonCode::NothingToChange, message)
+}
+
+// nodes から remove でタグを外す。書き換えたあとに選ぶのは chosen
+fn remove_marks(
+    source: &str,
+    before: &ParsedSource<'_>,
+    nodes: &[OutlineNode],
+    chosen: &[OutlineNode],
+    remove: impl Fn(&mut MarkedLine),
+) -> EditSourceResult {
+    // 外すときは印を書かないので、印を読まない見出し (外すタグを持たない) は書き直さずにそのまま残す
+    if let Err(result) = markable(before, nodes, false) {
+        return result;
+    }
+    rewrite_lines(source, before, nodes, chosen, false, |line, _| remove(line))
+}
+
 /// 一覧での付け外し: 選んだノードの全部にそのキー (value があればその値) があれば外し (値がほかにもあればその値だけ)、
-/// そうでなければ持たないノードに足す。選ぶのは同じノード
+/// そうでなければ持たないノードに足す。付いているかと外す値は、表示の文字で見る。選ぶのは同じノード
 pub(super) fn toggle_tag(
     source: &str,
     targets: &[NodeTarget],
-    key: &str,
-    value: Option<&str>,
+    pressed: &PressedTag<'_>,
 ) -> EditSourceResult {
     let (before, nodes) = match selected(source, targets) {
         Ok(selected) => selected,
@@ -126,17 +336,22 @@ pub(super) fn toggle_tag(
     // 印を読まない見出しは、ATX の見出しに書き直した原文で付け外す (そういう見出しはタグを持たないので、いつも足す側になる)
     let chosen: Vec<&OutlineNode> = nodes.iter().collect();
     if let Some(result) = with_markable_lines(source, &before, &chosen, |text| {
-        toggle_tag(text, targets, key, value)
+        toggle_tag(text, targets, pressed)
     }) {
         return result;
     }
-    let Some(key) = tag_key(key) else {
+    let (key, value) = if pressed.exact {
+        let key = Some(pressed.key.to_string()).filter(|key| !key.is_empty());
+        (key, pressed.value.map(str::to_string))
+    } else {
+        (tag_key(pressed.key), tag_value(pressed.value))
+    };
+    let Some(key) = key else {
         return key_invalid();
     };
     if let Err(result) = markable(&before, &nodes, true) {
         return result;
     }
-    let value = tag_value(value);
     // 付いているかは、今の図 (書き換える前の原文の解析) で見る。markdag キーのない文書はタグを持たないので、いつも足す
     let has = |tags: &[NodeTag]| {
         tags.iter().filter(|tag| tag.key == key).any(|tag| {
@@ -155,32 +370,34 @@ pub(super) fn toggle_tag(
                 return;
             };
             let mut values = line.values(at);
-            values.retain(|item| item != value);
-            if values.is_empty() {
-                line.remove(at);
-            } else {
-                line.replace(at, (key.clone(), values));
-            }
+            values.retain(|item| item.text != *value);
+            line.keep_values(at, &key, values);
         });
     }
+    let added = value.as_ref().map(|value| {
+        let written = pressed.written.and_then(TagValue::link);
+        written
+            .filter(|link| link.text == *value)
+            .unwrap_or_else(|| TagValue::text(value.clone()))
+    });
     rewrite_marks(source, &before, &nodes, true, |line, model| {
         if has(&line.tags()) {
             return;
         }
         let Some(at) = line.find(&key) else {
-            line.append((key.clone(), value.iter().cloned().collect()));
+            line.append(&key, added.iter().cloned().collect());
             return;
         };
         // 値のないタグを渡したときは、キーがあれば付いている (上で返っている)
-        let Some(value) = &value else {
+        let Some(added) = &added else {
             return;
         };
         let mut values = line.values(at);
-        if values.is_empty() || !takes_many(model, &key) {
+        if !takes_many(model, &key) {
             values.clear();
         }
-        values.push(value.clone());
-        line.replace(at, (key.clone(), values));
+        values.push(added.clone());
+        line.replace(at, &key, values);
     })
 }
 
@@ -227,8 +444,41 @@ fn tag_value(value: Option<&str>) -> Option<String> {
     value.map(normalize_label).filter(|value| !value.is_empty())
 }
 
+// 欄に打った字の値: 全部が `[表示](URL)` の形なら、そのリンク。全部が 1 つの "…" で、中がリンクに見える字なら、中の文字。ほかは打った文字
+fn typed_value(typed: String) -> TagValue {
+    if let Some(link) = TagValue::link(&typed) {
+        return link;
+    }
+    match quoted_content(&typed).filter(|content| looks_like_link(content)) {
+        Some(content) => TagValue::text(content),
+        None => TagValue::text(typed),
+    }
+}
+
+// リンクに見えて、欄には " で囲んで出す字か。先頭の "、\、空白を除くと [ で始まり、]( を含む (リンクとして読めるかは見ない)
+fn looks_like_link(text: &str) -> bool {
+    let start = text.trim_start_matches(|c| matches!(c, '"' | '\\') || JS_WHITESPACE.contains(&c));
+    start.starts_with('[') && text.contains("](")
+}
+
 fn has_key(node: &OutlineNode, key: &str) -> bool {
     node.tags.iter().any(|tag| tag.key == key)
+}
+
+// ノードの 1 行目にある、その値 (値のないタグなら内側が None)。なければ外側が None
+fn found_value(
+    read: &ParsedSource<'_>,
+    node: &OutlineNode,
+    tag: &TagRef,
+) -> Option<Option<TagValue>> {
+    if !has_key(node, &tag.key) {
+        return None;
+    }
+    let first = read.first_line(node)?;
+    let line = read.lines.get(first.index as usize)?;
+    let line = MarkedLine::read(line, read.parsed.extracted);
+    let (at, index) = line.find_value(tag)?;
+    Some(index.map(|index| line.values(at).swap_remove(index)))
 }
 
 // 複数の値を持てるキーか (markdag.tags.keys に定義がないか、multiple: true)
@@ -281,12 +531,24 @@ fn markable(
     Ok(())
 }
 
-// 選んだノードの 1 行目の印の並びを change で書き換え、確かめた結果。adds_markdag なら、markdag キーのない文書に markdag: を足してから
-// 書く (frontmatter がなければ作る)。どの行も変わらず markdag: も足さなければ変えない
+// 選んだノードの 1 行目の印の並びを change で書き換え、確かめた結果。選ぶのは同じノード
 fn rewrite_marks(
     source: &str,
     before: &ParsedSource<'_>,
     nodes: &[OutlineNode],
+    adds_markdag: bool,
+    change: impl FnMut(&mut MarkedLine, &GraphModel),
+) -> EditSourceResult {
+    rewrite_lines(source, before, nodes, nodes, adds_markdag, change)
+}
+
+// nodes の 1 行目の印の並びを change で書き換え、確かめた結果。書き換えたあとに選ぶのは chosen。adds_markdag なら、markdag キーのない
+// 文書に markdag: を足してから書く (frontmatter がなければ作る)。どの行も変わらず markdag: も足さなければ変えない
+fn rewrite_lines(
+    source: &str,
+    before: &ParsedSource<'_>,
+    nodes: &[OutlineNode],
+    chosen: &[OutlineNode],
     adds_markdag: bool,
     mut change: impl FnMut(&mut MarkedLine, &GraphModel),
 ) -> EditSourceResult {
@@ -303,19 +565,19 @@ fn rewrite_marks(
         .as_ref()
         .map_or(source, |marking| marking.text.as_str());
     let marked = ParsedSource::read(marked_text);
-    let ids = match &marking {
+    let ids_of = |nodes: &[OutlineNode]| match &marking {
         Some(marking) => {
             let nodes: Vec<&OutlineNode> = nodes.iter().collect();
             marking.ids(before, &marked, &nodes)
         }
         None => Some(nodes.iter().map(|node| node.id).collect()),
     };
-    let Some(ids) = ids else {
+    let (Some(ids), Some(chosen)) = (ids_of(nodes), ids_of(chosen)) else {
         return refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED);
     };
     let model = model_of(&marked);
     let mut plan = LinePlan::new(&marked.lines);
-    let mut aims: Vec<(u32, Vec<TagRow>)> = Vec::with_capacity(ids.len());
+    let mut aims: Vec<(u32, Vec<NodeTag>)> = Vec::with_capacity(ids.len());
     let mut rewritten: Vec<u32> = Vec::with_capacity(ids.len());
     for id in &ids {
         let found = marked.node(*id).and_then(|node| {
@@ -329,7 +591,8 @@ fn rewrite_marks(
         let kept = marked.with_box_as_text(node, text);
         let mut line = MarkedLine::read(kept.as_deref().unwrap_or(text), marked.parsed.extracted);
         change(&mut line, &model);
-        aims.push((*id, tag_rows(&line.tags())));
+        line.guard_texts();
+        aims.push((*id, line.tags()));
         plan.rewrite(first.index as usize, line.text(&first));
         rewritten.push(first.index);
     }
@@ -340,7 +603,7 @@ fn rewrite_marks(
             "書くタグが今と同じなので、変えるところがありません",
         );
     }
-    let selected = match verified(&marked, &plan, &aims) {
+    let selected = match verified(&marked, &plan, &aims, &chosen) {
         Ok(selected) => selected,
         Err(result) => return result,
     };
@@ -354,16 +617,18 @@ fn rewrite_marks(
         notes: marking
             .as_ref()
             .map_or_else(Vec::new, |marking| marking.notes(before)),
+        tag: None,
     }
 }
 
 // 書き換えたあとの原文を解析し直し、選んだノードのタグがねらいのキーと値の並びに読まれ、本文の形 (ノードの数、親子、名前、種類) と、
 // ほかのノードのタグと、全部のノードのグループ、$id、タスクの状態が変わらないか。印がなくなって図に出なくなった見出しは、
-// 代わりのノードを選ぶ。通れば、選んだノード (aims の順) を指すもの
+// 代わりのノードを選ぶ。通れば、chosen のノード (chosen の順) を指すもの
 fn verified(
     before: &ParsedSource<'_>,
     plan: &LinePlan<'_>,
-    aims: &[(u32, Vec<TagRow>)],
+    aims: &[(u32, Vec<NodeTag>)],
+    chosen: &[u32],
 ) -> Result<Vec<NodeTarget>, EditSourceResult> {
     let text = plan.text();
     let after = ParsedSource::read(&text);
@@ -378,7 +643,7 @@ fn verified(
         });
         match found {
             Some((_, None)) if aim.is_empty() => {}
-            Some((_, Some(new))) if &tag_rows(&new.tags) == aim => {}
+            Some((_, Some(new))) if same_tags(&new.tags, aim) => {}
             Some((old, Some(_))) => {
                 return Err(refused(
                     EditReasonCode::StructureChanged,
@@ -399,7 +664,7 @@ fn verified(
     let Some(correspondence) = keeps_structure(before, &after, &splices, &expectation) else {
         return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
     };
-    let aim_of: HashMap<u32, &Vec<TagRow>> = aims.iter().map(|(id, aim)| (*id, aim)).collect();
+    let aim_of: HashMap<u32, &Vec<NodeTag>> = aims.iter().map(|(id, aim)| (*id, aim)).collect();
     for old in &before.parsed.nodes {
         let Some(new) = correspondence
             .new_id(old.id)
@@ -410,10 +675,8 @@ fn verified(
             }
             return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
         };
-        let expected = aim_of
-            .get(&old.id)
-            .map_or_else(|| tag_rows(&old.tags), |aim| (*aim).clone());
-        let same_marks = tag_rows(&new.tags) == expected
+        let expected = aim_of.get(&old.id).map_or(&old.tags, |aim| *aim);
+        let same_marks = same_tags(&new.tags, expected)
             && new.groups == old.groups
             && new.ref_id == old.ref_id
             && new.task.as_ref().map(|task| task.state) == old.task.as_ref().map(|task| task.state);
@@ -424,8 +687,9 @@ fn verified(
             ));
         }
     }
-    aims.iter()
-        .map(|(id, _)| {
+    chosen
+        .iter()
+        .map(|id| {
             correspondence
                 .selectable(*id)
                 .and_then(|new_id| after.node(new_id))
@@ -435,160 +699,9 @@ fn verified(
         .ok_or_else(|| refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED))
 }
 
-fn tag_rows(tags: &[NodeTag]) -> Vec<TagRow> {
-    tags.iter()
-        .map(|tag| (tag.key.clone(), tag.values.clone()))
-        .collect()
-}
-
 // 空のキーを断る (GUI の通知にそのまま出るので、理由を書きすぎない)
 fn key_invalid() -> EditSourceResult {
     refused(EditReasonCode::TagKeyInvalid, "タグのキーを空にできません")
-}
-
-// 印の位置はタグの読み方に使わないので、何も指さない値
-fn nowhere() -> SourcePosition {
-    SourcePosition {
-        line: 0,
-        column: 0,
-        length: 0,
-    }
-}
-
-// 1 行目の末尾の印 1 つ
-struct Mark {
-    // 前の空白
-    gap: String,
-    // 印の字 (`#キー:値`、`%名前`、`$名前`)
-    text: String,
-    // タグなら、解析が読むキーと値
-    tag: Option<NodeTag>,
-}
-
-// 1 行目を、印の前 (行頭と本文)、末尾の印の並び、最後の印のあとの空白、行末の \r に分けたもの。つなげると行に戻る
-struct MarkedLine {
-    head: String,
-    marks: Vec<Mark>,
-    tail: String,
-    carriage: String,
-    // 行末の印を外したので、残った行末の空白も外す
-    trim_end: bool,
-}
-
-impl MarkedLine {
-    // 末尾の印は解析と同じく、markdag キーのある文書の、印を読む形の行でだけ読む
-    fn read(line: &str, extracted: bool) -> Self {
-        let (content, carriage) = split_carriage(line);
-        let found = if extracted && is_mark_line(content) {
-            trailing_marks(content)
-        } else {
-            Vec::new()
-        };
-        let head_end = found.first().map_or(content.len(), |mark| mark.start);
-        let tail_start = found.last().map_or(content.len(), |mark| mark.token.end);
-        let marks = found
-            .iter()
-            .map(|mark| {
-                let text = &content[mark.token.clone()];
-                Mark {
-                    gap: content[mark.start..mark.token.start].to_string(),
-                    text: text.to_string(),
-                    tag: text.starts_with('#').then(|| parse_tag(text, nowhere())),
-                }
-            })
-            .collect();
-        MarkedLine {
-            head: content[..head_end].to_string(),
-            marks,
-            tail: content[tail_start..].to_string(),
-            carriage: carriage.to_string(),
-            trim_end: false,
-        }
-    }
-
-    // そのキーの最初のタグの位置
-    fn find(&self, key: &str) -> Option<usize> {
-        self.marks
-            .iter()
-            .position(|mark| mark.tag.as_ref().is_some_and(|tag| tag.key == key))
-    }
-
-    // at の位置のタグの値
-    fn values(&self, at: usize) -> Vec<String> {
-        self.marks
-            .get(at)
-            .and_then(|mark| mark.tag.as_ref())
-            .map(|tag| tag.values.clone())
-            .unwrap_or_default()
-    }
-
-    // 解析が読むタグの並び (同じキーは最初の位置に値をつなげる)
-    fn tags(&self) -> Vec<NodeTag> {
-        merge_tags(
-            self.marks
-                .iter()
-                .filter_map(|mark| mark.tag.clone())
-                .collect(),
-        )
-    }
-
-    // at の位置の印を、そのタグに書き換える (前の空白は残す)
-    fn replace(&mut self, at: usize, (key, values): TagRow) {
-        let tag = NodeTag {
-            key,
-            values,
-            at: nowhere(),
-        };
-        if let Some(mark) = self.marks.get_mut(at) {
-            mark.text = format_tag(&tag);
-            mark.tag = Some(tag);
-        }
-    }
-
-    // at の位置の印を、前の空白ごと外す。行末の印を外したら、残った行末の空白も外す
-    fn remove(&mut self, at: usize) {
-        if at >= self.marks.len() {
-            return;
-        }
-        self.marks.remove(at);
-        if at == self.marks.len() {
-            self.tail.clear();
-            self.trim_end = true;
-        }
-    }
-
-    // 印の並びの末尾に、空白 1 つとそのタグを足す (行末の空白は外す)
-    fn append(&mut self, (key, values): TagRow) {
-        let tag = NodeTag {
-            key,
-            values,
-            at: nowhere(),
-        };
-        if self.marks.is_empty() {
-            let head = self.head.trim_end_matches([' ', '\t']).len();
-            self.head.truncate(head);
-        }
-        self.tail.clear();
-        self.marks.push(Mark {
-            gap: " ".to_string(),
-            text: format_tag(&tag),
-            tag: Some(tag),
-        });
-    }
-
-    // first は、書き換える前の行
-    fn text(&self, first: &FirstLine<'_>) -> String {
-        let mut content = self.head.clone();
-        for mark in &self.marks {
-            content.push_str(&mark.gap);
-            content.push_str(&mark.text);
-        }
-        content.push_str(&self.tail);
-        if self.trim_end {
-            content = first.trimmed(&content);
-        }
-        format!("{content}{}", self.carriage)
-    }
 }
 
 #[cfg(test)]

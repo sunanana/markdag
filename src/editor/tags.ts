@@ -1,14 +1,18 @@
 // タグのパネルに出す中身の組み立て (DOM を使わない)。登録されているタグ (文書で使われているタグと markdag.tags.keys のキー)、
-// 選んだノードに付いているタグ、選んだノードのうちそのタグを持つ数の状態、最近使ったタグの並び、絞り込み、入れたキーと値の整え方を受け持つ。
+// 選んだノードに付いているタグ、選んだノードのうちそのタグを持つ数の状態、最近使ったタグの並び、絞り込み、行の文字と値の欄に出す字を受け持つ。
 // タグの 1 行はキーと値の組 (値のないタグとキーの定義の行は value が null) で、複数の値のタグは値ごとに 1 行にする。
-// 並べ方は文字の符号の順 (地域の並べ方によらない)。行の文字は本文に書く形 (formatTag と同じ囲みと逃がし) にする。
-// 最近使ったタグを覚えておく期間 (mount の間) と、行の見せ方は呼ぶ側が受け持つ
-import { formatTag, type GraphModel } from '../core';
+// 付いているタグの行は、`[表示](URL)` と書いた字も組に入れる (同じ表示でリンク先の違うタグを、別のタグとして直して外すため)。
+// ほかの一覧は、キーと値だけで 1 行にする。並べ方は文字の符号の順 (地域の並べ方によらない)。
+// 欄に入れた字がリンクかは読まない (書き換えの側が読む)。最近使ったタグを覚えておく期間 (mount の間) と、行の見せ方は呼ぶ側が受け持つ
+import { formatTag, tagValueText, type GraphModel, type NodeTag } from '../core';
 
 // タグの 1 行。値のないタグ (#キー) と markdag.tags.keys のキーは value が null
 export interface TagChoice {
     key: string;
+    // 値の表示の文字
     value: string | null;
+    // `[表示](URL)` と書いた値の、書いたとおりの字。ほかの値には欄がない
+    written?: string;
 }
 
 export type TagState = 'all' | 'some' | 'none';
@@ -16,11 +20,31 @@ export type TagState = 'all' | 'some' | 'none';
 // 最近使ったタグを覚える数 (タグ選択の上に出す数と同じ)
 const RECENT_LIMIT = 3;
 
-// 入れた値の改行 (名前の行と同じ 5 種類) は空白 1 つにする
-const LINE_BREAKS = /\r\n|[\r\n\u2028\u2029]/g;
+// リンクに見えて、値の欄には " で囲んで出す字か。先頭の "、\、空白を除くと [ で始まり、]( を含む (書き換えの側が欄の字を読むときと同じ目安)
+const LOOKS_LIKE_LINK = /^[\s"\\]*\[.*\]\(/s;
 
+// キーと表示の文字が同じか (付け外しの一覧と最近使ったタグの行の見分け方)
 export function sameTag(a: TagChoice, b: TagChoice): boolean {
     return a.key === b.key && a.value === b.value;
+}
+
+// 書いた字まで同じか (付いているタグの行の見分け方)
+export function sameTagValue(a: TagChoice, b: TagChoice): boolean {
+    return sameTag(a, b) && a.written === b.written;
+}
+
+// 行を見分ける字。前は sameTag、後ろは sameTagValue と同じ見分け方で、行の多い一覧で 1 つずつ比べずに引くために使う
+const tagId = ({ key, value }: TagChoice): string => JSON.stringify([key, value]);
+const tagValueId = ({ key, value, written }: TagChoice): string => JSON.stringify([key, value, written]);
+
+// タグを値ごとの行にする (値の順)
+export function choicesOf({ key, values, links = [] }: NodeTag): TagChoice[] {
+    if (values.length === 0) return [{ key, value: null }];
+    const writtenAt = new Map(links.map((link) => [link.index, link.written]));
+    return values.map((value, index) => {
+        const written = writtenAt.get(index);
+        return written === undefined ? { key, value } : { key, value, written };
+    });
 }
 
 function compareText(a: string, b: string): number {
@@ -35,24 +59,18 @@ function compareTags(a: TagChoice, b: TagChoice): number {
     return compareText(a.value, b.value);
 }
 
-// 重なりを除いて、キー、値の順に並べた新しい並び
+// 重なり (書いた字は見ない) を除いて、キー、値の順に並べた新しい並び。重なったものは、前にあるものを残す
 export function mergeTags(...lists: ReadonlyArray<readonly TagChoice[]>): TagChoice[] {
-    const rows: TagChoice[] = [];
-    for (const list of lists) for (const tag of list) if (!rows.some((row) => sameTag(row, tag))) rows.push({ key: tag.key, value: tag.value });
-    return rows.sort(compareTags);
+    const rows = new Map<string, TagChoice>();
+    for (const tag of lists.flat()) if (!rows.has(tagId(tag))) rows.set(tagId(tag), { ...tag });
+    return [...rows.values()].sort(compareTags);
 }
 
-// 文書で使われているタグ (値ごとに 1 行。値のないタグは value null) と、markdag.tags.keys のキー (value null)。同じキーと値は 1 行
+// 文書で使われているタグ (値ごとに 1 行。値のないタグは value null) と、markdag.tags.keys のキー (value null)。
+// 同じキーと値は 1 行で、書いた字は文書で最初のもの
 export function registeredTags(model: Pick<GraphModel, 'tagsOf' | 'tagKeys'>): TagChoice[] {
-    const used: TagChoice[] = [];
-    for (const tags of model.tagsOf.values()) {
-        for (const tag of tags) {
-            if (tag.values.length === 0) used.push({ key: tag.key, value: null });
-            else for (const value of tag.values) used.push({ key: tag.key, value });
-        }
-    }
     return mergeTags(
-        used,
+        [...model.tagsOf.values()].flat().flatMap(choicesOf),
         model.tagKeys.map((def) => ({ key: def.key, value: null })),
     );
 }
@@ -62,48 +80,66 @@ export function hasTag(model: Pick<GraphModel, 'tagsOf'>, id: number, tag: TagCh
     return (model.tagsOf.get(id) ?? []).some((item) => item.key === tag.key && (tag.value === null || item.values.includes(tag.value)));
 }
 
-// 選んだノードのうちそのタグを持つ数の状態。全部なら all、一部なら some、どれも持たない (選んでいない) なら none
-export function tagState(model: Pick<GraphModel, 'tagsOf'>, nodes: readonly number[], tag: TagChoice): TagState {
-    const count = nodes.filter((id) => hasTag(model, id, tag)).length;
-    return count === 0 ? 'none' : count === nodes.length ? 'all' : 'some';
+// ノードが、その値を書いた字まで同じ形で持つか。value null の行は、値のないタグだけを指す
+export function hasTagValue(model: Pick<GraphModel, 'tagsOf'>, id: number, tag: TagChoice): boolean {
+    return (model.tagsOf.get(id) ?? []).flatMap(choicesOf).some((item) => sameTagValue(item, tag));
 }
 
-// 選んだノードに付いているタグ (キーと値の組ごとに 1 行)。ノードは文書の順、タグは書いた順、値は値の順に並べ、同じ組は最初のものだけを残す
-export function attachedTags(model: Pick<GraphModel, 'tagsOf'>, nodes: readonly number[]): TagChoice[] {
-    const rows: TagChoice[] = [];
-    const push = (tag: TagChoice): void => {
-        if (!rows.some((row) => sameTag(row, tag))) rows.push(tag);
-    };
-    for (const id of [...nodes].sort((a, b) => a - b)) {
-        for (const tag of model.tagsOf.get(id) ?? []) {
-            if (tag.values.length === 0) push({ key: tag.key, value: null });
-            else for (const value of tag.values) push({ key: tag.key, value });
-        }
+const stateOf = (count: number, total: number): TagState => (count === 0 ? 'none' : count === total ? 'all' : 'some');
+
+// 選んだノードのうちそのタグを持つ数の状態。全部なら all、一部なら some、どれも持たない (選んでいない) なら none
+export function tagState(model: Pick<GraphModel, 'tagsOf'>, nodes: readonly number[], tag: TagChoice): TagState {
+    return stateOf(nodes.filter((id) => hasTag(model, id, tag)).length, nodes.length);
+}
+
+// 選んだノードのうち、その値を書いた字まで同じ形で持つ数の状態を引く関数。
+// ノードのタグは、ここで 1 度だけ値ごとに分けて数える (引くたびに分けると、値の多い図で重い)
+export function tagValueStates(model: Pick<GraphModel, 'tagsOf'>, nodes: readonly number[]): (tag: TagChoice) => TagState {
+    const counts = new Map<string, number>();
+    for (const id of nodes) {
+        const held = new Set((model.tagsOf.get(id) ?? []).flatMap(choicesOf).map(tagValueId));
+        for (const value of held) counts.set(value, (counts.get(value) ?? 0) + 1);
     }
-    return rows;
+    return (tag) => stateOf(counts.get(tagValueId(tag)) ?? 0, nodes.length);
+}
+
+// 選んだノードに付いているタグ (キー、値、書いた字の組ごとに 1 行)。ノードは文書の順、タグは書いた順、値は値の順に並べ、同じ組は最初のものだけを残す
+export function attachedTags(model: Pick<GraphModel, 'tagsOf'>, nodes: readonly number[]): TagChoice[] {
+    const rows = new Map<string, TagChoice>();
+    for (const id of [...nodes].sort((a, b) => a - b)) {
+        for (const tag of (model.tagsOf.get(id) ?? []).flatMap(choicesOf)) if (!rows.has(tagValueId(tag))) rows.set(tagValueId(tag), tag);
+    }
+    return [...rows.values()];
 }
 
 // 付けたタグを先頭に置いた新しい並び。同じキーと値は前のものを外し、3 つまで覚える (古いものから落とす)
 export function rememberTag(recent: readonly TagChoice[], tag: TagChoice): TagChoice[] {
-    return [{ key: tag.key, value: tag.value }, ...recent.filter((item) => !sameTag(item, tag))].slice(0, RECENT_LIMIT);
+    return [{ ...tag }, ...recent.filter((item) => !sameTag(item, tag))].slice(0, RECENT_LIMIT);
 }
 
-// 本文に書く形の文字 (#キー か #キー:値)。キーと値は要るときだけ " で囲み、囲みの中の " と \ を逃がす (解析が同じキーと値に読み戻す形)。
-// 行の文字と絞り込みに使う
+// 本文に書く形の文字 (#キー か #キー:値)
+export function tagSource({ key, value, written }: TagChoice): string {
+    if (written !== undefined) return `${formatTag({ key, values: [] })}:${written}`;
+    return formatTag({ key, values: value === null ? [] : [value] });
+}
+
+// 図に描く形の文字。行の文字と通知の文に使う。本文に書く形と違うのは、`[表示](URL)` と書いた値を表示の文字だけにすることと、
+// リンクに見える文字の値を、ほかに囲む字がなければ囲まないこと
 export function tagText(tag: TagChoice): string {
-    return formatTag({ key: tag.key, values: tag.value === null ? [] : [tag.value] });
+    const { key, value, written } = tag;
+    return value === null ? tagSource(tag) : `${formatTag({ key, values: [] })}:${tagValueText(value, written)}`;
 }
 
-// 絞り込み: 行の文字 (囲みと逃がしを含む #キー:値) に、入れた文字 (前後の空白を除く) を大文字と小文字によらず含む行だけ。空なら全部
+// 値の欄に出す字。書いた字があればそれ、リンクに見える文字の値は " で囲んだ字、ほかは囲まない値。
+// 書き換えの側が欄の字として読むと、同じ値に戻る
+export function tagFieldText({ value, written }: TagChoice): string {
+    if (value === null) return '';
+    return written ?? (LOOKS_LIKE_LINK.test(value) ? formatTag({ key: 'k', values: [value] }).slice('#k:'.length) : value);
+}
+
+// 絞り込み: 行の文字か、書いた字のある行では本文に書く形に、入れた文字 (前後の空白を除く) を大文字と小文字によらず含む行だけ。空なら全部
 export function filterTags<T extends TagChoice>(rows: readonly T[], text: string): T[] {
     const needle = text.trim().toLowerCase();
-    return needle === '' ? [...rows] : rows.filter((row) => tagText(row).toLowerCase().includes(needle));
-}
-
-// 入れたキーと値を、書き換えの側と同じ規則で整えた組。キーは前後の空白と先頭の # を 1 つ外し、値は改行を空白にして前後の空白を外す (空なら null)。
-// 書けるキーかは確かめない (書き換えの側が断る)
-export function tagChoiceOf(key: string, value: string | null): TagChoice {
-    const trimmed = key.trim();
-    const text = (value ?? '').replace(LINE_BREAKS, ' ').trim();
-    return { key: trimmed.startsWith('#') ? trimmed.slice(1) : trimmed, value: text === '' ? null : text };
+    if (needle === '') return [...rows];
+    return rows.filter((row) => [tagText(row), ...(row.written === undefined ? [] : [tagSource(row)])].some((shown) => shown.toLowerCase().includes(needle)));
 }

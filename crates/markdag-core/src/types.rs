@@ -57,6 +57,24 @@ pub struct NodeTag {
     /// 原文での印の位置 (`#キー:値` の全体)。同じキーを 1 行に 2 回書いたときは最初のもの
     // 原文 (document.ts:23) で null にならないので Option にしない (規則 2.1、A-046)
     pub at: SourcePosition,
+    /// リンクの付いた値 (values の順)。1 つもなければ JSON から省く
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<TagLink>,
+}
+
+/// タグの値に付いたリンク 1 つ。値を `[表示](URL "題")` と書いたか、値の全部が URL のもの
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagLink {
+    /// values の何番目か
+    pub index: u32,
+    /// 題のリンクの href と同じ形に直した URL
+    pub href: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `[表示](URL)` と書いた値の、書いたとおりの字。URL をそのまま書いた値にはない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
 }
 
 /// タスクの状態 (原文の TaskState)
@@ -480,6 +498,18 @@ pub struct NodeTarget {
     pub ref_text: String,
 }
 
+/// 図に出ているタグの値 1 つ。キーも値も解析の結果のまま。value が None なら、そのキーの値を 1 つも持たないタグだけを指し、
+/// 空の値 (`#k:""`) とは分ける
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagRef {
+    pub key: String,
+    pub value: Option<String>,
+    /// `[表示](URL)` と書いた値の、書いたとおりの字 (TagLink の written)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+}
+
 /// 選んだ線。kind が tree の線は木の親子で、source が親
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -530,15 +560,30 @@ pub enum EditOp {
         key: String,
         value: Option<String>,
         replace_key: Option<String>,
+        /// 直す前のタグの値。あればその値だけを直し、replace_key は見ない
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replace: Option<TagRef>,
+        /// value を、入力欄に打った字として読む (リンクの形ならリンクにする)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        input: bool,
     },
     RemoveTag {
         nodes: Vec<NodeTarget>,
         key: String,
+        /// 外す値。あれば合う値だけを外し、key は見ない
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<TagRef>,
     },
     ToggleTag {
         nodes: Vec<NodeTarget>,
         key: String,
         value: Option<String>,
+        /// キーと値を整えずに比べ、整えずに書く
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        exact: bool,
+        /// 足すときに書く `[表示](URL)` の字
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        written: Option<String>,
     },
     /// タスクの記号の付け外し。タスクにできるノードのうち 1 つでもタスクでないものがあればそれに `[ ] ` を付け、全部タスクなら全部の記号を外す
     ToggleTaskMark {
@@ -700,6 +745,7 @@ pub enum EditReasonCode {
     TooFewSources,
     AllSourcesSkipped,
     TagKeyInvalid,
+    TagNotFound,
     GroupUnknown,
     GroupLabelEmpty,
     ColorInvalid,
@@ -728,6 +774,7 @@ str_enum_impl!(EditReasonCode {
     TooFewSources => "too-few-sources",
     AllSourcesSkipped => "all-sources-skipped",
     TagKeyInvalid => "tag-key-invalid",
+    TagNotFound => "tag-not-found",
     GroupUnknown => "group-unknown",
     GroupLabelEmpty => "group-label-empty",
     ColorInvalid => "color-invalid",
@@ -747,6 +794,18 @@ pub struct EditReason {
     pub code: EditReasonCode,
     pub message: String,
     pub path: Option<String>,
+    /// 断ったのが、markdag キーを足すとリンクか画像が図から消えるためなら、その場所。操作は書き方を直した途中の原文に当てることがあるので、
+    /// 渡された原文での行に直して message を書くために持つ
+    #[serde(skip)]
+    pub(crate) lost: Option<LostLink>,
+}
+
+/// 図から消えるリンクか画像
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LostLink {
+    /// 行の添字
+    pub(crate) line: u32,
+    pub(crate) is_image: bool,
 }
 
 /// edit_source の戻り値。書き換えたら原文の行の差し替えの列 (start の昇順、重ならない) を返し、原文の全体は返さない
@@ -759,6 +818,10 @@ pub enum EditSourceResult {
         select: EditSelection,
         rename: Option<EditRename>,
         notes: Vec<EditNote>,
+        /// 欄の字を読んで決めた、いまノードに付いている値 (replace か input を渡した SetTag だけ。値を空にして、
+        /// 値のないタグの残ったノードがなければ None)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<Box<TagRef>>,
     },
     Unchanged {
         reason: Option<EditReason>,
@@ -1110,6 +1173,9 @@ pub struct GraphModel {
     #[serde(with = "crate::model::util::pairs")]
     pub groups_of: IndexMap<u32, Vec<String>>,
     pub tag_display: TagDisplayMode,
+    /// タグの並ぶ向き (markdag.tags.direction)。LR / TB でない値は入れない。書いていなければ JSON から省く
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_direction: Option<Direction>,
     /// ノードごとのタグ (そのノードに書かれたものだけ、書かれた順)
     #[serde(with = "crate::model::util::pairs")]
     pub tags_of: IndexMap<u32, Vec<NodeTag>>,

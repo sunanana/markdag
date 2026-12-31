@@ -12,6 +12,7 @@ markdag:
             color: "#3B7DD8"
     tags:
         display: always
+        direction: LR
     details:
         display: always
 ---

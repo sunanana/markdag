@@ -1321,6 +1321,9 @@ pub(crate) fn build_model_with_own_groups(
         .get("display")
         .and_then(TagDisplayMode::from_js)
         .unwrap_or(TagDisplayMode::Always);
+    let tag_direction = tag_options_raw
+        .get("direction")
+        .and_then(Direction::from_js);
     let mut tags_of: IndexMap<u32, Vec<NodeTag>> = IndexMap::new();
     for node in nodes {
         tags_of.insert(node.id, node.tags.clone());
@@ -1741,6 +1744,7 @@ pub(crate) fn build_model_with_own_groups(
         groups,
         groups_of,
         tag_display,
+        tag_direction,
         tags_of,
         tag_keys: resolved.keys,
         task_cycle,

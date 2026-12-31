@@ -175,6 +175,7 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
             | 'too-few-sources'
             | 'all-sources-skipped'
             | 'tag-key-invalid'
+            | 'tag-not-found'
             | 'group-unknown'
             | 'group-label-empty'
             | 'color-invalid'
@@ -189,7 +190,7 @@ describe('editSource と inspectNode (GUI 編集の段 2: 書き換えの土台�
         >();
         expectTypeOf<core.EditReason>().toEqualTypeOf<{ code: core.EditReasonCode; message: string; path: string | null }>();
         expectTypeOf<core.EditOutcome>().toEqualTypeOf<
-            | { status: 'edited'; source: string; select: core.EditSelection; rename: core.EditRename; notes: core.EditNote[] }
+            | { status: 'edited'; source: string; select: core.EditSelection; rename: core.EditRename; notes: core.EditNote[]; tag?: core.TagRef }
             | { status: 'unchanged'; reason: core.EditReason | null }
             | { status: 'refused'; reason: core.EditReason }
         >();
@@ -1222,9 +1223,11 @@ describe('editSource の setDetails、setTag、removeTag、toggleTag (GUI 編集
             key: string;
             value: string | null;
             replaceKey: string | null;
+            replace?: core.TagRef;
+            input?: boolean;
         }>();
-        expectTypeOf<Extract<core.EditOp, { kind: 'removeTag' }>>().toEqualTypeOf<{ kind: 'removeTag'; nodes: core.NodeTarget[]; key: string }>();
-        expectTypeOf<Extract<core.EditOp, { kind: 'toggleTag' }>>().toEqualTypeOf<{ kind: 'toggleTag'; nodes: core.NodeTarget[]; key: string; value: string | null }>();
+        expectTypeOf<Extract<core.EditOp, { kind: 'removeTag' }>>().toEqualTypeOf<{ kind: 'removeTag'; nodes: core.NodeTarget[]; key: string; tag?: core.TagRef }>();
+        expectTypeOf<Extract<core.EditOp, { kind: 'toggleTag' }>>().toEqualTypeOf<{ kind: 'toggleTag'; nodes: core.NodeTarget[]; key: string; value: string | null; exact?: boolean; written?: string }>();
     });
 
     describe('詳細を読み、書き換える (B-118、B-121、B-19)', () => {

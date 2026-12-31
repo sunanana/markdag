@@ -232,16 +232,22 @@ fn properties_of(schema: Option<&'static Schema>) -> IndexMap<String, &'static J
 
 /// 原文: ownersOf。そのスキーマより下の階層に書くキーと、その置き場所 (そこからの親のキーの道すじ)。
 /// properties と $ref の先だけをたどり、名前が決まっていないキー (additionalProperties) の下は見ない。
-/// 同じ名前が 2 か所にあれば、先に見つけたほうを取る
+/// 同じ名前が 2 か所にあれば、同じ階層のキーを、その下の階層のキーより先に取る (図の向きの direction を、タグの向きより先に案内する)
 // 規則 2.6 (A-022): 呼び出しをまたいで書き換える既定の引数 into は、最上位の呼び出し側が空の値を作って &mut で渡す
 fn owners_of(schema: &'static Schema, path: &[String], into: &mut IndexMap<String, Vec<String>>) {
-    for (name, sub) in properties_of(Some(schema)) {
-        let JsValue::Object(sub) = sub else {
-            continue;
-        };
-        if !path.is_empty() && !into.contains_key(&name) {
-            into.insert(name.clone(), path.to_vec());
+    let properties: Vec<(String, &'static Schema)> = properties_of(Some(schema))
+        .into_iter()
+        .filter_map(|(name, sub)| match sub {
+            JsValue::Object(sub) => Some((name, sub)),
+            _ => None,
+        })
+        .collect();
+    if !path.is_empty() {
+        for (name, _) in &properties {
+            into.entry(name.clone()).or_insert_with(|| path.to_vec());
         }
+    }
+    for (name, sub) in properties {
         let mut deeper = path.to_vec();
         deeper.push(name);
         owners_of(sub, &deeper, into);
@@ -1300,13 +1306,13 @@ mod tests {
             "unknown_near",
             r###"{"markdag":{"tags":{"displa":true}}}"###,
             None,
-            r###"[{"severity":"warning","code":"option-unknown","message":"markdag.tags のキー「displa」は使えません (display, lint, unknownKey, keys)","at":null,"hint":"もしかして「display」"}]"###,
+            r###"[{"severity":"warning","code":"option-unknown","message":"markdag.tags のキー「displa」は使えません (display, direction, lint, unknownKey, keys)","at":null,"hint":"もしかして「display」"}]"###,
         ),
         (
             "unknown_no_near",
             r###"{"markdag":{"tags":{"zzzzzzzz":1}}}"###,
             None,
-            r###"[{"severity":"warning","code":"option-unknown","message":"markdag.tags のキー「zzzzzzzz」は使えません (display, lint, unknownKey, keys)","at":null,"hint":"tags: の下に display, lint, unknownKey, keys を字下げして書きます"}]"###,
+            r###"[{"severity":"warning","code":"option-unknown","message":"markdag.tags のキー「zzzzzzzz」は使えません (display, direction, lint, unknownKey, keys)","at":null,"hint":"tags: の下に display, direction, lint, unknownKey, keys を字下げして書きます"}]"###,
         ),
         (
             "unknown_markdag_aslist",
@@ -1332,7 +1338,7 @@ mod tests {
             "to_string_under_tags",
             r###"{"markdag":{"tags":{"toString":1}}}"###,
             None,
-            r###"[{"severity":"warning","code":"option-unknown","message":"markdag.tags のキー「toString」は使えません (display, lint, unknownKey, keys)","at":null,"hint":"tags: の下に display, lint, unknownKey, keys を字下げして書きます"}]"###,
+            r###"[{"severity":"warning","code":"option-unknown","message":"markdag.tags のキー「toString」は使えません (display, direction, lint, unknownKey, keys)","at":null,"hint":"tags: の下に display, direction, lint, unknownKey, keys を字下げして書きます"}]"###,
         ),
         (
             "oneof_array_branch",
@@ -1480,7 +1486,7 @@ mod tests {
             Some(
                 "---\nrelation: 1\nmarkdag:\n    tags:\n        displa: true\n    fork:\n        - A --> B\n---\n\n# root",
             ),
-            r###"[{"severity":"warning","code":"option-unknown","message":"frontmatter のキー「relation」は、markdag が読むキー (markdag, title) のどれでもありません","at":{"line":2,"column":1,"length":8},"hint":"もしかして「relations」(markdag の下に書きます)"},{"severity":"warning","code":"option-unknown","message":"markdag.tags のキー「displa」は使えません (display, lint, unknownKey, keys)","at":{"line":5,"column":9,"length":6},"hint":"もしかして「display」"},{"severity":"warning","code":"option-misplaced","message":"markdag のキー「fork」は、markdag.relations の下に書いてください。この位置では無視します","at":{"line":6,"column":5,"length":4},"hint":"relations: の行を作り、その下に字下げして fork: を書きます"}]"###,
+            r###"[{"severity":"warning","code":"option-unknown","message":"frontmatter のキー「relation」は、markdag が読むキー (markdag, title) のどれでもありません","at":{"line":2,"column":1,"length":8},"hint":"もしかして「relations」(markdag の下に書きます)"},{"severity":"warning","code":"option-unknown","message":"markdag.tags のキー「displa」は使えません (display, direction, lint, unknownKey, keys)","at":{"line":5,"column":9,"length":6},"hint":"もしかして「display」"},{"severity":"warning","code":"option-misplaced","message":"markdag のキー「fork」は、markdag.relations の下に書いてください。この位置では無視します","at":{"line":6,"column":5,"length":4},"hint":"relations: の行を作り、その下に字下げして fork: を書きます"}]"###,
         ),
         (
             "at_sorted_missing_last",
@@ -1546,10 +1552,10 @@ mod tests {
                 severity: Severity::Warning,
                 code: "option-unknown".to_string(),
                 message:
-                    "markdag.tags のキー「__proto__」は使えません (display, lint, unknownKey, keys)"
+                    "markdag.tags のキー「__proto__」は使えません (display, direction, lint, unknownKey, keys)"
                         .to_string(),
                 at: None,
-                hint: some("tags: の下に display, lint, unknownKey, keys を字下げして書きます"),
+                hint: some("tags: の下に display, direction, lint, unknownKey, keys を字下げして書きます"),
             }]
         );
         // 最上位は閉じていないので、近い名前がなければ旧実装と同じく何も言わない (旧実装は `in` で飛ばす)

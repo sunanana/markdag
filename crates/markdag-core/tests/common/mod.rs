@@ -95,6 +95,7 @@ pub fn tag(key: &str, line: u32, values: &[&str]) -> NodeTag {
         key: key.to_string(),
         values: values.iter().map(|value| (*value).to_string()).collect(),
         at: at(line),
+        links: Vec::new(),
     }
 }
 

@@ -94,23 +94,27 @@ export function sceneTransform(file: 'sceneConditions' | 'framesConditions', id:
     return scene.expected;
 }
 
-const pages = new Map<InputKey, Promise<string>>();
+const pages = new Map<string, Promise<string>>();
 
-// 今のビルドの dist で文書を単体の HTML にする (CLI の markdag html と同じく parsed と source を渡す)。文書ごとに worker で 1 回
-export function currentPageHtml(document: 'document' | 'documentNoJoin' | 'framesDocument' = 'document'): Promise<string> {
-    let html = pages.get(document);
+// 今のビルドの dist で文書を単体の HTML にする (CLI の markdag html と同じく parsed と source を渡す)。文書ごとに worker で 1 回。
+// 例の値を書き起こした 0.13.0 と同じ配置になるように、文書にタグの向き (題の右に並べる) を足す。isAsWritten なら何も足さない
+export function currentPageHtml(document: 'document' | 'documentNoJoin' | 'framesDocument' = 'document', isAsWritten = false): Promise<string> {
+    const page = `${document}${isAsWritten ? ' (書いたまま)' : ''}`;
+    let html = pages.get(page);
     if (!html) {
         html = (async () => {
             for (const file of Object.values(DIST)) if (!existsSync(file)) throw new Error(`${file} がない (npm run build を先に実行する)`);
             requireInputs(document);
-            const source = readFileSync(INPUTS[document].path, 'utf8');
+            const written = readFileSync(INPUTS[document].path, 'utf8');
+            const at = /^    tags:\n/m.test(written) ? '    tags:\n' : 'markdag:\n';
+            const source = isAsWritten ? written : written.replace(at, at === 'markdag:\n' ? `${at}    tags: { direction: LR }\n` : `${at}        direction: LR\n`);
             const core = (await import(pathToFileURL(DIST.core).href)) as { init(): Promise<void>; parseDocument(source: string): unknown };
             const standalone = (await import(pathToFileURL(DIST.standalone).href)) as { init(): Promise<void>; buildStandaloneHtml(options: Record<string, unknown>): string };
             await core.init();
             await standalone.init();
             return standalone.buildStandaloneHtml({ parsed: core.parseDocument(source), source });
         })();
-        pages.set(document, html);
+        pages.set(page, html);
     }
     return html;
 }

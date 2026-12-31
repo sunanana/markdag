@@ -85,7 +85,8 @@ export interface NodeDiff {
     format?: { from: string; to: string };
     // lines は原文の行、content は描いた文字。format は、描いた文字が同じで飾りやリンク先だけが違うときの、前後の詳細の HTML
     details?: { lines: LineDiff[]; content: ContentDiff; format?: { from: string; to: string } };
-    tags?: Array<{ key: string; status: 'added' | 'removed' | 'changed'; added: string[]; removed: string[] }>;
+    // added と removed は増えた値と消えた値 (表示の文字)。links は、前と後の両方にある値のうちリンクの違うもので、あるときだけ入る
+    tags?: Array<{ key: string; status: 'added' | 'removed' | 'changed'; added: string[]; removed: string[]; links?: TagLinkChange[] }>;
     // null の側はタスクではない
     task?: { from: TaskState | null; to: TaskState | null };
     milestone?: { from: boolean; to: boolean };
@@ -105,7 +106,21 @@ export interface SetChange {
     removed: string[];
 }
 
-export type ChangeKind = 'node-kind' | 'content' | 'format' | 'details' | 'tag' | 'task' | 'milestone' | 'group' | 'ref-id' | 'icon' | 'fold';
+// リンクの移る先。title は、`[表示](URL "題")` の題
+export interface LinkTarget {
+    href: string;
+    title?: string;
+}
+
+// タグの値 1 つのリンクの変化。value は表示の文字。null の側ではリンクが付いていない
+export interface TagLinkChange {
+    value: string;
+    from: LinkTarget | null;
+    to: LinkTarget | null;
+}
+
+// 'tag-link' は、値の増減がなく、値のリンクだけが違う
+export type ChangeKind = 'node-kind' | 'content' | 'format' | 'details' | 'tag' | 'tag-link' | 'task' | 'milestone' | 'group' | 'ref-id' | 'icon' | 'fold';
 
 // 何が変わったかと、それが画面のどこに出るか ('none' は画面に出ない)
 export interface ChangeRef {

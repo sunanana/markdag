@@ -8,9 +8,10 @@
 // 中の項目と行を分け合う外側の項目 (`- 1. a` の行に印を書くと中の項目の印になる) も、同じ前段で、自分だけの行に分ける
 use super::blocks::ParsedSource;
 use super::first_line::{Rewrite, own_line, starts_apart};
-use super::lines::{LinePlan, composed, split_carriage};
+use super::lines::{LinePlan, split_carriage};
 use super::names::heading_body;
 use super::verify::{Expectation, keeps_structure, same_marks};
+use super::with_splices_before;
 use crate::parse::BlockTag;
 use crate::types::{EditSourceResult, LineSplice, NodeKind, OutlineNode};
 
@@ -116,18 +117,5 @@ pub(super) fn with_markable_lines(
     }
     let rewritten: Vec<LineSplice> = plan.splices();
     let text = plan.text();
-    Some(match op(&text) {
-        EditSourceResult::Edited {
-            splices,
-            select,
-            rename,
-            notes,
-        } => EditSourceResult::Edited {
-            splices: composed(source, &rewritten, &splices),
-            select,
-            rename,
-            notes,
-        },
-        other => other,
-    })
+    Some(with_splices_before(source, &rewritten, op(&text)))
 }

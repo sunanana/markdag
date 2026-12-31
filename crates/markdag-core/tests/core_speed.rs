@@ -644,6 +644,8 @@ fn speed_tagging_of_all_the_nodes() {
         key: "z".to_string(),
         value: Some("v".to_string()),
         replace_key: None,
+        replace: None,
+        input: false,
     });
 }
 

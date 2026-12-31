@@ -67,6 +67,7 @@ pub(super) fn add_relation(source: &str, from: &NodeTarget, to: &NodeTarget) -> 
             },
             rename: None,
             notes: drawn.notes,
+            tag: None,
         },
         Err(result) => result,
     }
@@ -124,6 +125,7 @@ pub(super) fn join_into(
         },
         rename: None,
         notes,
+        tag: None,
     }
 }
 
@@ -210,6 +212,7 @@ pub(super) fn join_into_new(source: &str, sources: &[NodeTarget], label: &str) -
         },
         rename: Some(EditRename::Node { node: joined }),
         notes,
+        tag: None,
     }
 }
 

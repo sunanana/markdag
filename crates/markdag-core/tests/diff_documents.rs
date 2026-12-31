@@ -1095,6 +1095,7 @@ fn a_same_named_sibling_is_told_apart_by_every_kind_of_change() {
             ChangeKind::Format => Some(("- *完了*", "- 完了")),
             ChangeKind::Details => Some(("- 完了\n  > 詳細", "- 完了")),
             ChangeKind::Tag => Some(("- 完了 #urgent", "- 完了")),
+            ChangeKind::TagLink => Some(("- 完了 #pr:[PR](u)", "- 完了 #pr:[PR](v)")),
             ChangeKind::Task => Some(("- [x] 完了", "- [ ] 完了")),
             ChangeKind::Milestone => Some(("- **完了**", "1. **完了**")),
             ChangeKind::Group => Some(("- 完了 %ui", "- 完了")),

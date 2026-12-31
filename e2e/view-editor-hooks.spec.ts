@@ -1067,7 +1067,7 @@ const SVGS = { [LOGO_REF]: LOGO_SVG };
 // Task A のタグは owner (ロゴなし)、tool (値 gh に SVG のロゴ gh)、prio (キーに絵文字のロゴ fire)。Deep のタグは owner だけ。Leaf は詳細を持つ。
 // グループ design は SVG のロゴ (gh)、build は絵文字のロゴ (fire)、plain (Task B) はロゴなし。枝の起点は Design と Build。
 // Build から Design へ depends の線がある
-function taggedDoc(tagDisplay: 'always' | 'click' = 'always', branches = true): string {
+function taggedDoc(tagDisplay: 'always' | 'click' = 'always', branches = true, direction: 'TB' | 'LR' = 'TB'): string {
     return [
         '---',
         'markdag:',
@@ -1095,6 +1095,7 @@ function taggedDoc(tagDisplay: 'always' | 'click' = 'always', branches = true): 
         '    details:',
         '        display: click',
         '    tags:',
+        `        direction: ${direction}`,
         `        display: ${tagDisplay}`,
         '        keys:',
         '            tool:',
@@ -1161,13 +1162,15 @@ async function tagLineOf(page: Page, selector: string): Promise<TagLine | null> 
     }, selector);
 }
 
-// edit で分けたタグの並びが、view で描いた (分けない) 並びと同じ文字と中身を持つ。
+// edit で分けたタグの並びが、view で描いた並びと同じ文字と中身を持つ。view の並びは分けないが、
+// タグを縦に並べる図の、ロゴのある行だけは、edit と同じに分ける (isSplit)。
 // 中身は今のタグ 1 つ分と同じで、タグの間は空白 1 つの文字
-function expectSameTags(edit: TagLine | null, view: TagLine | null, children: string[]): void {
+function expectSameTags(edit: TagLine | null, view: TagLine | null, children: string[], isSplit = false): void {
     expect(view).not.toBeNull();
     expect(edit).not.toBeNull();
-    expect(view?.children.filter((child) => child.startsWith('tag:'))).toEqual([]);
     expect(edit?.children).toEqual(children);
+    if (isSplit) return void expect(view).toEqual(edit);
+    expect(view?.children.filter((child) => child.startsWith('tag:'))).toEqual([]);
     expect(edit?.text).toBe(view?.text);
     expect(edit?.parts.join(' ')).toBe(view?.html);
     expect(edit?.icons).toBe(view?.icons);
@@ -1335,14 +1338,18 @@ const sourceOf = (page: Page, root = 'a'): Promise<string | undefined> =>
 const updateDiagram = (page: Page, markdown: string, root = 'a'): Promise<void> =>
     page.evaluate(({ markdown, root }) => void (window as unknown as EditorWindow).diagrams[root]?.update(markdown), { markdown, root });
 
-test.describe('タグを 1 つずつの要素にする (段 10、2.1 の (5)、2.4、2.6、W-6、B-053、B-054、B-26、B-27)', () => {
+for (const direction of ['LR', 'TB'] as const) test.describe(`タグを 1 つずつの要素にする (段 10、2.1 の (5)、2.4、2.6、W-6、B-053、B-054、B-26、B-27。向きは ${direction})`, () => {
+    const tagged = taggedDoc('always', true, direction);
+    const taggedClick = taggedDoc('click', true, direction);
+    // Task A の行にはロゴがある
+    const isSplit = direction === 'TB';
     test('@editor edit: ノードの中のタグが .mdag-tag[data-tag-key] に分かれ、間は空白 1 つの文字で、文字と中身 (ロゴを含む) は閲覧の図と同じ', async ({ page }) => {
         await open(page);
-        await mountView(page, TAGGED, { interaction: 'edit' }, 'a', SVGS);
-        await mountView(page, TAGGED, {}, 'b', SVGS);
+        await mountView(page, tagged, { interaction: 'edit' }, 'a', SVGS);
+        await mountView(page, tagged, {}, 'b', SVGS);
         const view = await tagLineOf(page, `${node('b', TASK_A)} .mdag-tags`);
         expect(view?.icons).toBe(2);
-        expectSameTags(await tagLineOf(page, `${node('a', TASK_A)} .mdag-tags`), view, SPLIT_TASK_A);
+        expectSameTags(await tagLineOf(page, `${node('a', TASK_A)} .mdag-tags`), view, SPLIT_TASK_A, isSplit);
         expectSameTags(await tagLineOf(page, `${node('a', DEEP)} .mdag-tags`), await tagLineOf(page, `${node('b', DEEP)} .mdag-tags`), ['tag:owner']);
 
         // ロゴは、そのタグの要素の中にある (値のロゴは SVG、キーのロゴは絵文字)
@@ -1356,7 +1363,7 @@ test.describe('タグを 1 つずつの要素にする (段 10、2.1 の (5)、2
 
     test('@editor edit: ノードの中のタグのクリックで onTagClick がノード、キー、place node と一緒に呼ばれる。ロゴの上も同じで、ダブルクリックでは 2 回呼ばれる', async ({ page }) => {
         await open(page);
-        await mountView(page, TAGGED, { interaction: 'edit' }, 'a', SVGS);
+        await mountView(page, tagged, { interaction: 'edit' }, 'a', SVGS);
         const tag = (id: number, key: string): string => `${node('a', id)} .mdag-tags .mdag-tag[data-tag-key="${key}"]`;
         await press(page, await spot(page, { on: 'element', selector: tag(TASK_A, 'owner') }));
         await press(page, await spot(page, { on: 'element', selector: `${tag(TASK_A, 'tool')} .mdag-icon` }));
@@ -1383,15 +1390,15 @@ test.describe('タグを 1 つずつの要素にする (段 10、2.1 の (5)、2
 
     test('@editor edit: 吹き出しのタグも .mdag-tag に分かれ (閲覧の吹き出しと同じ文字と中身)、押すと onTagClick が place popover と一緒に呼ばれ、吹き出しは開いたまま', async ({ page }) => {
         await open(page);
-        await mountView(page, TAGGED_CLICK, {}, 'b', SVGS);
+        await mountView(page, taggedClick, {}, 'b', SVGS);
         await openPopover(page, TASK_A, 'b');
-        await mountView(page, TAGGED_CLICK, { interaction: 'edit' }, 'a', SVGS);
+        await mountView(page, taggedClick, { interaction: 'edit' }, 'a', SVGS);
         await openPopover(page, TASK_A, 'a');
         expect(await popoverOpen(page, 'a')).toBe(true);
         expect(await popoverOpen(page, 'b')).toBe(true);
         const view = await tagLineOf(page, '#b .mdag-popover .mdag-popover-tags');
         expect(view?.icons).toBe(2);
-        expectSameTags(await tagLineOf(page, '#a .mdag-popover .mdag-popover-tags'), view, SPLIT_TASK_A);
+        expectSameTags(await tagLineOf(page, '#a .mdag-popover .mdag-popover-tags'), view, SPLIT_TASK_A, isSplit);
 
         const tag = (key: string): string => `#a .mdag-popover .mdag-popover-tags .mdag-tag[data-tag-key="${key}"]`;
         await press(page, await spot(page, { on: 'element', selector: tag('owner') }));
@@ -1409,19 +1416,23 @@ test.describe('タグを 1 つずつの要素にする (段 10、2.1 の (5)、2
         await expect.poll(async () => (await logOf(page, 'tagClick')).at(-1)).toEqual({ root: 'a', hook: 'tagClick', id: DEEP, key: 'owner', place: 'popover' });
     });
 
-    test('@editor 既定と view: タグは分かれず (ロゴのあるタグと吹き出しのタグも)、タグを押しても onTagClick は呼ばれない', async ({ page }) => {
+    test(`@editor 既定と view: ${isSplit ? 'ロゴのある行だけが (ノードの中も吹き出しも) 分かれ' : 'タグは分かれず (ロゴのあるタグと吹き出しのタグも)'}、タグを押しても onTagClick は呼ばれない`, async ({ page }) => {
+        const split = isSplit ? 3 : 0;
         await open(page);
         for (const options of [{}, { interaction: 'view' as const }]) {
-            await mountView(page, TAGGED, options, 'a', SVGS);
+            await mountView(page, tagged, options, 'a', SVGS);
             await expect(page.locator(`${node('a', TASK_A)} .mdag-tags .mdag-icon`)).toHaveCount(2);
-            await expect(page.locator('#a .mdag-tag')).toHaveCount(0);
+            await expect(page.locator(`${node('a', TASK_A)} .mdag-tags .mdag-tag`)).toHaveCount(split);
+            await expect(page.locator('#a .mdag-tag')).toHaveCount(split);
             await press(page, await spot(page, { on: 'element', selector: `${node('a', TASK_A)} .mdag-tags` }));
 
-            await mountView(page, TAGGED_CLICK, options, 'a', SVGS);
+            await mountView(page, taggedClick, options, 'a', SVGS);
             await openPopover(page, TASK_A, 'a');
             expect(await popoverOpen(page, 'a')).toBe(true);
             await expect(page.locator('#a .mdag-popover .mdag-popover-tags .mdag-icon')).toHaveCount(2);
-            await expect(page.locator('#a .mdag-tag')).toHaveCount(0);
+            await expect(page.locator('#a .mdag-popover .mdag-tag')).toHaveCount(split);
+            // 吹き出しに出す文書でも、ノードの行の要素は (見えないまま) ある
+            await expect(page.locator('#a .mdag-tag')).toHaveCount(split * 2);
             await press(page, await spot(page, { on: 'element', selector: '#a .mdag-popover .mdag-popover-tags' }));
         }
         await settle(page);
@@ -1430,8 +1441,8 @@ test.describe('タグを 1 つずつの要素にする (段 10、2.1 の (5)、2
 
     test('@editor interaction を切り替えると、描いてあるノードと開いている吹き出しのタグを作り直し、view に戻すと最初と同じ中身になる', async ({ page }) => {
         await open(page);
-        await mountView(page, TAGGED, {}, 'a', SVGS);
-        await mountView(page, TAGGED_CLICK, {}, 'b', SVGS);
+        await mountView(page, tagged, {}, 'a', SVGS);
+        await mountView(page, taggedClick, {}, 'b', SVGS);
         await openPopover(page, TASK_A, 'b');
         const nodeLine = `${node('a', TASK_A)} .mdag-tags`;
         const popoverLine = '#b .mdag-popover .mdag-popover-tags';
@@ -1442,8 +1453,8 @@ test.describe('タグを 1 つずつの要素にする (段 10、2.1 の (5)、2
         await expect.poll(async () => (await tagLineOf(page, nodeLine))?.children).toEqual(SPLIT_TASK_A);
         await expect.poll(async () => (await tagLineOf(page, popoverLine))?.children).toEqual(SPLIT_TASK_A);
         expect(await popoverOpen(page, 'b')).toBe(true);
-        expectSameTags(await tagLineOf(page, nodeLine), before.node, SPLIT_TASK_A);
-        expectSameTags(await tagLineOf(page, popoverLine), before.popover, SPLIT_TASK_A);
+        expectSameTags(await tagLineOf(page, nodeLine), before.node, SPLIT_TASK_A, isSplit);
+        expectSameTags(await tagLineOf(page, popoverLine), before.popover, SPLIT_TASK_A, isSplit);
 
         await setOptions(page, { interaction: 'view' }, 'a');
         await setOptions(page, { interaction: 'view' }, 'b');
@@ -1451,38 +1462,38 @@ test.describe('タグを 1 つずつの要素にする (段 10、2.1 の (5)、2
         await expect.poll(() => tagLineOf(page, popoverLine)).toEqual(before.popover);
     });
 
-    test('@editor resolveIcon が Promise でロゴがあとから届いても、edit のノードのタグは分かれたままロゴが入る。閲覧の図は分かれない (B-27)', async ({ page }) => {
+    test('@editor resolveIcon が Promise でロゴがあとから届いても、edit のノードのタグは分かれたままロゴが入る。閲覧の図の分かれ方も変わらない (B-27)', async ({ page }) => {
         await open(page);
-        await mountBridged(page, TAGGED, { interaction: 'edit' }, 'a');
-        await mountBridged(page, TAGGED, {}, 'b');
+        await mountBridged(page, tagged, { interaction: 'edit' }, 'a');
+        await mountBridged(page, tagged, {}, 'b');
         expect(await pendingRefs(page)).toEqual([`a:${LOGO_REF}`, `b:${LOGO_REF}`]);
         const line = (root: string): string => `${node(root, TASK_A)} .mdag-tags`;
         // 届く前: 値のロゴ (SVG) はまだなく、キーのロゴ (絵文字) だけ
         expect((await tagLineOf(page, line('b')))?.icons).toBe(1);
-        expectSameTags(await tagLineOf(page, line('a')), await tagLineOf(page, line('b')), SPLIT_TASK_A);
+        expectSameTags(await tagLineOf(page, line('a')), await tagLineOf(page, line('b')), SPLIT_TASK_A, isSplit);
 
         expect(await resolvePending(page, LOGO_SVG)).toBe(2);
         await expect(page.locator(`${line('a')} > .mdag-tag[data-tag-key="tool"] .mdag-icon[data-icon="gh"] svg`)).toHaveCount(1);
         await expect(page.locator(`${line('b')} .mdag-icon[data-icon="gh"] svg`)).toHaveCount(1);
         expect((await tagLineOf(page, line('b')))?.icons).toBe(2);
-        expectSameTags(await tagLineOf(page, line('a')), await tagLineOf(page, line('b')), SPLIT_TASK_A);
+        expectSameTags(await tagLineOf(page, line('a')), await tagLineOf(page, line('b')), SPLIT_TASK_A, isSplit);
     });
 
     test('@editor resolveIcon が Promise で、吹き出しを開いているあいだにロゴが届いても、edit の吹き出しのタグは分かれたままロゴが入る (B-27)', async ({ page }) => {
         await open(page);
-        await mountBridged(page, TAGGED_CLICK, { interaction: 'edit' }, 'a');
-        await mountBridged(page, TAGGED_CLICK, {}, 'b');
+        await mountBridged(page, taggedClick, { interaction: 'edit' }, 'a');
+        await mountBridged(page, taggedClick, {}, 'b');
         await openPopover(page, TASK_A, 'a');
         await openPopover(page, TASK_A, 'b');
         const line = (root: string): string => `#${root} .mdag-popover .mdag-popover-tags`;
-        expectSameTags(await tagLineOf(page, line('a')), await tagLineOf(page, line('b')), SPLIT_TASK_A);
+        expectSameTags(await tagLineOf(page, line('a')), await tagLineOf(page, line('b')), SPLIT_TASK_A, isSplit);
 
         expect(await resolvePending(page, LOGO_SVG)).toBe(2);
         await expect(page.locator(`${line('a')} > .mdag-tag[data-tag-key="tool"] .mdag-icon[data-icon="gh"] svg`)).toHaveCount(1);
         await expect(page.locator(`${line('b')} .mdag-icon[data-icon="gh"] svg`)).toHaveCount(1);
         expect(await popoverOpen(page, 'a')).toBe(true);
         expect(await popoverOpen(page, 'b')).toBe(true);
-        expectSameTags(await tagLineOf(page, line('a')), await tagLineOf(page, line('b')), SPLIT_TASK_A);
+        expectSameTags(await tagLineOf(page, line('a')), await tagLineOf(page, line('b')), SPLIT_TASK_A, isSplit);
     });
 });
 

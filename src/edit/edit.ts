@@ -24,6 +24,15 @@ export interface EdgeTarget {
     aggregate?: string;
 }
 
+// 図に出ているタグの値 1 つ。キーも値も解析の結果 (NodeTag) のまま渡す。value が null なら、そのキーの値を 1 つも持たないタグだけを指し
+// (`#k #k:a` と書いたノードは値 a を持つので当たらない)、空の値 ('') とは分ける。
+// written は、`[表示](URL)` と書いた値の、書いたとおりの字 (TagLink の written)。value が null のときに渡すと、どのタグにも当たらない
+export interface TagRef {
+    key: string;
+    value: string | null;
+    written?: string;
+}
+
 export type EditOp =
     | { kind: 'addChild'; parent: NodeTarget; label: string }
     | { kind: 'addSibling'; node: NodeTarget; label: string }
@@ -32,9 +41,17 @@ export type EditOp =
     | { kind: 'deleteNodes'; nodes: NodeTarget[] }
     | { kind: 'moveNode'; node: NodeTarget; parent: NodeTarget }
     | { kind: 'setDetails'; node: NodeTarget; text: string }
-    | { kind: 'setTag'; nodes: NodeTarget[]; key: string; value: string | null; replaceKey: string | null }
-    | { kind: 'removeTag'; nodes: NodeTarget[]; key: string }
-    | { kind: 'toggleTag'; nodes: NodeTarget[]; key: string; value: string | null }
+    // value は文字の値。input が true なら入力欄に打った字として読み、全体が `[表示](URL)` ならリンクにする。
+    // replace (直す前の値) を渡すと、その値だけを直して同じタグのほかの値を残し、replaceKey は見ない。持たないノードがあれば tag-not-found で断る
+    // (表、コード、画像のノードが混ざっていれば、先に block-node で断る)。
+    // 直した値がもう付いていれば、直す前の値を外すだけにする。値を空にするとき、直す前の値が空の字で、同じキーにほかの値があれば
+    // 何も変えない (`#k:"",a`。外すには removeTag の tag を使う)。空の字だけの `#k:""` なら `#k` になる
+    | { kind: 'setTag'; nodes: NodeTarget[]; key: string; value: string | null; replaceKey: string | null; replace?: TagRef; input?: boolean }
+    // tag を渡すと、その値だけを外し、key は見ない。そのキーの値が行に 1 つも残らなければ、値のない #key も外す。値を持たないノードの行は書き直さない
+    | { kind: 'removeTag'; nodes: NodeTarget[]; key: string; tag?: TagRef }
+    // value は表示の文字。exact が true なら、キーと値を整えずに (先頭の # と前後の空白を外さずに) 比べて書く。
+    // written は、足すときに書く `[表示](URL)` の字 (表示が value と違えば使わない)
+    | { kind: 'toggleTag'; nodes: NodeTarget[]; key: string; value: string | null; exact?: boolean; written?: string }
     // タスクの記号の付け外し。タスクにできるノード (見出しと項目) のうち 1 つでもタスクでないものがあればそれに `[ ] ` を付け、全部タスクなら全部の記号を外す
     | { kind: 'toggleTaskMark'; nodes: NodeTarget[] }
     | { kind: 'addToGroup'; group: string; nodes: NodeTarget[] }
@@ -101,6 +118,7 @@ export type EditReasonCode =
     | 'too-few-sources'
     | 'all-sources-skipped'
     | 'tag-key-invalid'
+    | 'tag-not-found'
     | 'group-unknown'
     | 'group-label-empty'
     | 'color-invalid'
@@ -120,9 +138,11 @@ export interface EditReason {
     path: string | null;
 }
 
-// editSource の戻り値。edited の source は書き換えたあとの原文の全体
+// editSource の戻り値。edited の source は書き換えたあとの原文の全体。tag は、replace か input を渡した setTag のあとに
+// ノードに付いている値。値を空にして、そのキーの値がなく #key だけになったノードが 1 つでもあれば value は null で、
+// ほかのノードには別の値が残っていることがある。そういうノードがなければ欄がない
 export type EditOutcome =
-    | { status: 'edited'; source: string; select: EditSelection; rename: EditRename; notes: EditNote[] }
+    | { status: 'edited'; source: string; select: EditSelection; rename: EditRename; notes: EditNote[]; tag?: TagRef }
     | { status: 'unchanged'; reason: EditReason | null }
     | { status: 'refused'; reason: EditReason };
 
@@ -160,7 +180,7 @@ interface LineSplice {
 }
 
 type EditSourceResult =
-    | { status: 'edited'; splices: LineSplice[]; select: EditSelection; rename: EditRename; notes: EditNote[] }
+    | { status: 'edited'; splices: LineSplice[]; select: EditSelection; rename: EditRename; notes: EditNote[]; tag?: TagRef }
     | { status: 'unchanged'; reason: EditReason | null }
     | { status: 'refused'; reason: EditReason };
 
@@ -169,8 +189,8 @@ export function editSource(source: string, op: EditOp): EditOutcome {
     const [bom, text] = splitBom(source);
     const result = callJson<EditSourceResult>('edit_source', { source: text, op });
     if (result.status !== 'edited') return result;
-    const { splices, select, rename, notes } = result;
-    return { status: 'edited', source: bom + spliced(text, splices), select, rename, notes };
+    const { splices, status, ...rest } = result;
+    return { status, source: bom + spliced(text, splices), ...rest };
 }
 
 // ノードの種類、名前の入力の初めの値、詳細の原文と、そのノードにできる操作。

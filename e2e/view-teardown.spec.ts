@@ -879,7 +879,7 @@ test.describe('知らせの途中の片付け', () => {
             { source: SOURCE, other: OTHER },
         );
         expect(seen).toEqual({
-            drawn: { viewports: 1, root: '別の計画', tag: { class: 'app markdag markdag-dark', 'data-details': 'hover', 'data-tags': 'always', id: 'host', style: 'height: 480px;' } },
+            drawn: { viewports: 1, root: '別の計画', tag: { class: 'app markdag markdag-dark', 'data-details': 'hover', 'data-tag-direction': 'TB', 'data-tags': 'always', id: 'host', style: 'height: 480px;' } },
             log: [],
             silent: { diagnostics: 0, toggled: false },
             nodes: 4,

@@ -95,6 +95,7 @@ pub(super) fn group_nodes(source: &str, targets: &[NodeTarget]) -> EditSourceRes
         select: EditSelection::Group { id: group.clone() },
         rename: Some(EditRename::Group { id: group }),
         notes: marking.notes(&before),
+        tag: None,
     }
 }
 
@@ -125,6 +126,7 @@ pub(super) fn define_group(source: &str) -> EditSourceResult {
         select: EditSelection::Group { id: group.clone() },
         rename: Some(EditRename::Group { id: group }),
         notes: marking.notes(&before),
+        tag: None,
     }
 }
 
@@ -171,6 +173,7 @@ pub(super) fn add_to_group(source: &str, group: &str, targets: &[NodeTarget]) ->
         select: EditSelection::Nodes { nodes: selected },
         rename: None,
         notes: Vec::new(),
+        tag: None,
     }
 }
 
@@ -315,11 +318,13 @@ pub(super) fn set_group_direction(
             select,
             rename,
             notes: _,
+            tag,
         } => EditSourceResult::Edited {
             splices: composed(source, &marking.plan.splices(), &splices),
             select,
             rename,
             notes: marking.notes(&before),
+            tag,
         },
         other => other,
     }
@@ -386,6 +391,7 @@ fn remove_group_direction(
         },
         rename: None,
         notes: Vec::new(),
+        tag: None,
     }
 }
 
@@ -438,6 +444,7 @@ pub(super) fn ungroup(source: &str, group: &str) -> EditSourceResult {
         select: EditSelection::Empty,
         rename: None,
         notes: Vec::new(),
+        tag: None,
     }
 }
 
@@ -495,6 +502,7 @@ fn set_field(
         },
         rename: None,
         notes: Vec::new(),
+        tag: None,
     }
 }
 

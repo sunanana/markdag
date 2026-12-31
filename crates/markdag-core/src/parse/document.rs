@@ -18,10 +18,13 @@ use super::bom::split_bom;
 use super::fences::{FenceLine, Fences};
 use super::html::{icon_of, task_icons};
 use super::icon_marks::{ICON_ATTRIBUTE, IconMark};
+use super::last_mark::last_mark;
 use super::leaves::Leaf;
+use super::linked_marks::linked_marks;
 use super::outline::{
     BlockTag, ContentPart, LineMarks, OutlineTree, UnusedMark, Wrapper, WrittenHead, build_outline,
 };
+use super::tag_links::{LinkValue, url_href};
 use super::task::task_mark_of;
 use crate::model::locator::{FRONTMATTER_CLOSE, FRONTMATTER_OPEN, SaphyrInput};
 use crate::model::util::{
@@ -29,7 +32,8 @@ use crate::model::util::{
     js_to_string, js_trim, js_trim_end, scalar_value, to_u32,
 };
 use crate::types::{
-    LineRange, NodeTag, OutlineNode, ParsedDocument, SourcePosition, TaskIcons, TaskInfo, TaskState,
+    LineRange, NodeTag, OutlineNode, ParsedDocument, SourcePosition, TagLink, TaskIcons, TaskInfo,
+    TaskState,
 };
 
 // ==== 本番の前半: 前処理と注釈 (document.ts:89-176) と frontmatter (document.ts:272-277) ====
@@ -60,20 +64,28 @@ static ITEM_MARKERS_ONLY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[ \t]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)*(?:[-*+]|[0-9]+[.)])$")
         .expect("固定の正規表現")
 });
+/// " の囲みの中の 1 字 (逃がした字は `\` と組で 1 つ)
+pub(super) const QUOTED_UNIT: &str = r#"(?:[^"\\]|\\.)"#;
+
+/// タグのキー (囲みも含む) に一致する正規表現
+pub(super) fn tag_key_pattern() -> String {
+    format!(r#"(?:[\p{{L}}\p{{N}}_-]+|"{QUOTED_UNIT}+")"#)
+}
+
 // 行末の印。`%名前` はグループ、`#キー` と `#キー:値` はタグ、`$名前` は id。
 // タグのキーは " で囲めば文字、数字、_、- の外の字も書ける (`#"s.a"`。空の囲み `#""` は印にしない)。値は , で並べ、
 // 1 つずつ " で囲めば空白や , を含められる (`#owner:alice,"山田 太郎"`)。囲みの中は \ と次の 1 字を組にして読み
 // (閉じの " の直前の \" は逃がした字なので、その囲みは閉じていない)、閉じていない囲みや、囲みの直後に : か , の外の字が続く形は印にしない。
 // 囲まない値は空の値 (`a,,b`) を許し、: のあとに 1 字もない形 (`#k:`) は印にしない。
+// 値を `[表示](URL)` と書いた印は、ここでは読まない (linked_marks が先に読む)。
 // 規則 2.4: \p{L} と \p{N} はそのまま (regex の Unicode の表。node 22 の Unicode 16.0 と全コードポイントで一致を確かめた)、
 // 囲まない値の `[^\s",]` の \s は JS_WHITESPACE (全角空白で値が切れる挙動を守る)
 static TRAILING_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    let quoted_unit = r#"(?:[^"\\]|\\.)"#;
-    let quoted_value = format!(r#""{quoted_unit}*""#);
+    let quoted_value = format!(r#""{QUOTED_UNIT}*""#);
     let plain_value = format!(r#"[^{}",]+"#, js_whitespace_class());
     let value = format!("(?:{quoted_value}|{plain_value})");
     let values = format!("(?:{value}(?:,{value}?)*|(?:,{value}?)+)");
-    let key = format!(r#"(?:[\p{{L}}\p{{N}}_-]+|"{quoted_unit}+")"#);
+    let key = tag_key_pattern();
     Regex::new(&format!(
         r#"[ \t]+(%[\p{{L}}\p{{N}}_-]+|#{key}(?::{values})?|\$[A-Za-z][A-Za-z0-9_-]*)[ \t]*$"#
     ))
@@ -113,24 +125,27 @@ fn without_first_char(text: &str) -> &str {
 /// 原文: parseTag (" で囲んだキーと、囲んだ値の並びは 2026-10-04 に足した)
 /// `#キー:値` のトークンをタグにする。キーは " で囲めば、囲みの外の最初の : までがキー。値は , で区切って複数にし、
 /// " で囲んだ値は中の , で区切らずそのまま 1 つの値にする (囲んだ空の値も 1 つの値)。囲まない空の値は除く。
-/// 囲みの中の \" は "、\\ は \ で、ほかの \ はただの字。TRAILING_TOKEN が渡さない形 (閉じていない囲み) は、囲みを行の終わりまでとして読む
-pub(crate) fn parse_tag(token: &str, at: SourcePosition) -> NodeTag {
+/// 囲みの中の \" は "、\\ は \ で、ほかの \ はただの字。TRAILING_TOKEN が渡さない形 (閉じていない囲み) は、囲みを行の終わりまでとして読む。
+/// links は、行を読んだときに決まった、リンクの形の値 (TrailingMark の links)
+pub(crate) fn parse_tag(token: &str, links: &[LinkValue], at: SourcePosition) -> NodeTag {
     let body = without_first_char(token);
-    let (key, values) = match body.strip_prefix('"') {
+    let (key, raw) = match body.strip_prefix('"') {
         Some(quoted) => {
             let (key, rest) = unquote(quoted);
-            (key, rest.strip_prefix(':').map(tag_values))
+            (key, rest.strip_prefix(':'))
         }
         // 規則 2.2: indexOf は find。見つからなければ値なし
         None => match body.split_once(':') {
-            Some((key, raw)) => (key.to_string(), Some(tag_values(raw))),
+            Some((key, raw)) => (key.to_string(), Some(raw)),
             None => (body.to_string(), None),
         },
     };
+    let (values, links) = tag_values(token, raw.unwrap_or_default(), links);
     NodeTag {
         key,
-        values: values.unwrap_or_default(),
+        values,
         at,
+        links,
     }
 }
 
@@ -155,34 +170,88 @@ fn unquote(text: &str) -> (String, &str) {
     (content, "")
 }
 
-// タグの : のあとの値の並び。囲んだ値は閉じの " のあとの , まで (その間の字は TRAILING_TOKEN が渡さない)
-fn tag_values(raw: &str) -> Vec<String> {
+/// 全部が 1 つの " の囲みなら、その中身
+pub(crate) fn quoted_content(text: &str) -> Option<String> {
+    let inner = text.strip_prefix('"')?;
+    let (content, rest) = unquote(inner);
+    // 閉じていない囲みも残りが空なので、もう 1 字足して閉じていたかを見る
+    let closed = rest.is_empty() && unquote(&format!("{inner}x")).1 == "x";
+    closed.then_some(content)
+}
+
+// タグの : のあと (raw。token の終わりまで) の値の並びと、リンクの付いた値。囲んだ値は閉じの " のあとの , まで
+// (その間の字は TRAILING_TOKEN が渡さない)
+fn tag_values(token: &str, raw: &str, written: &[LinkValue]) -> (Vec<String>, Vec<TagLink>) {
     let mut values: Vec<String> = Vec::new();
+    let mut links: Vec<TagLink> = Vec::new();
+    let mut written = written.iter().peekable();
     let mut rest = raw;
     loop {
-        if let Some(quoted) = rest.strip_prefix('"') {
-            let (value, after) = unquote(quoted);
-            values.push(value);
-            match after.split_once(',') {
-                Some((_, next)) => rest = next,
-                None => break,
-            }
+        let start = token.len() - rest.len();
+        let after = if let Some(link) = written.next_if(|link| link.range.start == start) {
+            links.push(TagLink {
+                index: to_u32(values.len()),
+                href: link.href.clone(),
+                title: link.title.clone(),
+                written: token.get(link.range.clone()).map(str::to_string),
+            });
+            values.push(link.text.clone());
+            token.get(link.range.end..).unwrap_or_default()
         } else {
-            // 規則 2.2: split(',') のあと空を除く
-            let (value, next) = match rest.split_once(',') {
-                Some((value, next)) => (value, Some(next)),
-                None => (rest, None),
+            let (value, after) = match rest.strip_prefix('"') {
+                Some(quoted) => {
+                    let (value, after) = unquote(quoted);
+                    (Some(value), after)
+                }
+                // 規則 2.2: split(',') のあと空を除く
+                None => {
+                    let (value, after) = rest.split_at(rest.find(',').unwrap_or(rest.len()));
+                    (
+                        Some(value.to_string()).filter(|value| !value.is_empty()),
+                        after,
+                    )
+                }
             };
-            if !value.is_empty() {
-                values.push(value.to_string());
+            if let Some(value) = value {
+                links.extend(url_link(&value).map(|link| TagLink {
+                    index: to_u32(values.len()),
+                    ..link
+                }));
+                values.push(value);
             }
-            match next {
-                Some(next) => rest = next,
-                None => break,
-            }
+            after
+        };
+        match after.split_once(',') {
+            Some((_, next)) => rest = next,
+            None => break,
         }
     }
-    values
+    (values, links)
+}
+
+/// 値の全部が URL なら、そのリンク (index は 0)
+pub(crate) fn url_link(value: &str) -> Option<TagLink> {
+    Some(TagLink {
+        index: 0,
+        href: url_href(value)?,
+        title: None,
+        written: None,
+    })
+}
+
+/// text の全部が、値として `[表示](URL)` の形に読まれるなら、その表示の文字とリンク (index は 0)
+pub(crate) fn written_link(text: &str) -> Option<(String, TagLink)> {
+    let line = format!(" #k:{text}");
+    let [mark]: [TrailingMark; 1] = trailing_marks(&line).try_into().ok()?;
+    let nowhere = SourcePosition {
+        line: 0,
+        column: 0,
+        length: 0,
+    };
+    let NodeTag { values, links, .. } = parse_tag(line.get(mark.token)?, &mark.links, nowhere);
+    let ([value], [link]): ([String; 1], [TagLink; 1]) =
+        (values.try_into().ok()?, links.try_into().ok()?);
+    (link.written.as_deref() == Some(text)).then_some((value, link))
 }
 
 /// 原文: mergeTags
@@ -204,7 +273,16 @@ pub(crate) fn merge_tags(tags: Vec<NodeTag>) -> Vec<NodeTag> {
     for (tag, target) in tags.into_iter().zip(targets) {
         // 規則 2.3 (台帳の mergeTags の行): 最初の同じ key に extend、なければ写しを push
         match merged.get_mut(target) {
-            Some(known) => known.values.extend(tag.values),
+            Some(known) => {
+                let before = to_u32(known.values.len());
+                known
+                    .links
+                    .extend(tag.links.into_iter().map(|link| TagLink {
+                        index: link.index + before,
+                        ..link
+                    }));
+                known.values.extend(tag.values);
+            }
             None => merged.push(tag),
         }
     }
@@ -270,7 +348,7 @@ pub(super) fn strip_annotations(source: &str) -> StripAnnotationsResult {
                         column: to_u32(chars + 1),
                         length: to_u32(token.chars().count()),
                     };
-                    annotation.tags.push(parse_tag(token, at));
+                    annotation.tags.push(parse_tag(token, &mark.links, at));
                 }
                 _ => annotation.ref_id = Some(name.to_string()),
             }
@@ -318,6 +396,8 @@ pub(crate) struct TrailingMark {
     pub(crate) start: usize,
     /// 印の字 (`%` `#` `$`) から印の終わりまで
     pub(crate) token: std::ops::Range<usize>,
+    /// 値のうち、`[表示](URL)` と書いたもの (書かれた順)。位置は token の始まりから数える
+    pub(crate) links: Vec<LinkValue>,
 }
 
 /// strip_annotations が印を読む行 (行頭に空白のない ATX の見出しと、リストの項目) か。行は行末の \r を除いたもの
@@ -328,13 +408,33 @@ pub(crate) fn is_mark_line(line: &str) -> bool {
 /// 行の末尾から取れる印を、文書の順に返す。数字だけの名前 (Issue #123、%50 など。" で囲んだキー `#"123"` は印) と、
 /// 2 つ目の $id の所で止まる。strip_annotations が印を読むのと、書き換えの層が、1 行目の本文と印の並びを分けるのと、
 /// 名前が印に化けるかを見るのに使う。
+/// `[表示](URL)` と書いた値が 1 つでもあれば、行末まで印だけで読めるいちばん左から読み、なければ行末から 1 つずつ取る。
 /// 印を読む行か (is_mark_line) と markdag キーの有無は見ない。行は行末の \r を除いたもの
 pub(crate) fn trailing_marks(line: &str) -> Vec<TrailingMark> {
+    let linked = marks_until_stop(line, linked_marks(line).into_iter().rev());
+    if linked.iter().any(|mark| !mark.links.is_empty()) {
+        return linked;
+    }
+    let mut rest = line;
+    marks_until_stop(
+        line,
+        std::iter::from_fn(|| {
+            let mark = last_mark(rest, &TRAILING_TOKEN)?;
+            rest = js_slice(rest, 0, mark.start);
+            Some(mark)
+        }),
+    )
+}
+
+// 行の後ろから並べた印を、数字だけの名前か 2 つ目の $id の手前まで取り、文書の順にしたもの
+fn marks_until_stop(
+    line: &str,
+    from_last: impl Iterator<Item = TrailingMark>,
+) -> Vec<TrailingMark> {
     let mut marks: Vec<TrailingMark> = Vec::new();
     let mut has_ref_id = false;
-    let mut rest = line;
-    while let Some(mark) = crate::parse::last_mark::last_mark(rest, &TRAILING_TOKEN) {
-        let token = js_slice(rest, mark.token.start, mark.token.end);
+    for mark in from_last {
+        let token = js_slice(line, mark.token.start, mark.token.end);
         let is_ref_id = token.starts_with('$');
         let name = without_first_char(token)
             .split(':')
@@ -344,7 +444,6 @@ pub(crate) fn trailing_marks(line: &str) -> Vec<TrailingMark> {
             break;
         }
         has_ref_id |= is_ref_id;
-        rest = js_slice(rest, 0, mark.start);
         marks.push(mark);
     }
     marks.reverse();
@@ -3364,6 +3463,7 @@ mod tests {
                 column,
                 length,
             },
+            links: Vec::new(),
         }
     }
 
@@ -3451,7 +3551,7 @@ mod tests {
         ];
         for (token, key, values) in cases {
             assert_eq!(
-                parse_tag(token, at.clone()),
+                parse_tag(token, &[], at.clone()),
                 tag(key, values, 1, 2, 3),
                 "{token:?}"
             );
@@ -3463,6 +3563,7 @@ mod tests {
         let merged = merge_tags(vec![
             parse_tag(
                 "#k:a",
+                &[],
                 SourcePosition {
                     line: 1,
                     column: 1,
@@ -3471,6 +3572,7 @@ mod tests {
             ),
             parse_tag(
                 "#j",
+                &[],
                 SourcePosition {
                     line: 1,
                     column: 6,
@@ -3479,6 +3581,7 @@ mod tests {
             ),
             parse_tag(
                 "#k:b,c",
+                &[],
                 SourcePosition {
                     line: 1,
                     column: 9,
@@ -3487,6 +3590,7 @@ mod tests {
             ),
             parse_tag(
                 "#k",
+                &[],
                 SourcePosition {
                     line: 1,
                     column: 16,

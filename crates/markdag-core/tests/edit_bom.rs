@@ -59,6 +59,7 @@ fn outcome(source: &str, op: &EditOp) -> Outcome {
             select,
             rename,
             notes,
+            tag: _,
         } => Outcome::Edited(Edited {
             text: applied(source, &splices),
             select: match &select {

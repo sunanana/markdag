@@ -257,7 +257,7 @@ test.describe('作業中と中止の状態', () => {
                 onChange: (next) => target.changes.push(next),
                 onDiagnostic: (diagnostic) => target.notes.push(diagnostic),
             });
-        }, STATES);
+        }, STATES.replace('markdag:\n', 'markdag:\n    tags: { direction: LR }\n'));
         const node = (id: number) => page.locator(`#a .mdag-node[data-id="${id}"]`);
         await expect(node(2)).toHaveAttribute('data-task', 'doing');
         await expect(node(3)).toHaveAttribute('data-task', 'done');
@@ -653,25 +653,29 @@ test.describe('グループの印とタグ', () => {
         }, markdown);
     }
 
-    const ALL_TAGS = { '2': '#owner:alice,bob #urgent', '3': '#owner:"山田 太郎" #secret:yes', '8': '#owner:alice,carol' };
+    // タグを縦に並べる図 (何も書かないとき) では、タグの間が改行になる
+    const DIRECTIONS = [{ name: '何も書かない', between: '\n' }, { name: 'LR', between: ' ' }] as const;
+    const directed = (markdown: string, name: string): string => (name !== 'LR' ? markdown : markdown.includes('    tags:\n') ? markdown.replace('    tags:\n', '    tags:\n        direction: LR\n') : markdown.replace('markdag:\n', 'markdag:\n    tags:\n        direction: LR\n'));
+    const allTags = (between: string) => ({ '2': `#owner:alice,bob${between}#urgent`, '3': `#owner:"山田 太郎"${between}#secret:yes`, '8': '#owner:alice,carol' });
 
-    test('色のないグループとタグは、ノードの中に書いたとおりの文字で出す', async ({ page }) => {
-        const { groups, tags } = await labelsOf(page, TAGGED);
+    for (const { name, between } of DIRECTIONS) test(`色のないグループとタグは、ノードの中に書いたとおりの文字で出す (向きは${name})`, async ({ page }) => {
+        const { groups, tags } = await labelsOf(page, directed(TAGGED, name));
         // グループの文字ラベルは、配下にも継承するので全部のノードに出る (ルートを除く)
         expect(groups).toEqual({ '2': '%QA', '3': '%QA', '4': '%QA', '5': '%QA', '6': '%QA', '7': '%QA', '8': '%QA' });
-        expect(tags).toEqual(ALL_TAGS);
+        expect(tags).toEqual(allTags(between));
     });
 
     const withTagMode = (mode: string): string => TAGGED.replace('markdag:\n', `markdag:\n    tags:\n        display: ${mode}\n`);
 
-    test('markdag.tags.display は、タグの出し方をまとめて決める (グループの文字はいつも出る)', async ({ page }) => {
+    for (const { name, between } of DIRECTIONS) test(`markdag.tags.display は、タグの出し方をまとめて決める (グループの文字はいつも出る。向きは${name})`, async ({ page }) => {
+        const shownIn = async (mode: string) => (await labelsOf(page, directed(withTagMode(mode), name))).tags;
         // always だけがノードの中に出す。hover と click は詳細と同じ吹き出しに入れるので、ノードの中には出さない
-        expect((await labelsOf(page, withTagMode('always'))).tags).toEqual(ALL_TAGS);
-        expect((await labelsOf(page, withTagMode('never'))).tags).toEqual({});
-        expect((await labelsOf(page, withTagMode('click'))).tags).toEqual({});
-        expect((await labelsOf(page, withTagMode('hover'))).tags).toEqual({});
+        expect(await shownIn('always')).toEqual(allTags(between));
+        expect(await shownIn('never')).toEqual({});
+        expect(await shownIn('click')).toEqual({});
+        expect(await shownIn('hover')).toEqual({});
         // グループの文字は、どの見せ方でも出る
-        expect(Object.keys((await labelsOf(page, withTagMode('never'))).groups)).toHaveLength(7);
+        expect(Object.keys((await labelsOf(page, directed(withTagMode('never'), name))).groups)).toHaveLength(7);
     });
 
     test('hover と click のタグは、詳細と同じ印と吹き出しに出る (タグだけのノードにも印が出る)', async ({ page }) => {
@@ -690,9 +694,9 @@ test.describe('グループの印とタグ', () => {
         await expect(page.locator('#a .mdag-node[data-id="4"] .mdag-note-mark')).toBeHidden();
     });
 
-    test('詳細をノードの中に開く文書では、吹き出しを使わないのでタグもノードの中に出る', async ({ page }) => {
-        const open = withTagMode('hover').replace('markdag:\n', 'markdag:\n    details:\n        display: always\n');
-        expect((await labelsOf(page, open)).tags).toEqual(ALL_TAGS);
+    for (const { name, between } of DIRECTIONS) test(`詳細をノードの中に開く文書では、吹き出しを使わないのでタグもノードの中に出る (向きは${name})`, async ({ page }) => {
+        const open = directed(withTagMode('hover'), name).replace('markdag:\n', 'markdag:\n    details:\n        display: always\n');
+        expect((await labelsOf(page, open)).tags).toEqual(allTags(between));
         await expect(page.locator('#a .mdag-note-mark').first()).toBeHidden();
     });
 });

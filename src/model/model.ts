@@ -119,6 +119,8 @@ export interface GraphModel {
     groupsOf: Map<number, string[]>;
     // タグの見せ方 (frontmatter の markdag.tags.display)。指定がなければ always
     tagDisplay: TagDisplayMode;
+    // タグの並ぶ向き (frontmatter の markdag.tags.direction)。TB は題の下に縦、LR は題の右に横。指定がなければ TB
+    tagDirection: Direction;
     // ノードごとのタグ (そのノードに書かれたものだけ、書かれた順。配下には継承しない)
     tagsOf: Map<number, NodeTag[]>;
     // キーごとの解決済みの定義 (frontmatter の markdag.tags.keys と markdag.types)。定義のないキーは入らない
@@ -154,8 +156,10 @@ export interface ModelOptions {
 type HookSpecEntry = { kind: 'module'; exports: Array<[string, boolean]> } | { kind: 'invalid' };
 
 // 境界の build_model が返すモデル。Map は配列の組、フックは関数を持たない宣言と設定
-interface RawGraphModel extends Omit<GraphModel, 'groupsOf' | 'tagsOf' | 'hooks' | 'icons' | 'editor'> {
+interface RawGraphModel extends Omit<GraphModel, 'groupsOf' | 'tagDirection' | 'tagsOf' | 'hooks' | 'icons' | 'editor'> {
     groupsOf: Array<[number, string[]]>;
+    // LR と TB のどちらかを書いた文書にだけある
+    tagDirection?: Direction;
     tagsOf: Array<[number, NodeTag[]]>;
     hooks: {
         declared: Array<{ ref: string; exports: string[] }>;
@@ -235,6 +239,7 @@ function graphModelOf(raw: RawGraphModel, hookRefs: Record<string, unknown> | nu
         groups: raw.groups,
         groupsOf: new Map(raw.groupsOf),
         tagDisplay: raw.tagDisplay,
+        tagDirection: raw.tagDirection ?? 'TB',
         tagsOf: new Map(raw.tagsOf),
         tagKeys: raw.tagKeys,
         taskCycle: raw.taskCycle,
@@ -287,6 +292,7 @@ export function emptyModel(): GraphModel {
         groups: [],
         groupsOf: new Map(),
         tagDisplay: 'always',
+        tagDirection: 'TB',
         tagsOf: new Map(),
         tagKeys: [],
         taskCycle: [...DEFAULT_TASK_CYCLE],

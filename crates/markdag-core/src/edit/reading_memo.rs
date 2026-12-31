@@ -331,6 +331,7 @@ mod tests {
             &EditOp::RemoveTag {
                 nodes: vec![target(2, "a")],
                 key: "担当".to_string(),
+                tag: None,
             },
         );
         assert!(matches!(unchanged, EditSourceResult::Unchanged { .. }));

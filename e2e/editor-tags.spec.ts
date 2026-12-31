@@ -39,13 +39,14 @@ const EDIT = ['mode: edit'];
 const SWITCH_EDIT = ['mode: switch', 'default: edit'];
 const VIEW = ['mode: view'];
 
-// markdag.editor を書いた文書。markdag の行は markdag の下の字下げ (4 桁) から、editor の行は markdag.editor の下の字下げ (8 桁) からの相対で書く
-function docWith(editor: string[], body: string[], markdag: string[] = []): string {
-    return ['---', 'markdag:', ...markdag.map((line) => `    ${line}`), '    editor:', ...editor.map((line) => `        ${line}`), '---', '', ...body].join('\n');
+// markdag.editor を書いた文書。editor と tags の行は、それぞれのキーの下の字下げ (8 桁) からの相対で書く。
+// タグは題の右に並べる (題の下に積むと図の大きさが変わり、押すノードが凡例の下に入る)
+function docWith(editor: string[], body: string[], tags: string[] = []): string {
+    return ['---', 'markdag:', '    tags:', '        direction: LR', ...tags.map((line) => `        ${line}`), '    editor:', ...editor.map((line) => `        ${line}`), '---', '', ...body].join('\n');
 }
 
 // markdag.tags.keys に、文書で使っていないキー status (multiple なし) だけを定義する
-const KEYS = ['tags:', '    keys:', '        status:', '            type: string'];
+const KEYS = ['keys:', '    status:', '        type: string'];
 
 // ノードは Root 1、Design 2、Task A 3、Task B 4、Task C 5、Build 6、Leaf 7。図は左から右へ広がり、同じ親の子は縦に並ぶ。
 // owner と prio と team は定義のないキー (複数の値を持てる)。Leaf は Task A と同じ team:core と owner:alice を持つ
@@ -139,7 +140,7 @@ const C_RECENT_3 = docLines(A_LINE, B_LINE, '- Task C #urgent #owner:carol #prio
 const C_RECENT_4 = docLines(A_LINE, B_LINE, '- Task C #urgent #owner:carol #prio:high #team:core');
 
 // prio を multiple なしで定義した文書 (同じキーの別の値は置き換える)。ノードは Root 1、Design 2、Task A 3、Task B 4、Task C 5、Build 6、Leaf 7
-const PRIO_KEYS = ['tags:', '    keys:', '        prio:', '            type: string'];
+const PRIO_KEYS = ['keys:', '    prio:', '        type: string'];
 const keyedDoc = (a: string, b: string): string => docWith(EDIT, designBody([a, b, C_LINE], '- Leaf'), PRIO_KEYS);
 const DOC_KEYS = keyedDoc('- Task A #prio:high #owner:alice', '- Task B #prio:low #owner:bob,carol');
 // Task A に prio:low を付けると、prio は複数の値を持てないので置き換える
@@ -150,7 +151,7 @@ const KEYS_2 = keyedDoc('- Task A #prio:low #owner:alice,bob', '- Task B #prio:l
 const KEYS_3 = keyedDoc('- Task A #prio:low #owner:alice,bob', '- Task B #prio:low #owner:carol');
 
 // タグを吹き出しに出す文書 (markdag.tags.display: click)
-const DOC_POPOVER = docWith(EDIT, designBody([A_LINE, B_LINE, C_LINE]), ['tags:', '    display: click']);
+const DOC_POPOVER = docWith(EDIT, designBody([A_LINE, B_LINE, C_LINE]), ['display: click']);
 
 // 本文の Leaf だけを変えた文書 (外からの差し替えに使う)
 const DOC_OTHER = docWith(EDIT, designBody([A_LINE, B_LINE, C_LINE], '- Leaf 2'), KEYS);

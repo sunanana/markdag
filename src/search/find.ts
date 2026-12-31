@@ -3,7 +3,7 @@
 // 詳細とタグを探すかどうかは見せ方の切り替えで変わるので、覚えずに探すたびに聞く。
 // 畳まれているか、移る先のノード、閉じた枝の中の件数も、木の形と一致だけから決める。
 import { groupTextOf, type GraphModel } from '../model/model';
-import { formatTag } from '../model/tags';
+import { tagLabel } from '../model/tags';
 import type { ParsedDocument } from '../parse/document';
 import type { ShownPlaces } from '../view/search-port';
 import { runsOf, type RunNode } from './runs';
@@ -65,7 +65,7 @@ export function corpusOf(parsed: ParsedDocument, model: GraphModel, read: ReadHt
             title: labelText(name.map((run) => run.text).join(' ')) || (node.refId === null ? '名前のないノード' : `$${node.refId}`),
             name: name.map((run) => foldedRun(run.text, run.pre)),
             details: node.details === null ? [] : runsOf(read(node.details), 'all').map((run) => foldedRun(run.text, run.pre)),
-            tags: tags.length === 0 ? null : foldedRun(tags.map(formatTag).join(' ')),
+            tags: tags.length === 0 ? null : foldedRun(tags.map((tag) => tagLabel(tag).text).join(' ')),
             groups: groupText === '' ? null : foldedRun(groupText),
         };
     });

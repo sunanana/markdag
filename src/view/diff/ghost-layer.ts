@@ -6,8 +6,9 @@ import type { NodeTag } from '../../parse/document';
 import { wrapEmoji } from '../emoji';
 import { groupBands, groupLabels } from '../group-parts';
 import { redrawIconMark } from '../icon-mark';
-import { nodeIconRefs, tagLineContent, type IconRenderContext } from '../icons';
+import { nodeIconRefs, type IconRenderContext } from '../icons';
 import { placeAfter } from '../svg';
+import { arrangeContent, contentParts, fillTagLine } from '../tag-line';
 import { planWithout, type Ghost, type GhostPlan } from './ghosts';
 import { staticContent } from './static-content';
 
@@ -22,6 +23,8 @@ export interface GhostLayerOptions {
     icons: IconRenderContext;
     // 要素を作ったときに、詳細とタグの見せ方の印を付ける
     applyModes: (ghost: Ghost, element: HTMLElement) => void;
+    // タグを題の下に縦に並べる図か。残像も、今の図の向きで並べる
+    stacksTags: boolean;
     // 箱の大きさの監視を始める、やめる
     observe: (box: HTMLElement) => void;
     unobserve: (box: HTMLElement) => void;
@@ -115,10 +118,9 @@ export class GhostLayer {
     // 遅れて届いた ref のロゴを使う残像を、今の絵で描き直す
     redrawLogo(ref: string): void {
         for (const ghost of this.plan.ghosts.values()) {
-            const element = this.elementOf(ghost.id);
-            if (!element || ghost.kind === 'moved' || !nodeIconRefs(ghost.node, this.tagsOf(ghost), this.options.model).has(ref)) continue;
-            const content = element.querySelector<HTMLElement>('.mdag-content');
-            if (content) this.drawLogos(content);
+            const { element, box } = this.elements.get(ghost.id) ?? {};
+            if (!element || !box || ghost.kind === 'moved' || !nodeIconRefs(ghost.node, this.tagsOf(ghost), this.options.model).has(ref)) continue;
+            for (const content of contentParts(box)) this.drawLogos(content);
             const line = element.querySelector<HTMLElement>('.mdag-tags');
             if (line) this.fillTags(line, ghost);
         }
@@ -176,6 +178,7 @@ export class GhostLayer {
         line.className = 'mdag-tags';
         this.fillTags(line, ghost);
         box.append(line);
+        arrangeContent(box, this.options.stacksTags);
     }
 
     private tagsOf({ node }: Ghost): NodeTag[] {
@@ -183,9 +186,9 @@ export class GhostLayer {
     }
 
     private fillTags(line: HTMLElement, ghost: Ghost): void {
-        const content = tagLineContent(this.tagsOf(ghost), this.options.model.tagKeys, this.options.icons);
-        if ('html' in content) line.innerHTML = content.html;
-        else line.textContent = content.text;
+        fillTagLine(line, this.tagsOf(ghost), this.options.model.tagKeys, this.options.icons, { isStacked: this.options.stacksTags, isEditing: false });
+        // 本文のリンクと同じく、行き先を外して残す
+        for (const link of line.querySelectorAll('a')) for (const name of ['href', 'title']) link.removeAttribute(name);
         wrapEmoji(line);
     }
 

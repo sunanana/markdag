@@ -8,6 +8,7 @@ import { boundsOf, type Rect } from '../layout/layout';
 import { spaceFrom, type ClientSpace } from '../view/client-space';
 import { focusedIn, isFocusNowhere, keyTargetIn, targetIn } from '../view/focus';
 import { searchPortOf, type SearchMarks, type SearchPort } from '../view/search-port';
+import { contentParts, wholeContentOf, type Measurable } from '../view/tag-line';
 import type { MarkdagView, ViewTransform } from '../view/view';
 import { SearchBar } from './bar';
 import { ancestorsOf, corpusOf, insideCounts, memberOf, type Corpus, type GroupHit, type Hit, type HitKey, type NodeHit } from './find';
@@ -74,6 +75,8 @@ export function paintTargetsOf(state: SearchState, port: SearchPort): PaintTarge
 type PaintRoot = Pick<PaintTarget, 'root' | 'scope'>;
 
 const contentOf = (port: SearchPort, id: number): Element | null => port.elementOf(id)?.querySelector('.mdag-content') ?? null;
+// 図の側が吹き出しを置くときに測るものと同じ
+const wholeOf = (port: SearchPort, id: number): Measurable | null => wholeContentOf(contentOf(port, id)?.parentElement ?? undefined);
 
 const rootsIn = (parent: Element, selector: string): PaintRoot[] => [...parent.querySelectorAll(selector)].map((root) => ({ root, scope: 'all' }));
 
@@ -83,8 +86,8 @@ function nodeRoots({ settings }: SearchState, port: SearchPort, { id }: NodeHit)
     if (!content || !box) return [];
     const places = port.places(id);
     return [
-        { root: content, scope: 'name' },
-        ...(settings.details && places.details === 'node' ? rootsIn(content, '.mdag-details') : []),
+        ...contentParts(box).map((root): PaintRoot => ({ root, scope: 'name' })),
+        ...(settings.details && places.details === 'node' ? contentParts(box).flatMap((part) => rootsIn(part, '.mdag-details')) : []),
         ...rootsIn(box, ':scope > .mdag-labels'),
         ...(places.tags === 'node' ? rootsIn(box, ':scope > .mdag-tags') : []),
     ];
@@ -706,7 +709,7 @@ class FigureSearch implements DiagramSearch {
     }
 
     // 図の領域の左上からの、図の要素の中の px の矩形
-    private rectOf(measured: Element | Range): Rect {
+    private rectOf(measured: Measurable): Rect {
         return this.space().rect(measured.getBoundingClientRect());
     }
 
@@ -805,7 +808,7 @@ class FigureSearch implements DiagramSearch {
 
     // 名前のすぐ下に置いたときの吹き出しの矩形 (図の側の置き方と同じ式)
     private popoverBelow(id: number, popover: HTMLElement): (Rect & { name: Rect }) | null {
-        const content = contentOf(this.port, id);
+        const content = wholeOf(this.port, id);
         if (!content) return null;
         const scale = this.popoverScale();
         const name = this.rectOf(content);
@@ -821,7 +824,7 @@ class FigureSearch implements DiagramSearch {
         const id = this.port.popover()?.id;
         if (id === undefined) return;
         const box = this.port.settledRect(id);
-        const content = contentOf(this.port, id);
+        const content = wholeOf(this.port, id);
         if (!box || !content) return;
         element.style.maxHeight = '';
         element.removeAttribute('data-search-tall');

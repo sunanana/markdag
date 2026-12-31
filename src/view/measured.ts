@@ -1,6 +1,7 @@
 // 線をつなぐ高さと、線がよける場所を決めるために、描いたあとの DOM から読む値。
 // 題の 1 行目の場所 (ノードの箱の中) と、枠のラベルの幅。読むだけで、箱の中身は変えない
 import type { MeasuredTitle } from '../layout/layout';
+import { contentParts, stackedLineOf } from './tag-line';
 
 export interface TitleTarget {
     id: number;
@@ -31,8 +32,8 @@ interface FirstLine {
     isTall: boolean;
 }
 
-// 文字の矩形と置き換え要素の矩形を、先頭から順に。詳細に着いたらやめる。段落などの箱は、幅が詳細の幅になるので数えない
-function rectsInOrder(root: Element, untilDetails: boolean): Array<{ rect: DOMRect; isReplaced: boolean }> {
+// 文字の矩形と置き換え要素の矩形を、先頭から順に。until に当たる要素に着いたらやめる。段落などの箱は、幅が詳細の幅になるので数えない
+function rectsInOrder(roots: readonly Element[], until: (element: Element) => boolean): Array<{ rect: DOMRect; isReplaced: boolean }> {
     const found: Array<{ rect: DOMRect; isReplaced: boolean }> = [];
     const visit = (parent: Element): boolean => {
         for (const child of parent.childNodes) {
@@ -42,20 +43,20 @@ function rectsInOrder(root: Element, untilDetails: boolean): Array<{ rect: DOMRe
                 range.selectNodeContents(child);
                 for (const rect of range.getClientRects()) found.push({ rect, isReplaced: false });
             } else if (child instanceof Element) {
-                if (untilDetails && child.classList.contains('mdag-details')) return false;
+                if (until(child)) return false;
                 if (child.matches(REPLACED)) found.push({ rect: child.getBoundingClientRect(), isReplaced: true });
                 else if (!visit(child)) return false;
             }
         }
         return true;
     };
-    visit(root);
+    roots.every(visit);
     return found.filter(({ rect }) => rect.width > 0 && rect.height > 0);
 }
 
 // 1 行目に並ぶものを 1 つの矩形にまとめる。行より高いものがあれば、行をその高さまで広げてから続ける。rowHeight が Infinity なら、先頭の字の高さを行とみなす
-function firstLineOf(root: Element, rowHeight: number, untilDetails: boolean): FirstLine | null {
-    const rects = rectsInOrder(root, untilDetails);
+function firstLineOf(roots: readonly Element[], rowHeight: number, until: (element: Element) => boolean): FirstLine | null {
+    const rects = rectsInOrder(roots, until);
     const [first] = rects;
     if (!first) return null;
     const line = { top: first.rect.top, bottom: first.rect.top + Math.min(first.rect.height, rowHeight), right: first.rect.right, isTall: false };
@@ -85,9 +86,13 @@ export function rowHeightOf(element: Element): number | null {
 }
 
 function titleOf({ box, open, isMoving }: TitleTarget, usualRow: () => number | null): MeasuredTitle | null {
-    const content = box.querySelector(':scope > .mdag-content');
-    if (!(content instanceof HTMLElement) || box.offsetWidth === 0) return null;
-    if (!open && box.offsetHeight === ROW_HEIGHT && usualRow() === ROW_HEIGHT) return null;
+    const whole = box.querySelector(':scope > .mdag-content');
+    if (!(whole instanceof HTMLElement) || box.offsetWidth === 0) return null;
+    // 題の下に縦に並べたタグの行。題が 1 行なら、行の上の端が題の行の高さになる
+    const line = stackedLineOf(box);
+    const content = (line === null && !whole.hasChildNodes() ? contentParts(box)[1] : null) ?? whole;
+    const isOneRow = line === null ? box.offsetHeight === ROW_HEIGHT : line.offsetTop === ROW_HEIGHT && content.hasChildNodes();
+    if (!open && isOneRow && usualRow() === ROW_HEIGHT) return null;
     const row = rowHeightOf(content);
     // 字の矩形は動きの途中の場所を返すので、動きの入らない箱の場所から決める
     if (isMoving) return { middle: toHalf(content.offsetTop + (row ?? ROW_HEIGHT) / 2), right: toHalf(box.offsetWidth), open };
@@ -96,22 +101,24 @@ function titleOf({ box, open, isMoving }: TitleTarget, usualRow: () => number | 
     // 図の拡大と縮小の分。字の矩形は画面の px で返るので、図の px に戻す
     const scale = bounds.width / box.offsetWidth;
     if (!(scale > 0)) return null;
-    const details = content.querySelector('.mdag-details');
-    const title = firstLineOf(content, (row ?? Infinity) * scale, true);
+    // タグの行が題の下に見えている箱では、続きは題ではない
+    const title = firstLineOf(line === null ? contentParts(box) : [content], (row ?? Infinity) * scale, (element) => element === line || element.classList.contains('mdag-details'));
+    // 題がないとき、代わりに 1 行目になるもの
+    const stand = title === null ? (line ?? box.querySelector('.mdag-details')) : null;
     let middle = (content.getBoundingClientRect().top - bounds.top) / scale + (row ?? ROW_HEIGHT) / 2;
     if (title && (title.isTall || row === null)) {
         // 大きさの決まった枠で切り取った画像の矩形は、見えない所まで含む。箱の外は数えない
         const [top, bottom] = [Math.max(title.top, bounds.top), Math.min(title.bottom, bounds.bottom)];
         middle = ((top + bottom) / 2 - bounds.top) / scale;
     }
-    if (title === null && details) {
-        const padding = parseFloat(getComputedStyle(details).paddingTop);
-        middle = (details.getBoundingClientRect().top - bounds.top) / scale + padding + (rowHeightOf(details) ?? ROW_HEIGHT) / 2;
+    if (stand) {
+        const padding = parseFloat(getComputedStyle(stand).paddingTop);
+        middle = (stand.getBoundingClientRect().top - bounds.top) / scale + padding + (rowHeightOf(stand) ?? ROW_HEIGHT) / 2;
     }
     if (!open) return { middle: toHalf(middle), right: toHalf(box.offsetWidth), open };
 
-    const line = title ?? (details && firstLineOf(details, (rowHeightOf(details) ?? Infinity) * scale, false));
-    let right = line ? (line.right - bounds.left) / scale : box.offsetWidth;
+    const first = title ?? (stand && firstLineOf([stand], (rowHeightOf(stand) ?? Infinity) * scale, () => false));
+    let right = first ? (first.right - bounds.left) / scale : box.offsetWidth;
     for (const part of box.querySelectorAll(BESIDE_TITLE)) {
         const rect = part.getBoundingClientRect();
         const [top, bottom] = [(rect.top - bounds.top) / scale, (rect.bottom - bounds.top) / scale];

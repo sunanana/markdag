@@ -357,9 +357,11 @@ test.describe('検索', () => {
         expect(await read(' data-diff-only', true)).toEqual(plain);
     });
 
-    test('乱数で作った 300 組: 図の文字のまとまりが、差分のあるなしで同じになる', async ({ page }) => {
+    // タグを縦に並べる図では、タグの行が題の下に入る。消えたタグだけの行もそこに出るので、差分のあるなしで、まとまりの並びは変わる。
+    // 消えたコードが題のすぐあとに出ると、そこにあった改行 (描かれない) は続きの側に付く。中身は変わらないので、前後の空白を除いて、並びによらずに比べる
+    for (const direction of ['LR', 'TB'] as const) test(`乱数で作った 300 組: 図の文字のまとまりが、差分のあるなしで同じになる (タグの向きは ${direction})`, async ({ page }) => {
         const found = await page.evaluate(
-            async ([head]) => {
+            async ([head, direction]) => {
                 const { lab } = window as unknown as ComboPage;
                 const { runsOf } = await import('/src/search/runs.ts' as string);
                 const PIECES = ['設計', '画面', '一覧', 'api', '**太い 字**', '`符号`', '[先](x)', '==強調==', '🚀', '1.', 'a-b', '<br>', '~~消す~~'];
@@ -373,10 +375,11 @@ test.describe('検索', () => {
                 const pick = <T>(list: readonly T[]): T => list[random(list.length)] as T;
                 const words = (): string => Array.from({ length: 1 + random(4) }, () => pick(PIECES)).join(' ');
                 const item = (tail: string): string => `- 項目 ${words()} ${Array.from({ length: random(5) }, () => pick(TAGS)).filter((tag, index, all) => all.indexOf(tag) === index).join(' ')} ${tail}\n${random(2) ? pick(BLOCKS) : ''}`;
+                const inOrder = (runs: string[]): string[] => (direction === 'LR' ? runs : runs.map((run) => run.split('|').map((text) => text.trim()).join('|')).sort());
                 const read = (): string[] =>
                     [...document.querySelectorAll('.mdag-nodes > .mdag-node')].map((node) =>
-                        [...node.querySelectorAll('.mdag-content, .mdag-details, .mdag-labels, .mdag-tags')]
-                            .flatMap((root) => (runsOf(root, root.matches('.mdag-content') ? 'name' : 'all', true) as Array<{ text: string; pieces: Array<{ node: Node; start: number; length: number }> }>).map((run) => `${run.text}|${run.pieces.map(({ node, start, length }) => (node.nodeValue ?? '').slice(start, start + length)).join('')}`))
+                        inOrder([...node.querySelectorAll('.mdag-content, .mdag-details, .mdag-labels, .mdag-tags')]
+                            .flatMap((root) => (runsOf(root, root.matches('.mdag-content') ? 'name' : 'all', true) as Array<{ text: string; pieces: Array<{ node: Node; start: number; length: number }> }>).map((run) => `${run.text}|${run.pieces.map(({ node, start, length }) => (node.nodeValue ?? '').slice(start, start + length)).join('')}`)))
                             .join('\n'),
                     );
                 const wrong: string[] = [];
@@ -396,7 +399,7 @@ test.describe('検索', () => {
                 return { wrong, marks };
             },
             // グループの名前を文字で出すのは、色のないグループだけ
-            [HEAD.replace('RELATIONS', '').replace(/, color: "[^"]*"/g, '')],
+            [HEAD.replace('RELATIONS', `    tags: { direction: ${direction} }\n`).replace(/, color: "[^"]*"/g, ''), direction],
         );
         expect(found.wrong.slice(0, 1), `${found.wrong.length} 件`).toEqual([]);
         expect(found.marks).toBeGreaterThan(300);

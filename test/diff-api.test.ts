@@ -12,12 +12,14 @@ import type {
     DiffVisibility,
     DocumentDiff,
     KeyedChanges,
+    LinkTarget,
     NodeDiff,
     NodeRef,
     Place,
     RelationChange,
     RelationRef,
     RemovedNode,
+    TagLinkChange,
     ValueChange,
     VisibleDiff,
 } from '../src/core';
@@ -55,7 +57,7 @@ markdag:
 - **区切り**
 - 消える
 - 動く話
-- 残る
+- 残る #z:[a](u "題")
 
 ## B <!-- markdag: fold --> $b
 
@@ -105,7 +107,7 @@ markdag:
   > 後の行 :own:
 - グループ %api $new
 - 区切り
-- 残る
+- 残る #z:[a](v)
 
 ## B $b
 
@@ -358,6 +360,9 @@ describe('型に書いた欄と、実際に返る欄が同じ', () => {
     const diffOf = (): DocumentDiff => diffDocuments(FULL_BASE, FULL_NEXT);
     const DIFF: FieldsOf<DocumentDiff> = { nodes: true, removed: true, relations: true, frontmatter: true, definitions: true, external: true, diagnostics: true, matches: true, summary: true, sourceChanged: true, limited: true };
     const NODE: FieldsOf<NodeDiff> = { id: true, baseId: true, line: true, label: true, kind: true, counted: true, status: true, match: true, changes: true, nodeKind: true, content: true, format: true, details: true, tags: true, task: true, milestone: true, groups: true, refId: true, icons: true, fold: true, move: true };
+    const TAG: FieldsOf<NonNullable<NodeDiff['tags']>[number]> = { key: true, status: true, added: true, removed: true, links: true };
+    const TAG_LINK: FieldsOf<TagLinkChange> = { value: true, from: true, to: true };
+    const TARGET: FieldsOf<LinkTarget> = { href: true, title: true };
     const REMOVED: FieldsOf<RemovedNode> = { baseId: true, line: true, label: true, kind: true, counted: true, at: true };
     const PLACE: FieldsOf<Place> = { parent: true, after: true };
     const REF: FieldsOf<NodeRef> = { side: true, id: true, label: true };
@@ -365,7 +370,7 @@ describe('型に書いた欄と、実際に返る欄が同じ', () => {
     const LINE_CHANGE: FieldsOf<RelationChange> = { index: true, source: true, target: true, from: true, to: true };
     const VALUE: FieldsOf<ValueChange> = { path: true, from: true, to: true };
     const KEYED: FieldsOf<KeyedChanges> = { added: true, removed: true, changed: true };
-    const KINDS: Record<ChangeKind, true> = { 'node-kind': true, content: true, format: true, details: true, tag: true, task: true, milestone: true, group: true, 'ref-id': true, icon: true, fold: true };
+    const KINDS: Record<ChangeKind, true> = { 'node-kind': true, content: true, format: true, details: true, tag: true, 'tag-link': true, task: true, milestone: true, group: true, 'ref-id': true, icon: true, fold: true };
     const PARTS: { [K in ContentPart['kind']]: FieldsOf<PartOf<K>> } = {
         text: { kind: true, op: true, text: true },
         break: { kind: true, op: true },
@@ -415,7 +420,11 @@ describe('型に書いた欄と、実際に返る欄が同じ', () => {
         expect(one('details')).toEqual(['content', 'format', 'lines']);
         expect(one('groups')).toEqual(['effective', 'own']);
         expect(one('move')).toEqual(['from', 'kind', 'to']);
-        expect(found(present(diff.nodes.map(({ tags }) => tags)).flat())).toEqual(['added', 'key', 'removed', 'status']);
+        const tags = present(diff.nodes.map((node) => node.tags)).flat();
+        const links = tags.flatMap((tag) => tag.links ?? []);
+        expect(found(tags)).toEqual(names(TAG));
+        expect(found(links)).toEqual(names(TAG_LINK));
+        expect(found(present(links.flatMap(({ from, to }) => [from, to])))).toEqual(names(TARGET));
         expect(found(present(diff.nodes.map(({ icons }) => icons)).flat())).toEqual(['added', 'redefined', 'removed', 'surface']);
         // タスクでない側と $id のない側は null、マイルストーンは真偽
         expect(diff.nodes.find(({ task }) => task)?.task).toEqual({ from: 'todo', to: 'done' });

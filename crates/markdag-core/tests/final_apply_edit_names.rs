@@ -202,6 +202,7 @@ fn node_tag(key: &str, values: &[&str]) -> NodeTag {
             column: 1,
             length: 1,
         },
+        links: Vec::new(),
     }
 }
 

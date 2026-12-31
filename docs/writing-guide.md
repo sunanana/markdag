@@ -84,7 +84,7 @@ Nodes are headings and list items, and the tables, code blocks and images writte
 | Notation | Where | Meaning |
 | --- | --- | --- |
 | `%name` | End of the first line of a heading or list item | Puts the node and all its descendants in group `name` |
-| `#key:value`, `#key` | End of the first line of a heading or list item | A tag on this node only: a key with a value, several values (`#key:a,b`), a value with spaces (`#key:"a b"`), a key in quotes (`#"api.version":2`), or no value (`#key`). Shown in the node as written, with quotes only where they are needed |
+| `#key:value`, `#key` | End of the first line of a heading or list item | A tag on this node only: a key with a value, several values (`#key:a,b`), a value with spaces (`#key:"a b"`), a link (`#key:[text](URL)`, see "Links in tags" below), a key in quotes (`#"api.version":2`), or no value (`#key`). Shown in the node as written, with quotes only where they are needed, and a link as its text |
 | `$name` | End of the first line of a heading or list item | An id for the node, referenced as `$name` |
 | `> ...` | A blockquote inside a list item, from its second line on (also after its children), or right under a heading | Details of the node, shown on click or hover instead of inside the node. With `details.display: always` they are shown inside the node, at the position where they are written (content written after the blockquote comes after it) |
 | `**...**` | The whole first line is one bold span | Marks the node as a milestone |
@@ -97,7 +97,7 @@ Rules:
 - Only the first line of a node is scanned, and a mark at its end is read whatever the line looks like (`- <div> $note` has the id `note`). A mark on the second line of a list item stays as text.
 - Marks at the end of a setext heading (text underlined with `===` or `---`) or of a heading indented by 1 to 3 spaces are not read, and stay in the name. To put marks on a heading, write it in the usual form: `## Design %g`.
 - Group names and tag keys are letters, digits, `_` and `-` in any script (`%開発`, `#担当:山田` work). A tag key with other characters is written in double quotes (below). `$name` is `$` + an ASCII letter + ASCII letters, digits, `_`, `-`. `$日本` is not an id.
-- A tag value runs to the next space. `,` separates values (`#owner:alice,bob`). A value in `"…"` may contain spaces and `,` and is one value (`#owner:"山田 太郎"`), and quoted and unquoted values can be listed together (`#owner:alice,"山田 太郎"` has the values `alice` and `山田 太郎`). `#key:` with nothing after the colon stays as text. The same key written twice on one line joins the values.
+- A tag value runs to the next space, except inside quotes and inside `[text](URL)`. `,` separates values (`#owner:alice,bob`). A value in `"…"` may contain spaces and `,` and is one value (`#owner:"山田 太郎"`), and quoted and unquoted values can be listed together (`#owner:alice,"山田 太郎"` has the values `alice` and `山田 太郎`). `#key:` with nothing after the colon stays as text. The same key written twice on one line joins the values.
 - A tag key in `"…"` can hold any character: `#"api.version"`, `#"a b"`, `#"123"` (a key made only of digits). Inside the quotes, spaces, `:`, `,`, `%`, `#` and `$` are ordinary characters, and the first `:` after the closing quote starts the value: `#"a:b":c` is the key `a:b` with the value `c`, and `#"api.version":"x y"` quotes both. `#"owner"` and `#owner` are the same key. `#""` is not a tag.
 - Inside quotes, in a key or a value, write `\"` for a `"` and `\\` for a `\`: `#note:"say \"hi\""` has the value `say "hi"`, and `#"a\"b"` the key `a"b`. Any other `\` is an ordinary character. Outside quotes `\` is not an escape: `#path:a\b` has the value `a\b`.
 - A quote that is not closed (`#"a`, `#key:"a`), or text right after a closing quote (`#"a"b`), is not a tag: the text stays in the name.
@@ -120,8 +120,31 @@ Rules:
 - A milestone needs the entire first line in one bold span. `**Release** prep` and `**a** and **b**` are not milestones. Blank lines in the list and lines below the name make no difference.
 - An item of a numbered list is never a milestone: `1. **Design**` is drawn as bold text without the mark.
 - A group is inherited by all descendants. There is no notation for putting a parent only in a group. A tag is not inherited: it belongs to the node it is written on.
-- A group with no entry in `markdag.groups` is shown as a text label (`%name`) without a color. A tag needs no definition; it is shown as written (`#owner:alice`, `#urgent`) next to the node text, unless the document changes `markdag.tags.display`.
+- A group with no entry in `markdag.groups` is shown as a text label (`%name`) without a color. A tag needs no definition; it is shown as written (`#owner:alice`, `#urgent`) below the name, one tag on each line, unless the document changes `markdag.tags.display` or `markdag.tags.direction`.
 - Tag values are checked only for keys defined in `markdag.tags.keys` (see `types` and `tags` in section 4). Without a definition, any value is accepted.
+
+Links in tags (`#key:[text](URL)`):
+
+| Written | Shown | Link |
+| --- | --- | --- |
+| `#tagid:[1281@mbp](ter://tagid/1281)` | `#tagid:1281@mbp` | `1281@mbp` goes to `ter://tagid/1281` |
+| `#pr:[PR 12](https://example.com/12)` | `#pr:PR 12` | `PR 12` goes to `https://example.com/12` |
+| `#pr:https://example.com/12` | `#pr:https://example.com/12` | The whole URL |
+| `#tagid:ter://tagid/1281` | `#tagid:ter://tagid/1281` | The whole URL |
+| `#owner:[alice](https://a.b/x),bob` | `#owner:alice,bob` | `alice` goes to `https://a.b/x`. `bob` is text |
+| `#tagid:46@sub1`, `#note:todo:fix`, `#at:2026-12-30T17:45` | As written | None |
+
+- `[text](URL)` is read the way a link in a name is: parentheses in the URL, `\` escapes, a URL in `<…>` and a title (`[PR 12](https://example.com/12 "Merged")`) work. Spaces and `,` inside it do not end the value. Decoration in the text (`**`, `` ` ``) is shown as the characters written.
+- The value of the tag is the text: `#pr:[PR 12](https://example.com/12)` has the value `PR 12`. Types, `unique` and logos under `markdag.tags.keys` go by it, and so do the search and hooks. They do not see the URL.
+- A value without brackets is a link when all of it is a URL: `scheme://…` with any scheme (`https`, `ter`), or `mailto:…`. Put a URL that contains `,` in quotes: `#pr:"https://a.b/c,d"`. Without them the `,` ends the value and the link.
+- These are not links, and are read like any other value:
+    - `[text](URL)` in quotes. `#note:"[a](https://a.b)"` has the value `[a](https://a.b)`.
+    - A URL that a link in a name cannot have either, such as `javascript:` and `file:`.
+    - A link that is not closed (`[a](https://a.b`), without text (`[](https://a.b)`) or without a URL (`[a]()`), and one with more text right after it (`[a](https://a.b)c`).
+    - Text with a `:` but no `://` (`todo:fix`), and a sentence with a URL in it (`"see https://a.b"`).
+- A value that is not a link ends at the first space. With a space inside, `#pr:[PR 12](javascript:x)` is therefore not a tag, and stays in the name.
+- A tag needs no setting to have links. A bare URL in a name or in details is not a link; write `[text](URL)` there.
+- Up to 0.17, a link in a tag was shown as the characters written, and with a space in it (`#pr:[PR 12](https://example.com/12)`) it was a part of the name.
 
 Logo marks (`:alias:`):
 
@@ -340,6 +363,7 @@ markdag:
 markdag:
     tags:
         display: always
+        direction: TB
         lint: warning
         unknownKey: allow
         keys:
@@ -359,7 +383,8 @@ markdag:
 ```
 
 - Tags (`#key:value`, `#key` in the body) work without any definition. `tags` holds display options and, under `keys`, the definitions of the keys to check.
-- `display` decides how every tag is shown; there is no per-key setting. `always` (the default) writes them after the node text, next to the text labels of groups without a color, and they count towards the size of the node. `hover` and `click` put them in the same popover as the details, after the details text, and give the node the same `i` button: the popover opens when the pointer is over the node (`hover`) or when the button is clicked (`click`). A node with tags gets the button even when it has no details. `never` hides them. With `details.display: always` there is no popover, so the tags are written in the node as with `always`.
+- `display` decides how every tag is shown; there is no per-key setting. `always` (the default) writes them in the node, and they count towards its size. `hover` and `click` put them in the same popover as the details, after the details text, and give the node the same `i` button: the popover opens when the pointer is over the node (`hover`) or when the button is clicked (`click`). A node with tags gets the button even when it has no details. `never` hides them. With `details.display: always` there is no popover, so the tags are written in the node as with `always`.
+- `direction` is how the tags of a node are lined up. `TB` (the default) puts them right below the name (below the last line of its paragraph when that has several), one tag on each line, above the details, tables, code blocks and other content of the node. `LR` puts them on one line to the right of the name. The text labels of groups without a color (`%name`) and the `i` button are to the right of the name with both. In the popover (`hover` and `click`), the tags are lined up the same way. This is not `markdag.direction`, which is for the nodes: each of the two can be `LR` or `TB` whatever the other is.
 - A key under `keys` is read as a string: `123:` and `"123":` both define the key `123`, which the body writes as `#"123"` (`#123` is not a tag). A key with characters other than letters, digits, `_` and `-` is quoted in the body: `api.version:` here, `#"api.version":2` there.
 - `keys.<key>` defines one key. It takes the same fields as a `types` entry (`type`, the constraints, `description`), written inline or referring to a named type, plus how the key is used: `multiple: true` allows several values (`#owner:alice,bob`; without it a second value is `tag-multiple`), and `unique: true` forbids the same value on two nodes (`tag-unique`, reported on every node that has the value, with the lines of the others).
 - A value that does not fit the type is `tag-type`. `#key` with no value on a key that is not `boolean` is `tag-missing-value`. These are reported with the position of the tag in the body.
@@ -386,7 +411,7 @@ markdag:
 - `keys.<key>.icons` maps a value of the key to an alias (`value: alias`). `#tool:grafana,sentry` shows the Grafana and Sentry logos in the order of the values, followed by the tag as written. A value that is not in the map has no logo. On an `enum` key, a value that is not in `values` is reported as `icon-invalid` and the entry is kept.
 - `keys.<key>.icon` is a logo for the key itself, for a `boolean` key written without a value (`#oncall`). Use it for the logo of a service. When a key has both, the key's logo comes first, then the logos of the values.
 - The right side of `icons` and the value of `icon` are alias names. A `set:name` there is `icon-invalid`: define it as an alias in `markdag.icons` first. An alias that is not in `markdag.icons` is `icon-unknown`, also in a document without `markdag.icons`, but not while a file in `markdag.icons.$ref` is unresolved. There is no shorthand that uses the value as the alias (`icons: values` is `icon-invalid`).
-- With `tags.display: hover` or `click`, the logos are shown on the tag line in the popover.
+- With `tags.display: hover` or `click`, the logos are shown with the tags in the popover.
 
 ### rules
 
@@ -484,6 +509,7 @@ The other keys under `markdag`:
 | `legend.position` | `top-right`, `top-left`, `bottom-right`, `bottom-left` (the corner of the diagram area where the legend is placed) | `top-right` |
 | `legend.display` | `false`, or a list of `groups` and `branches` | both |
 | `tags.display` | `always` (in the node), `hover` and `click` (in the details popover), `never` (see `tags` above) | `always` |
+| `tags.direction` | `TB` (below the name, one tag on each line), `LR` (to the right of the name, on one line) (see `tags` above) | `TB` |
 | `branches` | List of nodes (one node each; no `/*`, `/**`, `(X)`) | none |
 | `edgeHighlight` | boolean | `true` |
 | `groupHighlight` | boolean | `true` |
@@ -583,7 +609,9 @@ When the frontmatter fails to parse as YAML, all of it is ignored, including eve
 - Use `chain` for the backbone of the process, `join` where several results meet at a milestone, `fork` where one decision starts several things at once, and `depends` for the remaining cross dependencies. `depends` lines are the ones that cross other lines most, so keep them few.
 - Leave out `direction` at first: left to right suits most outlines, because each sibling takes only one line of height. Use `TB` when the diagram gets too wide for the place where it is shown, which happens with a long `chain`. Siblings are side by side in `TB`, so a parent with many children or with long texts makes the diagram wide again. Keep such a group `LR` inside a `TB` diagram.
 - Combine the two directions to keep a long process on one screen. Nine headings of one to two words in one `chain` measure about 1460 x 20 px left to right, 140 x 500 px top to bottom, and 570 x 250 px as three `LR` groups of three headings in a `TB` diagram.
-- Set `tags.display` to `hover` or `click` in a document with many tags: the tags then move into the details popover, the nodes stay narrow, and the layout stays close to the one without tags.
+- Set `tags.display` to `hover` or `click` in a document with many tags: the tags then move into the details popover, the nodes stay small, and the layout stays close to the one without tags.
+- Leave out `tags.direction` at first. Below the name, each tag adds one line of small text to the height of the node, and only a tag longer than the name makes it wider. Use `LR` when the diagram gets too high, which happens with many siblings that have a short name and one or two short tags.
+- Write a long URL in a tag as `[text](URL)`: the tag then takes the width of the text. A URL written as it is is shown in full.
 - In a large document set `markdag.initialExpandLevel` (3 works well). Closed nodes merge the lines of their descendants into one line with a count badge, so the first view stays readable. [examples/large-project.md](examples/large-project.md) uses this.
 - Choose 6 to 10 branch starts. The palette has 10 colors and repeats after that. Using the top-level phases as branch starts makes the color of a line tell which phase it comes from.
 - Put `boundary: true` only on the large groups. `examples/large-project.md` defines 33 groups and draws a frame for 9 of them.

@@ -9,10 +9,11 @@ use super::Reading;
 use super::content::{Content, Token, content_diff, line_diff, tokens_of};
 use super::pairing::Pairing;
 use super::sequence::{Work, longest_increasing};
+use super::shape::{LinksOfValues, links_of};
 use super::types::{
     ChangeKind, ChangeRef, ChangeStatus, DetailsDiff, DiffSummary, FromTo, GroupsChange,
-    IconChange, MoveKind, NodeDiff, NodeMove, NodeRef, NodeSide, NodeStatus, Place, RemovedNode,
-    SetChange, Side, Surface, TagChange,
+    IconChange, LinkTarget, MoveKind, NodeDiff, NodeMove, NodeRef, NodeSide, NodeStatus, Place,
+    RemovedNode, SetChange, Side, Surface, TagChange, TagLinkChange,
 };
 use crate::model::util::to_u32;
 use crate::types::{IconDef, IconKind, OutlineNode};
@@ -253,8 +254,13 @@ impl Pair<'_, '_> {
         }
         let tags = tag_changes(before, after);
         if !tags.is_empty() {
+            let kind = if tags.iter().any(TagChange::changes_values) {
+                ChangeKind::Tag
+            } else {
+                ChangeKind::TagLink
+            };
             node.tags = Some(tags);
-            add(changes, ChangeKind::Tag, Surface::Tags);
+            add(changes, kind, Surface::Tags);
         }
         let state = |node: &OutlineNode| node.task.as_ref().map(|task| task.state);
         node.task = from_to(state(before), state(after));
@@ -471,8 +477,72 @@ fn tags_of(node: &OutlineNode) -> IndexMap<&str, IndexSet<&str>> {
     tags
 }
 
+// 前と後の両方にある値の、リンクの違い
+fn link_changes(base: &LinksOfValues<'_>, next: &LinksOfValues<'_>) -> Vec<TagLinkChange> {
+    let mut changes = Vec::new();
+    for (value, links) in next {
+        let Some(others) = base.get(value) else {
+            continue;
+        };
+        let pairs = paired_links(others, links);
+        changes.extend(pairs.into_iter().map(|(from, to)| TagLinkChange {
+            value: (*value).to_string(),
+            from,
+            to,
+        }));
+    }
+    changes
+}
+
+// 同じ表示の値どうしを組にしたもののうち、リンクの違う組。数が同じなら書いた順に組にする。違うなら、同じリンクどうしを先に除いて、
+// 残りを書いた順に組にする。余った値は、リンクがあれば、付いたか外れたものとして数える
+fn paired_links(
+    base: &[Option<LinkTarget>],
+    next: &[Option<LinkTarget>],
+) -> Vec<(Option<LinkTarget>, Option<LinkTarget>)> {
+    let (base, next) = if base.len() == next.len() {
+        (base.to_vec(), next.to_vec())
+    } else {
+        (links_without(base, next), links_without(next, base))
+    };
+    let pairs = (0..base.len().max(next.len())).map(|at| {
+        (
+            base.get(at).cloned().flatten(),
+            next.get(at).cloned().flatten(),
+        )
+    });
+    pairs.filter(|(from, to)| from != to).collect()
+}
+
+// others と同じリンクを、1 つにつき 1 つずつ前から除いた残り
+fn links_without(
+    links: &[Option<LinkTarget>],
+    others: &[Option<LinkTarget>],
+) -> Vec<Option<LinkTarget>> {
+    let mut same: HashMap<&Option<LinkTarget>, usize> = HashMap::new();
+    for link in others {
+        *same.entry(link).or_default() += 1;
+    }
+    let mut rest = links.to_vec();
+    rest.retain(|link| match same.get_mut(link) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            false
+        }
+        _ => true,
+    });
+    rest
+}
+
 fn tag_changes(before: &OutlineNode, after: &OutlineNode) -> Vec<TagChange> {
     let (base, next) = (tags_of(before), tags_of(after));
+    let has_links = |node: &OutlineNode| node.tags.iter().any(|tag| !tag.links.is_empty());
+    let links =
+        (has_links(before) || has_links(after)).then(|| (links_of(before), links_of(after)));
+    let links_at = |key: &str| {
+        let (base, next) = links.as_ref()?;
+        Some(link_changes(base.get(key)?, next.get(key)?))
+    };
     let without = |values: &IndexSet<&str>, others: Option<&IndexSet<&str>>| -> Vec<String> {
         (values.iter())
             .filter(|value| !others.is_some_and(|others| others.contains(*value)))
@@ -490,8 +560,9 @@ fn tag_changes(before: &OutlineNode, after: &OutlineNode) -> Vec<TagChange> {
             },
             added: without(values, others),
             removed: others.map_or_else(Vec::new, |others| without(others, Some(values))),
+            links: links_at(key).unwrap_or_default(),
         };
-        if others.is_none() || !change.added.is_empty() || !change.removed.is_empty() {
+        if change.changes_values() || !change.links.is_empty() {
             changes.push(change);
         }
     }
@@ -502,6 +573,7 @@ fn tag_changes(before: &OutlineNode, after: &OutlineNode) -> Vec<TagChange> {
                 status: ChangeStatus::Removed,
                 added: Vec::new(),
                 removed: without(values, None),
+                links: Vec::new(),
             });
         }
     }

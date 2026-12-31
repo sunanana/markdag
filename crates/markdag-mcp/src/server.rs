@@ -131,6 +131,7 @@ Pass the contents of markdag.types.$ref and markdag.icons.$ref files in `types` 
         description = "Parse a markdag document and return its outline as JSON, the same shape as `markdag parse --json`: \
 { parsed: { nodes, frontmatter, extracted, taskIcons, styleUrls }, model: { relations, groups, groupsOf, tagsOf, diagnostics, ... } }. \
 Each node has id, parent, depth, html, refText (the name relations match exactly: the first line without inline decoration, raw HTML kept as written; empty when the first line of a list item is empty), refId ($id), groups, tags, task, details and lines. \
+A tag value written as [text](URL), or as a bare URL, has its target in tags[].links ({ index, href, title?, written? }), and values holds the text. \
 groupsOf and tagsOf are arrays of [nodeId, value] pairs. \
 model.icons (present when the resolved table has an alias or a color other than the default) is the resolved alias table, including the aliases from files passed in `icons`."
     )]

@@ -20,7 +20,7 @@ use crate::model::util::{JsValue, yaml_core_scalar};
 use crate::parse::{is_mark_line, trailing_marks};
 use crate::types::{
     Direction, EditNote, EditNoteCode, EditReason, EditReasonCode, EditSelection, EditSourceResult,
-    LineSplice, NodeKind, OutlineNode, PathStep,
+    LineSplice, LostLink, NodeKind, OutlineNode, PathStep,
 };
 
 // 新しく作る階層の字下げの幅 (frontmatter に字下げした行がないとき)
@@ -239,8 +239,16 @@ impl<'a> Marking<'a> {
                 "frontmatter の markdag の指定が読まれていないので、書き足せません。frontmatter の書き方を確かめてください",
             ));
         }
-        if added.is_some() && !Keyed::new(before, &marked).changed().is_empty() {
-            return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
+        if added.is_some() {
+            let changed = Keyed::new(before, &marked).changed();
+            if let Some(lost) = changed.iter().find_map(|change| change.lost) {
+                return Err(EditSourceResult::Refused {
+                    reason: link_lost(lost),
+                });
+            }
+            if !changed.is_empty() {
+                return Err(refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED));
+            }
         }
         Ok(Marking { plan, text, added })
     }
@@ -846,6 +854,7 @@ pub(super) fn set_direction(source: &str, direction: Option<Direction>) -> EditS
         select: EditSelection::Empty,
         rename: None,
         notes: marking.notes(&before),
+        tag: None,
     }
 }
 
@@ -868,6 +877,7 @@ fn remove_direction(source: &str, before: &ParsedSource<'_>) -> EditSourceResult
         select: EditSelection::Empty,
         rename: None,
         notes: Vec::new(),
+        tag: None,
     }
 }
 
@@ -1102,6 +1112,23 @@ fn refusal(code: EditReasonCode, message: &str, path: Option<String>) -> EditRea
         code,
         message: message.to_string(),
         path,
+        lost: None,
+    }
+}
+
+/// markdag キーを足すと図から消えるリンクか画像があるので、書き換えない理由
+pub(super) fn link_lost(lost: LostLink) -> EditReason {
+    let what = if lost.is_image { "画像" } else { "リンク" };
+    let line = lost.line + 1;
+    EditReason {
+        lost: Some(lost),
+        ..refusal(
+            EditReasonCode::StructureChanged,
+            &format!(
+                "frontmatter に markdag: を足すと、{line} 行目の{what}が図から消えるので、書き換えません"
+            ),
+            None,
+        )
     }
 }
 
@@ -1116,6 +1143,7 @@ fn flow_style(path: Option<String>) -> EditReason {
         code: EditReasonCode::FlowStyle,
         message,
         path,
+        lost: None,
     }
 }
 
@@ -1130,6 +1158,7 @@ fn not_map(path: Option<String>) -> EditReason {
         code: EditReasonCode::FrontmatterNotMap,
         message,
         path,
+        lost: None,
     }
 }
 
@@ -1142,6 +1171,7 @@ fn block_scalar(path: Option<String>) -> EditReason {
         code: EditReasonCode::BlockScalar,
         message,
         path,
+        lost: None,
     }
 }
 

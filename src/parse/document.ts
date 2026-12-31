@@ -15,12 +15,26 @@ export interface SourcePosition {
     length: number;
 }
 
+// タグの値に付いたリンク 1 つ。値を `[表示](URL "題")` と書いたか、値の全部が URL のもの
+export interface TagLink {
+    // values の何番目か
+    index: number;
+    // 題のリンクの href と同じ形に直した URL
+    href: string;
+    title?: string;
+    // `[表示](URL)` と書いた値の、書いたとおりの字。URL をそのまま書いた値には欄がない
+    written?: string;
+}
+
 // ノードに付けたタグ 1 つ。`#キー:値` の値は , で区切って複数書ける。`#キー` だけなら値は空
 export interface NodeTag {
     key: string;
+    // リンクのある値では、表示の文字
     values: string[];
     // 原文での印の位置 (`#キー:値` の全体)。同じキーを 1 行に 2 回書いたときは最初のもの
     at: SourcePosition;
+    // リンクの付いた値 (values の順)。1 つもなければ欄がない
+    links?: TagLink[];
 }
 
 export interface OutlineNode {

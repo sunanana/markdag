@@ -14,13 +14,13 @@ import * as entry from '../src/index';
 import type { DiagramSearch as EntrySearch } from '../src/index';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const INTERNAL_NAMES = ['SearchHost', 'SearchKeep', 'SearchLink', 'connectSearchHost'];
+const INTERNAL_NAMES = ['SearchHost', 'SearchKeep', 'SearchLink', 'connectSearchHost', 'tagValueText'];
 
 describe('検索の公開の API', () => {
-    it('2 つの入口が同じ attachSearch を出し、違いは core だけが出す編集の層との口 1 つ', () => {
+    it('2 つの入口が同じ attachSearch を出し、違いは core だけが出す編集の層との口だけ', () => {
         expect(entry.attachSearch).toBe(core.attachSearch);
         const names = Object.keys(entry);
-        expect(Object.keys(core).filter((name) => !names.includes(name))).toEqual(['connectSearchHost']);
+        expect(Object.keys(core).filter((name) => !names.includes(name)).sort()).toEqual(['connectSearchHost', 'tagValueText']);
         expect(names.filter((name) => !(name in core))).toEqual([]);
     });
 

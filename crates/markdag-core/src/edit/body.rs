@@ -105,6 +105,7 @@ pub(super) fn finish(
         },
         rename: edit.rename.then_some(EditRename::Node { node: selected }),
         notes,
+        tag: None,
     }
 }
 
@@ -196,11 +197,13 @@ fn rename_title(
             select,
             rename,
             notes,
+            tag,
         } => EditSourceResult::Edited {
             splices,
             select,
             rename,
             notes: [markdag_notes(&added, 0), notes].concat(),
+            tag,
         },
         other => other,
     }

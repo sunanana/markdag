@@ -43,7 +43,7 @@ import type { KeyPlatform } from './keys';
 import { outlineTarget, type OutlineStep } from './navigation';
 import { drawnParts, keepDrawn, nodesSelection, sameSelection, selectedNodes, targetOf, type DrawnParts, type EditorSelection, type SelectCause } from './selection';
 import type { ApplyStatus, EditAttempt, EditedOutcome, EditorSource } from './source';
-import { attachedTags, hasTag, mergeTags, registeredTags, rememberTag, tagChoiceOf, tagState, tagText, type TagChoice } from './tags';
+import { attachedTags, choicesOf, hasTagValue, mergeTags, registeredTags, rememberTag, sameTagValue, tagState, tagText, tagValueStates, type TagChoice, type TagState } from './tags';
 import { lockedTaskOf, taskLocksOf, taskPlan, type TaskFacts } from './tasks';
 import { DetailsEditor, type DetailsEditorAction } from './ui/details-editor';
 import { DIRECTION_NAMES } from './ui/direction-toggle';
@@ -281,16 +281,17 @@ export function setDetailsOp(node: NodeTarget, text: string): EditOp {
     return { kind: 'setDetails', node: copyTarget(node), text };
 }
 
-export function setTagOp(nodes: readonly NodeTarget[], key: string, value: string | null, replaceKey: string | null): EditOp {
-    return { kind: 'setTag', nodes: nodes.map(copyTarget), key, value, replaceKey };
+// key と value は欄に入れた字、replace は直す前の値 (新しく付けるなら null)
+export function setTagOp(nodes: readonly NodeTarget[], key: string, value: string, replace: TagChoice | null): EditOp {
+    return { kind: 'setTag', nodes: nodes.map(copyTarget), key, value: value === '' ? null : value, replaceKey: null, input: true, ...(replace === null ? {} : { replace }) };
 }
 
-export function removeTagOp(nodes: readonly NodeTarget[], key: string): EditOp {
-    return { kind: 'removeTag', nodes: nodes.map(copyTarget), key };
+export function removeTagOp(nodes: readonly NodeTarget[], tag: TagChoice): EditOp {
+    return { kind: 'removeTag', nodes: nodes.map(copyTarget), key: tag.key, tag };
 }
 
 export function toggleTagOp(nodes: readonly NodeTarget[], tag: TagChoice): EditOp {
-    return { kind: 'toggleTag', nodes: nodes.map(copyTarget), key: tag.key, value: tag.value };
+    return { kind: 'toggleTag', nodes: nodes.map(copyTarget), key: tag.key, value: tag.value, exact: true, ...(tag.written === undefined ? {} : { written: tag.written }) };
 }
 
 export function toggleTaskMarkOp(nodes: readonly NodeTarget[]): EditOp {
@@ -358,9 +359,16 @@ function nodesNameOf(nodes: readonly NodeTarget[]): string {
     return nodes.length === 1 && only !== undefined ? nameOf(only) : `選んだ ${nodes.length} 個のノード`;
 }
 
-// 通知の文の中のタグ (本文に書く形)
-function tagNameOf(key: string, value: string | null): string {
-    return tagText(tagChoiceOf(key, value));
+// タグを付けたか直した文。tag は書き換えの結果に入った値 (値を外しただけなら undefined)。値を消したら、キーが残るノードがあっても、外した値を出す
+function setTagNotice(op: Extract<EditOp, { kind: 'setTag' }>, tag: TagChoice | undefined): string {
+    const { replace } = op;
+    const nodes = nodesNameOf(op.nodes);
+    if (replace !== undefined) {
+        const isRemoved = tag === undefined || (tag.key === replace.key && tag.value === null && replace.value !== null);
+        if (isRemoved) return `${nodes}から ${tagText(replace)} を外しました`;
+        if (tag.key !== replace.key) return `${nodes}の ${tagText(replace)} を ${tagText(tag)} に改めました`;
+    }
+    return `${nodes}に ${tagText(tag ?? op)} を付けました`;
 }
 
 // 書き換えた操作の結果の文 (1 行。書き換えに添えた知らせ (削除で直した relations の項目ごとの文など) を続ける)。
@@ -395,15 +403,10 @@ export function editedNotice(op: EditOp, edited: EditedOutcome, extra: readonly 
     else if (op.kind === 'setGroupDirection') head = directionNotice(groupNameOf(groupLabel), op.direction);
     else if (op.kind === 'setDirection') head = directionNotice('図全体', op.direction);
     else if (op.kind === 'setDetails') head = `${nameOf(op.node)}の詳細を${op.text.trim() === '' ? '外しました' : '書きました'}`;
-    else if (op.kind === 'setTag') {
-        const replaced = op.replaceKey === null ? null : tagChoiceOf(op.replaceKey, null).key;
-        const tag = tagNameOf(op.key, op.value);
-        head = replaced !== null && replaced !== tagChoiceOf(op.key, null).key ? `${nodesNameOf(op.nodes)}の #${replaced} を ${tag} に改めました` : `${nodesNameOf(op.nodes)}に ${tag} を付けました`;
-    } else if (op.kind === 'removeTag') head = `${nodesNameOf(op.nodes)}から #${tagChoiceOf(op.key, null).key} を外しました`;
-    else if (op.kind === 'toggleTag') {
-        const tag = tagNameOf(op.key, op.value);
-        head = context.tagAdded === false ? `${nodesNameOf(op.nodes)}から ${tag} を外しました` : `${nodesNameOf(op.nodes)}に ${tag} を付けました`;
-    } else if (op.kind === 'toggleTaskMark') {
+    else if (op.kind === 'setTag') head = setTagNotice(op, edited.tag);
+    else if (op.kind === 'removeTag') head = `${nodesNameOf(op.nodes)}から ${tagText(op.tag ?? { key: op.key, value: null })} を外しました`;
+    else if (op.kind === 'toggleTag') head = context.tagAdded === false ? `${nodesNameOf(op.nodes)}から ${tagText(op)} を外しました` : `${nodesNameOf(op.nodes)}に ${tagText(op)} を付けました`;
+    else if (op.kind === 'toggleTaskMark') {
         const written = context.taskNodes ?? op.nodes;
         const [only] = written;
         const subject = written.length === 1 && only !== undefined ? nameOf(only) : `${written.length} 個のノード`;
@@ -797,7 +800,7 @@ export class EditCommands {
             this.tagPanel.refocus();
             return;
         }
-        this.openTags('add', { key, value: tag.values[0] ?? null });
+        this.openTags('add', choicesOf(tag)[0]);
     }
 
     // タグのパネルを閉じる。パネルの中にフォーカスがあったか toContainer なら、図の要素へフォーカスを戻す
@@ -902,33 +905,32 @@ export class EditCommands {
         this.run(addNodeOp(kind, node, this.isRoot(node.id)));
     }
 
-    // タグ追加の送り (Enter、「追加」、「更新」)。新規は選んだノードの全部に、編集はそのタグを持つノードに付ける (キーを変えたらもとのキーを外す)。
-    // 付けたら最近使ったタグに覚え、付けたか変えなかったら新規の入力に戻す。断られたら入れたものを残して欄にフォーカスを戻す
+    // タグ追加の送り (Enter、「追加」、「更新」)。新規は選んだノードの全部に付け、編集はその値を持つノードで、その値だけを直す。
+    // 欄の字は書き換えの側が読むので、最近使ったタグには、書き換えの結果に入った値を覚える (値を外しただけなら覚えない)。
+    // 付けたか変えなかったら新規の入力に戻す。断られたら入れたものを残して欄にフォーカスを戻す
     private submitTag(key: string, value: string, editing: TagChoice | null): void {
         if (this.tagging === null) return;
-        const nodes = this.tagTargets(editing);
-        const tag = tagChoiceOf(key, value);
-        const replaceKey = editing !== null && editing.key !== tag.key ? editing.key : null;
-        const status = this.runTags(setTagOp(nodes, key, value === '' ? null : value, replaceKey));
-        if (status === 'edited') this.recentTags = rememberTag(this.recentTags, tag);
+        const { status, tag } = this.runTags(setTagOp(this.tagTargets(editing), key, value, editing));
+        if (tag !== null) this.recentTags = rememberTag(this.recentTags, tag);
         if (status === 'edited' || status === 'unchanged') this.tagPanel.startNew();
         else this.tagPanel.refocus();
     }
 
-    // 付いているタグの × 。そのキーのタグを選んだノードの全部から外す。編集していたタグなら新規の入力に戻す
+    // 付いているタグの × 。その行の値を選んだノードの全部から外す (同じキーのほかの値は残す)。編集していた行なら新規の入力に戻す
     private removeTag(tag: TagChoice): void {
         if (this.tagging === null) return;
-        const status = this.runTags(removeTagOp(selectedNodes(this.host.selection()), tag.key));
-        if (status === 'edited' && this.tagPanel.editing?.key === tag.key) this.tagPanel.startNew();
+        const { status } = this.runTags(removeTagOp(selectedNodes(this.host.selection()), tag));
+        const { editing } = this.tagPanel;
+        if (status === 'edited' && editing !== null && sameTagValue(editing, tag)) this.tagPanel.startNew();
         else this.tagPanel.refocus();
     }
 
     // タグ選択の行の付け外し。選んだノードの全部に付いていれば外し、そうでなければ付ける。付けたら最近使ったタグに覚える
     private toggleTag(row: TagRow): void {
         if (this.tagging === null) return;
-        const adding = row.state !== 'all';
-        const tag: TagChoice = { key: row.key, value: row.value };
-        const status = this.runTags(toggleTagOp(selectedNodes(this.host.selection()), tag), { tagAdded: adding });
+        const { state, ...tag } = row;
+        const adding = state !== 'all';
+        const { status } = this.runTags(toggleTagOp(selectedNodes(this.host.selection()), tag), { tagAdded: adding });
         if (status === 'edited' && adding) {
             this.recentTags = rememberTag(this.recentTags, tag);
             // 最近使ったタグの行を出し直す (描き直しで中身を合わせたあとに覚えたため)
@@ -937,23 +939,24 @@ export class EditCommands {
         this.tagPanel.refocus();
     }
 
-    // タグの書き換えを当てる相手。編集しているタグがあれば、選んだノードのうちそのタグを持つもの (なければ全部)
+    // タグの書き換えを当てる相手。編集しているタグがあれば、選んだノードのうちその値を持つもの (なければ全部を渡し、書き換えの側が断る)
     private tagTargets(editing: TagChoice | null): readonly NodeTarget[] {
         const nodes = selectedNodes(this.host.selection());
         const model = this.host.view.getDocument()?.model;
         if (editing === null || !model) return nodes;
-        const carrying = nodes.filter((node) => hasTag(model, node.id, editing));
+        const carrying = nodes.filter((node) => hasTagValue(model, node.id, editing));
         return carrying.length > 0 ? carrying : nodes;
     }
 
-    // タグの操作を当てる。変えない (unchanged) ときはその理由を知らせる
-    private runTags(op: EditOp, context: NoticeContext = {}): ApplyStatus {
-        if (!this.host.editing()) return 'refused';
+    // タグの操作を当てる。変えない (unchanged) ときはその理由を知らせる。tag は、書き換えの結果に入った値 (書き換えていないか、入っていなければ null)
+    private runTags(op: EditOp, context: NoticeContext = {}): { status: ApplyStatus; tag: TagChoice | null } {
+        if (!this.host.editing()) return { status: 'refused', tag: null };
         const attempt = attemptEdit(this.host.source.source, op);
         if (attempt.status === 'unchanged' && attempt.reason !== null) this.host.notice(attempt.reason.message, 'info');
-        return this.host.source.apply(attempt, (edited) => {
+        const status = this.host.source.apply(attempt, (edited) => {
             this.settle(op, edited, context);
         });
+        return { status, tag: status === 'edited' && attempt.status === 'edited' ? (attempt.tag ?? null) : null };
     }
 
     // タスクの記号の付け外しを当てる (GUI 編集でなければ何もしない)。
@@ -1007,11 +1010,13 @@ export class EditCommands {
         const model = this.host.view.getDocument()?.model;
         if (!model) return { attached: [], recent: [], registered: [], keys: [] };
         const registered = registeredTags(model);
-        const rows = (tags: readonly TagChoice[]): TagRow[] => tags.map((tag) => ({ key: tag.key, value: tag.value, state: tagState(model, ids, tag) }));
+        const held = (tag: TagChoice): TagState => tagState(model, ids, tag);
+        const rows = (tags: readonly TagChoice[], stateOf = held): TagRow[] => tags.map((tag) => ({ ...tag, state: stateOf(tag) }));
+        // 先に出した行を残す (外したタグをもう 1 度押したときに、同じリンク先で付けるため)
         if (tagging.kind === 'select') tagging.shown = mergeTags(tagging.shown, registered);
         const keys = [...new Set(registered.map((tag) => tag.key))].map((key) => ({ key, description: model.tagKeys.find((def) => def.key === key)?.description ?? null }));
         return {
-            attached: tagging.kind === 'add' ? rows(attachedTags(model, ids)) : [],
+            attached: tagging.kind === 'add' ? rows(attachedTags(model, ids), tagValueStates(model, ids)) : [],
             recent: tagging.kind === 'select' ? rows(this.recentTags) : [],
             registered: tagging.kind === 'select' ? rows(tagging.shown) : [],
             keys,

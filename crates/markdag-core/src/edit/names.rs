@@ -36,6 +36,9 @@ static ESCAPED_MARK: LazyLock<Regex> =
 static ESCAPED_CLOSING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[ \t])(\\)#+$").expect("固定の正規表現"));
 
+// `[表示](URL)` のありうる行は 1 回読むのにかかるので、入力欄に出す名前で `\` を外してみる、印の字の数の上限 (行の終わりから数える)
+const UNESCAPED_MARKS: usize = 32;
+
 /// 名前の入力を 1 行の本文にする: 改行 (\r\n、\r、\n、U+2028、U+2029) を空白 1 つにし、前後の空白を外す
 pub(super) fn normalize_label(label: &str) -> String {
     js_trim(&LINE_BREAKS.replace_all(label, " ")).to_string()
@@ -75,27 +78,15 @@ pub(super) fn input_label(first: &FirstLine<'_>, heading: bool) -> String {
     }
     fixed.sort_unstable();
     fixed.dedup();
-    // 印の字の前は、逃がしが末尾の最後の印にだけ足すので 1 つまで。外すとその印が行の末尾の最後の印になる所だけを試す
-    let marks: Vec<usize> = ESCAPED_MARK
-        .captures_iter(body)
-        .filter_map(|found| found.get(1).map(|slash| slash.start()))
-        .filter(|at| !fixed.contains(at))
-        .filter(|&at| {
-            let line = format!("{lead}{}", without_backslashes(body, &[at]));
-            trailing_marks(&line)
-                .last()
-                .is_some_and(|mark| mark.token.start == lead.len() + at)
-        })
-        .collect();
     let mut choices: Vec<Vec<usize>> = Vec::new();
-    for mark in std::iter::once(None).chain(marks.into_iter().map(Some)) {
+    for marks in escaped_marks(&lead, body, first.rest, &fixed) {
         for mask in 0..1_usize << fixed.len() {
             let mut at: Vec<usize> = fixed
                 .iter()
                 .enumerate()
                 .filter(|(bit, _)| mask & (1 << bit) != 0)
                 .map(|(_, &offset)| offset)
-                .chain(mark)
+                .chain(marks.iter().copied())
                 .collect();
             if !at.is_empty() {
                 at.sort_unstable();
@@ -109,6 +100,37 @@ pub(super) fn input_label(first: &FirstLine<'_>, heading: bool) -> String {
         .map(|at| without_backslashes(body, at))
         .find(|name| escaped(&lead, name, first.rest, heading) == body)
         .unwrap_or_else(|| body.to_string())
+}
+
+// 印の字の前の `\` のうち、逃がしが足したとみなせる組 (何も外さない組も入る)。fixed の位置は見ない。
+// 逃がしは、そのとき読まれる最後の印に 1 つずつ足すので、外すとその印が最後の印に読まれる所を、足したのと逆の順にたどる
+fn escaped_marks(lead: &str, body: &str, rest: &str, fixed: &[usize]) -> Vec<Vec<usize>> {
+    let mut slashes: Vec<usize> = ESCAPED_MARK
+        .captures_iter(body)
+        .filter_map(|found| found.get(1).map(|slash| slash.start()))
+        .filter(|at| !fixed.contains(at))
+        .collect();
+    slashes.reverse();
+    if body.contains("](") || rest.contains("](") {
+        slashes.truncate(UNESCAPED_MARKS);
+    }
+    let mut choices: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut next = 0;
+    while next < choices.len() && next < UNESCAPED_MARKS {
+        for at in &slashes {
+            if choices[next].contains(at) {
+                continue;
+            }
+            let removed = [choices[next].as_slice(), &[*at]].concat();
+            let before = removed.iter().filter(|other| *other < at).count();
+            let name = without_backslashes(body, &removed);
+            if mark_in_name(lead, &name, rest) == Some(at - before) {
+                choices.push(removed);
+            }
+        }
+        next += 1;
+    }
+    choices
 }
 
 // 名前の前に置く行頭。空の項目と空の見出し (印で行が終わる) は、印と本文の間に空白を 1 つ置く。空の項目の下の中身は、印のあとの空白の数に
@@ -160,7 +182,7 @@ pub(super) fn heading_body(lead: &str, body: &str, rest: &str) -> String {
         return String::new();
     }
     if line_block(body) == LineBlock::Html {
-        return with_backslashes(body, &name_escapes(lead, body, true, false));
+        return with_backslashes(body, &name_escapes(lead, body, rest, true, false));
     }
     escaped(lead, body, rest, true)
 }
@@ -172,8 +194,8 @@ pub(super) fn joined_body(lead: &str, body: &str, rest: &str) -> String {
 
 /// 項目の行頭 lead (タスクの記号まで) のあとに置く、別の行にあった本文 (原文の字) を、同じ名前に読まれるように逃がしたもの。
 /// 記号のあとの字は、どんな書き始めでもブロックに読まれない
-pub(super) fn body_after_mark(lead: &str, body: &str) -> String {
-    with_backslashes(body, &name_escapes(lead, body, false, false))
+pub(super) fn body_after_mark(lead: &str, body: &str, rest: &str) -> String {
+    with_backslashes(body, &name_escapes(lead, body, rest, false, false))
 }
 
 /// タスクの記号を外して行頭 lead のすぐあとに来る本文 (原文の字) を、同じ名前に読まれるように逃がしたもの。
@@ -223,15 +245,19 @@ pub(super) fn reshaped_body(lead: &str, body: &str, rest: &str, heading: bool) -
 
 /// 終わりに並ぶ印の形の字を、名前の字に読まれるよう逃がした本文
 pub(super) fn without_marks(body: &str) -> String {
-    let marks = trailing_marks(body);
-    let mut at: Vec<usize> = marks.iter().map(|mark| mark.token.start).collect();
-    at.sort_unstable();
+    let last = |written: &str| Some(trailing_marks(written).last()?.token.start);
+    // 最後の印を逃がすと、その前の印はもう終わりに並ばないので、前の印は初めに読んだものを逃がす
+    let mut at: Vec<usize> = trailing_marks(body)
+        .iter()
+        .map(|mark| mark.token.start)
+        .collect();
+    escape_marks(body, &mut at, last);
     with_backslashes(body, &at)
 }
 
 // 行頭 lead と本文のあと rest (空白、見出しの閉じの記号、末尾の印) の間に置く名前を逃がしたもの
 fn escaped(lead: &str, name: &str, rest: &str, heading: bool) -> String {
-    let mut at = name_escapes(lead, name, heading, true);
+    let mut at = name_escapes(lead, name, rest, heading, true);
     // 行の全体: 名前だけの逃がしを当てても、行頭や後ろの印と合わさってタスクの記号か区切り線に読まれるなら、名前の先頭の字の前
     if !at.contains(&0) {
         let written = with_backslashes(name, &at);
@@ -242,8 +268,8 @@ fn escaped(lead: &str, name: &str, rest: &str, heading: bool) -> String {
     with_backslashes(name, &at)
 }
 
-// 行頭 lead のあとに置く名前だけを読んで逃がす位置 (名前の中のバイトの位置。昇順で重なりなし)。starts は、名前から行の本文が始まるか
-fn name_escapes(lead: &str, name: &str, heading: bool, starts: bool) -> Vec<usize> {
+// 行頭 lead と本文のあと rest の間に置く名前の、逃がす位置 (名前の中のバイトの位置。昇順で重なりなし)。starts は、名前から行の本文が始まるか
+fn name_escapes(lead: &str, name: &str, rest: &str, heading: bool, starts: bool) -> Vec<usize> {
     let mut at: Vec<usize> = Vec::new();
     // ブロックに化ける書き始め: 番号付きのリストは区切りの字の前、それ以外は先頭の字の前
     match line_block(name) {
@@ -255,14 +281,12 @@ fn name_escapes(lead: &str, name: &str, heading: bool, starts: bool) -> Vec<usiz
     if TASK_LIKE.is_match(name) {
         at.push(0);
     }
-    // 印に化ける語: 行頭と名前だけの行の末尾から印が 1 つでも取れるなら、名前の最後の語の印の字の前
-    let line = format!("{lead}{name}");
-    if let Some(offset) = trailing_marks(&line)
-        .last()
-        .and_then(|mark| mark.token.start.checked_sub(lead.len()))
-    {
-        at.push(offset);
-    }
+    // 印に化ける語の、印の字の前
+    let mut marks: Vec<usize> = Vec::new();
+    escape_marks(name, &mut marks, |written| {
+        mark_in_name(lead, written, rest)
+    });
+    at.extend(marks);
     // 見出しの閉じの記号に化ける末尾の # の並び: 並びの最初の # の前
     if heading && let Some(run) = CLOSING_RUN.captures(name).and_then(|found| found.get(1)) {
         at.push(run.start());
@@ -270,6 +294,32 @@ fn name_escapes(lead: &str, name: &str, heading: bool, starts: bool) -> Vec<usiz
     at.sort_unstable();
     at.dedup();
     at
+}
+
+// 行頭 lead と本文のあと rest の間に書いた名前から始まる、最後の印の位置 (written の中のバイトの位置)。
+// 印は行頭と名前だけの行で読み、`[表示](URL)` のありうる行では、名前から後ろの印までが 1 つのリンクになりうるので、行の全体でも読む
+fn mark_in_name(lead: &str, written: &str, rest: &str) -> Option<usize> {
+    let end = lead.len() + written.len();
+    let last_in = |line: &str| {
+        let marks = trailing_marks(line);
+        let mut starts = marks.iter().rev().map(|mark| mark.token.start);
+        let start = starts.find(|start| *start < end)?;
+        start.checked_sub(lead.len())
+    };
+    let line = format!("{lead}{written}{rest}");
+    last_in(&line[..end]).or_else(|| last_in(Some(&line).filter(|line| line.contains("]("))?))
+}
+
+// next が返す位置 (at の位置に \ を置いたあとの name の中) を、なくなるまで at に足す。印を 1 つ逃がすと、`[表示](URL)` だった字が
+// リンクでなくなり、中の字が印に読まれることがある。at は昇順のまま
+fn escape_marks(name: &str, at: &mut Vec<usize>, next: impl Fn(&str) -> Option<usize>) {
+    while let Some(found) = next(&with_backslashes(name, at)) {
+        let mut before = 0;
+        while at.get(before).is_some_and(|known| known + before < found) {
+            before += 1;
+        }
+        at.insert(before, found - before);
+    }
 }
 
 // 名前のバイトの位置 at (昇順) の字の前に \ を置いたもの

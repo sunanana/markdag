@@ -8,6 +8,7 @@ import { runAll } from '../../run-all';
 import { groupsOfNode } from '../group-parts';
 import { iconMark } from '../icon-mark';
 import { canDrawLogo, IconSvgStore, nodeIconRefs, type IconRenderContext } from '../icons';
+import { matchParts } from '../tag-line';
 import { chipsOf, type Chip } from './chips';
 import { type ContentMarks, goneContent, keepContent, markContent } from './content';
 import { addClass, DELETED, deletedSpan, FRAMED, GONE, goneSpace, insertBefore, KEPT, NEW_LOGO, type Undo, wrapText } from './dom-marks';
@@ -42,7 +43,7 @@ export class NodeMarks {
     private readonly dimmed = new Set<HTMLElement>();
     // ロゴの絵が届くか文字に戻ると付け直す印を、場所 (ノードの要素、吹き出しの中身、タグの行) ごとに外すもの
     private readonly areas = new Map<HTMLElement, Undo>();
-    private readonly chips = new Map<number, { element: HTMLElement; shown: Chip[] }>();
+    private readonly chips = new Map<number, { box: HTMLElement; element: HTMLElement; shown: Chip[] }>();
 
     constructor(
         private readonly diff: ViewDiff,
@@ -67,7 +68,8 @@ export class NodeMarks {
     }
 
     // ノードの目印と、絵の変わったロゴの目印。ロゴだけが変わったノードは、絵のあるなしで図に出る変化が替わるので、呼ぶたびに付け直す
-    node(id: number, element: HTMLElement, content: HTMLElement): void {
+    // parts は、内容の要素 (題と続きに分けたノードでは 2 つ)
+    node(id: number, element: HTMLElement, parts: readonly HTMLElement[]): void {
         this.clear(element);
         const change = this.source.changeOf(id);
         if (!change) return;
@@ -87,7 +89,7 @@ export class NodeMarks {
                 if (this.dimmed.delete(element)) element.dataset.dimmed = '';
             });
         }
-        const logos = [...content.querySelectorAll<HTMLElement>('.mdag-icon')];
+        const logos = parts.flatMap((part) => [...part.querySelectorAll<HTMLElement>('.mdag-icon')]);
         undos.push(keepRedefined(logos.filter((logo) => logo.closest('.mdag-details') === null), change, 'node'));
         undos.push(keepRedefined(logos.filter((logo) => logo.closest('.mdag-details') !== null), change, 'details'));
         this.areas.set(element, () => runAll(undos));
@@ -191,11 +193,10 @@ export class NodeMarks {
         }
     }
 
-    // 描き直したばかりのタグの行 (ノードの中か、吹き出しの中) に印を付ける。前に付けた印は、描き直しで要素ごとなくなっている。
-    // 薄れている間は、それまで印のあった行だけに付け直す
-    tags(line: HTMLElement, id: number): void {
+    // 描き直したばかりのタグの行 (ノードの中か、吹き出しの中) に印を付ける。前に付けた印は、描き直しで要素ごとなくなっているか、
+    // 描き直す前に外してある (wasMarked は、外した印があったか)。薄れている間は、それまで印のあった行だけに付け直す
+    tags(line: HTMLElement, id: number, wasMarked = this.areas.delete(line)): void {
         const change = this.source.changeOf(id);
-        const wasMarked = this.areas.delete(line);
         if (!change || change.baseId === null || !(wasMarked || this.source.isShown())) return;
         const icons = change.icons?.find(({ surface }) => surface === 'tags');
         if (!change.tags && !icons) return;
@@ -205,11 +206,12 @@ export class NodeMarks {
         this.areas.set(line, markTags(line, base, next, change.tags ?? [], icons?.redefined ?? []));
     }
 
-    // その場所の、付け直す印を外す
-    clear(area: HTMLElement): void {
+    // その場所の、付け直す印を外す。返すのは、印があったか
+    clear(area: HTMLElement): boolean {
         const undo = this.areas.get(area);
         this.areas.delete(area);
         undo?.();
+        return undo !== undefined;
     }
 
     // 吹き出しの詳細の、文字の印。詳細を丸ごと消したノードでは、前の詳細を消えた文字で置く。
@@ -238,6 +240,7 @@ export class NodeMarks {
             if (chips.length === (known?.shown.length ?? 0) && chips.every(isKnown)) continue;
             if (chips.length === 0) {
                 known?.element.remove();
+                matchParts(box);
                 this.chips.delete(id);
                 continue;
             }
@@ -246,7 +249,8 @@ export class NodeMarks {
             element.dataset.diffOnly = '';
             element.replaceChildren(...chips.map(chipElement));
             if (!known) box.append(element);
-            this.chips.set(id, { element, shown: chips });
+            matchParts(box);
+            this.chips.set(id, { box, element, shown: chips });
         }
         return parents;
     }
@@ -262,7 +266,12 @@ export class NodeMarks {
     end(): void {
         const undos = [...this.areas.values()];
         this.areas.clear();
-        for (const { element } of this.chips.values()) undos.push(() => element.remove());
+        for (const { box, element } of this.chips.values()) {
+            undos.push(() => {
+                element.remove();
+                matchParts(box);
+            });
+        }
         runAll([...undos, ...this.undos.splice(0).reverse()]);
         this.chips.clear();
     }

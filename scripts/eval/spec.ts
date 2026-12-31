@@ -144,7 +144,7 @@ const MOUNT_EDITOR = '`mountEditor(container, markdown, options?)`';
 const OPTION_COLUMNS = ['Option', 'Type', 'Default', 'Meaning'];
 
 // 変化の種類ごとの、NodeDiff の欄の名前。種類と欄の名前は揃っていないので、ここで組にする
-const CHANGE_FIELDS = "{ 'node-kind': 'nodeKind'; content: 'content'; format: 'format'; details: 'details'; task: 'task'; tag: 'tags'; group: 'groups'; icon: 'icons'; milestone: 'milestone'; 'ref-id': 'refId'; fold: 'fold' }";
+const CHANGE_FIELDS = "{ 'node-kind': 'nodeKind'; content: 'content'; format: 'format'; details: 'details'; task: 'task'; tag: 'tags'; 'tag-link': 'tags'; group: 'groups'; icon: 'icons'; milestone: 'milestone'; 'ref-id': 'refId'; fold: 'fold' }";
 
 // 1 列目の名前を公開の型と比べる表。使い方の文書の表は、ここか下の「照合しない表」のどちらかに必ず入れる
 export const TABLES: TableSpec[] = [

@@ -3,7 +3,7 @@
 // 絵文字の alias は解決せず、その文字をそのまま出す。DOM を使わない文字列の処理にして、単体テストから直接呼べるようにしている。
 import type { GraphModel, GroupDef, IconColor, IconDef, IconTable } from '../model/model';
 import { iconDefOf } from '../model/model';
-import { formatTag, type TagKeyDef } from '../model/tags';
+import { tagLabel, type TagKeyDef } from '../model/tags';
 import { ICON_MARK, type NodeTag, type OutlineNode } from '../parse/document';
 
 // 描画の側が SVG を引く口。ref (set:name か相対パス) → SVG の文字列。
@@ -34,7 +34,7 @@ export interface IconRenderContext {
     svgOf: (ref: string) => string | null | undefined;
 }
 
-const escapeHtml = (text: string): string =>
+export const escapeHtml = (text: string): string =>
     text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] ?? char);
 
 const colorOf = (def: IconDef, icons: IconTable): IconColor => def.color ?? icons.color;
@@ -122,41 +122,51 @@ export function isSameLogo(alias: string, before: IconRenderContext | null, afte
     return !from || !to || from === to;
 }
 
-// タグの並びの HTML。各タグは「ロゴ (引けた分だけ) + 書いたとおりの文字」で、タグの間は空白 1 つ。
-// ロゴが 1 つも引けなければ null を返し、呼び出し側は今までどおり文字だけ (textContent) で描く
-export function tagsHtml(tags: Array<Pick<NodeTag, 'key' | 'values'>>, tagKeys: TagKeyDef[], context: IconRenderContext): string | null {
-    let drawn = false;
-    const parts = tags.map((tag) => {
-        const logos = tagLogos(tag, tagKeys, context);
-        if (logos.length > 0) drawn = true;
-        return logos.map(({ html }) => html).join('') + escapeHtml(formatTag(tag));
+type DrawnTag = Pick<NodeTag, 'key' | 'values' | 'links'>;
+
+// タグ 1 つの文字の HTML。リンクの付いた値は、値の文字だけを <a> で包む (囲みの " と区切りの , は外)
+function tagTextHtml(tag: DrawnTag): string {
+    const { text, values } = tagLabel(tag);
+    if (tag.links === undefined) return escapeHtml(text);
+    let html = '';
+    let at = 0;
+    for (const { link } of values) {
+        if (link === undefined) continue;
+        const { target, from, to } = link;
+        const title = target.title === undefined ? '' : ` title="${escapeHtml(target.title)}"`;
+        html += `${escapeHtml(text.slice(at, from))}<a href="${escapeHtml(target.href)}"${title}>${escapeHtml(text.slice(from, to))}</a>`;
+        at = to;
+    }
+    return html + escapeHtml(text.slice(at));
+}
+
+// 行の描き方。isStacked はタグを縦に並べる図か、isEditing はタグごとに押せる図 (GUI 編集) か
+export interface TagLineStyle {
+    isStacked: boolean;
+    isEditing: boolean;
+}
+
+// タグの並びの HTML。各タグは「ロゴ (引けた分だけ) + 図に描く形の文字」で、タグの間は空白 1 つ。縦に並べる図と GUI 編集では、タグごとの要素に包む。
+// ロゴもリンクも 1 つもなければ null を返し、呼び出し側は文字だけ (textContent) で描く。GUI 編集では、文字だけのタグも押せるように、いつも返す。
+// リンクのある行の U+0000 は U+FFFD にする (HTML として読むと消えて、字の数で決める差分の印の位置がずれる)。リンクがあるかを始めに求めて
+// 使い回さないのは、そうすると Firefox で、リンクのない図の描画が 20 ms ほど遅い回が出るため
+export function tagsHtml(tags: DrawnTag[], tagKeys: TagKeyDef[], context: IconRenderContext | null, style?: TagLineStyle): string | null {
+    const logos = tags.map((tag) => tagLogos(tag, tagKeys, context));
+    if (style?.isEditing !== true && logos.every(({ length }) => length === 0) && tags.every(({ links }) => links === undefined)) return null;
+    const isParted = style !== undefined && (style.isStacked || style.isEditing);
+    const parts = tags.map((tag, index) => {
+        const html = (logos[index] ?? []).map((logo) => logo.html).join('') + tagTextHtml(tag);
+        return isParted ? `<span class="mdag-tag" data-tag-key="${escapeHtml(tag.key)}">${html}</span>` : html;
     });
-    return drawn ? parts.join(' ') : null;
+    const html = parts.join(' ');
+    return html.includes('\0') && tags.some(({ links }) => links !== undefined) ? html.replaceAll('\0', '\uFFFD') : html;
 }
 
 // タグの並びの中身。ノードの中のタグと吹き出しのタグの行に共通の入口。
-// ロゴが引けたら HTML、1 つも引けないか文脈がなければ書いたとおりの文字 (呼び出し側は textContent で入れる)
-export function tagLineContent(
-    tags: Array<Pick<NodeTag, 'key' | 'values'>>,
-    tagKeys: TagKeyDef[],
-    context: IconRenderContext | null,
-): { html: string } | { text: string } {
-    const html = context ? tagsHtml(tags, tagKeys, context) : null;
-    return html === null ? { text: tags.map(formatTag).join(' ') } : { html };
-}
-
-// タグを 1 つずつに分けた中身。タグごとの要素で行を組むとき (GUI 編集) の入口で、並びは tags の順。
-// 各タグの html は「ロゴ (引けた分だけ) + 書いたとおりの文字」で、タグの間に空白 1 つを挟んで並べると tagLineContent の中身と同じになる
-// (文脈がないか、ロゴが 1 つも引けないときは、文字を逃がしただけの html)
-export function tagParts(
-    tags: Array<Pick<NodeTag, 'key' | 'values'>>,
-    tagKeys: TagKeyDef[],
-    context: IconRenderContext | null,
-): Array<{ key: string; html: string }> {
-    return tags.map((tag) => {
-        const logos = tagLogos(tag, tagKeys, context).map(({ html }) => html);
-        return { key: tag.key, html: logos.join('') + escapeHtml(formatTag(tag)) };
-    });
+// ロゴかリンクがあるか、GUI 編集なら HTML、ほかは文字 (呼び出し側は textContent で入れる)。縦に並べる図では、文字だけの行は間の空白を改行に替える
+export function tagLineContent(tags: DrawnTag[], tagKeys: TagKeyDef[], context: IconRenderContext | null, style?: TagLineStyle): { html: string } | { text: string } {
+    const html = tagsHtml(tags, tagKeys, context, style);
+    return html === null ? { text: tags.map((tag) => tagLabel(tag).text).join(style?.isStacked === true ? '\n' : ' ') } : { html };
 }
 
 // ノードの描画に使う ref (本文の印とタグ)。ref の SVG が入ったときに、描き直すノードを選ぶのに使う

@@ -1,4 +1,5 @@
 // 箱の終わりに出す短い文字。図の中に印を付ける場所のない変化 (番号、開閉の印、書き方)、見えていない詳細とタグ、閉じた枝の中の件数。
+// 図に印を付けない変化 (タグのリンク先だけ) は、タグが見えていなくても知らせない
 // DOM に触らない
 import type { ChangeRef, NodeDiff, NodeKind, VisibleDiff } from '../../diff/diff';
 
@@ -16,7 +17,7 @@ const FOLDS = ['なし', 'あり', '配下も'] as const;
 export function chipsOf(change: NodeDiff | undefined, hidden: readonly ChangeRef[], closed: ClosedCount | undefined): Chip[] {
     const chips: Chip[] = [];
     if (hidden.some(({ surface }) => surface === 'details')) chips.push({ kind: 'details', text: '詳細' });
-    if (hidden.some(({ surface }) => surface === 'tags')) chips.push({ kind: 'tags', text: 'タグ' });
+    if (hidden.some(({ kind, surface }) => surface === 'tags' && kind !== 'tag-link')) chips.push({ kind: 'tags', text: 'タグ' });
     if (change?.nodeKind) chips.push({ kind: 'node-kind', text: `${KINDS[change.nodeKind.from]} → ${KINDS[change.nodeKind.to]}` });
     if (change?.refId) chips.push({ kind: 'ref-id', text: `$id ${change.refId.from ?? 'なし'} → ${change.refId.to ?? 'なし'}` });
     if (change?.fold) chips.push({ kind: 'fold', text: `折りたたみ ${FOLDS[change.fold.from]} → ${FOLDS[change.fold.to]}` });

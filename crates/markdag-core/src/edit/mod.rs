@@ -24,6 +24,7 @@ mod keyed;
 mod left_definitions;
 mod line_changes;
 mod lines;
+mod marked_line;
 mod names;
 mod patch;
 mod raised_html;
@@ -48,7 +49,8 @@ use std::collections::HashSet;
 use self::lines::LinePlan;
 use crate::parse::split_bom;
 use crate::types::{
-    EditOp, EditReason, EditReasonCode, EditSourceResult, InspectNodeResult, LineSplice, NodeTarget,
+    EditOp, EditReason, EditReasonCode, EditSourceResult, InspectNodeResult, LineSplice, LostLink,
+    NodeTarget,
 };
 
 /// 原文に操作を当てる。書き換えたら行の差し替えの列と選び直すもの、そうでなければ変えない理由か断る理由
@@ -91,11 +93,13 @@ fn keeping_bom(source: &str, result: EditSourceResult) -> EditSourceResult {
             select,
             rename,
             notes,
+            tag,
         } => EditSourceResult::Edited {
             splices: restored(splices),
             select,
             rename,
             notes,
+            tag,
         },
         other => other,
     }
@@ -166,8 +170,9 @@ fn restyling_with(source: &str, op: &EditOp, run: &Run, has_comments: bool) -> E
     with_splices_before(source, &before, result)
 }
 
-// 書き換えた結果の差し替えの列 (before を当てたあとの原文に対するもの) の前に before を重ね、source に当てる列にする
-fn with_splices_before(
+// 書き換えた結果の差し替えの列 (before を当てたあとの原文に対するもの) の前に before を重ね、source に当てる列にする。
+// 断った理由の行も、source での行にする
+pub(super) fn with_splices_before(
     source: &str,
     before: &[LineSplice],
     result: EditSourceResult,
@@ -178,11 +183,26 @@ fn with_splices_before(
             select,
             rename,
             notes,
+            tag,
         } => EditSourceResult::Edited {
             splices: lines::composed(source, before, &splices),
             select,
             rename,
             notes,
+            tag,
+        },
+        EditSourceResult::Refused { reason } if !before.is_empty() => EditSourceResult::Refused {
+            reason: match reason.lost {
+                Some(lost) => {
+                    let olds = keyed::old_lines(before, source.split('\n').count());
+                    let line = olds.get(lost.line as usize).copied();
+                    frontmatter::link_lost(LostLink {
+                        line: line.unwrap_or(lost.line),
+                        ..lost
+                    })
+                }
+                None => reason,
+            },
         },
         other => other,
     }
@@ -203,10 +223,36 @@ fn apply(source: &str, op: &EditOp) -> EditSourceResult {
             key,
             value,
             replace_key,
-        } => tags::set_tag(source, nodes, key, value.as_deref(), replace_key.as_deref()),
-        EditOp::RemoveTag { nodes, key } => tags::remove_tag(source, nodes, key),
-        EditOp::ToggleTag { nodes, key, value } => {
-            tags::toggle_tag(source, nodes, key, value.as_deref())
+            replace,
+            input,
+        } => {
+            let wanted = tags::WantedTag {
+                key,
+                value: value.as_deref(),
+                replace_key: replace_key.as_deref(),
+                replace: replace.as_ref(),
+                input: *input,
+            };
+            tags::set_tag(source, nodes, &wanted)
+        }
+        EditOp::RemoveTag { nodes, key, tag } => match tag {
+            Some(tag) => tags::remove_value(source, nodes, tag),
+            None => tags::remove_tag(source, nodes, key),
+        },
+        EditOp::ToggleTag {
+            nodes,
+            key,
+            value,
+            exact,
+            written,
+        } => {
+            let pressed = tags::PressedTag {
+                key,
+                value: value.as_deref(),
+                exact: *exact,
+                written: written.as_deref(),
+            };
+            tags::toggle_tag(source, nodes, &pressed)
         }
         EditOp::ToggleTaskMark { nodes } => tasks::toggle_task_mark(source, nodes),
         EditOp::AddRelation { from, to } => relations::add_relation(source, from, to),
@@ -266,6 +312,7 @@ fn reason(code: EditReasonCode, message: &str) -> EditReason {
         code,
         message: message.to_string(),
         path: None,
+        lost: None,
     }
 }
 

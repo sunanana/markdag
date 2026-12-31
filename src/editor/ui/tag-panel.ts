@@ -1,12 +1,13 @@
 // タグのパネル (タグ追加とタグ選択)。1 つの要素を使い回し、開いている種類を data-panel で示す。図に重ねる位置と、付ける・外す書き換えは呼ぶ側が受け持つ。
 // タグ追加: キーと値の欄 (キーの欄に候補の一覧)、送るボタン (新規は「追加」、付いているタグの編集は「更新」と「新規に戻る」)、選んだノードに付いているタグの行。
-// 行を押すとそのタグの編集にし、行の × でそのキーのタグを外すことを知らせる。Enter (キーの欄でも値の欄でも) と送るボタンで、入れたキーと値を知らせる。
+// 行を押すとそのタグの編集にし、行の × でその行の値を外すことを知らせる。Enter (キーの欄でも値の欄でも) と送るボタンで、入れたキーと値を知らせる。
 // タグ選択: 絞り込みの欄、最近使ったタグの行、区切り線、登録されているタグの行。行を押すと付け外しを知らせ、絞り込みは入れた文字で行を減らすだけ。
 // 行は data-key、data-value (値のないタグは付けない)、data-state (選んだノードの全部に付いている all、一部 some、どれにもない none) を持つ。
+// `[表示](URL)` と書いた値の行は、文字を図に描く形で、本文に書く形を title で出す。同じキーと値の行が並ぶことがあるので、押した行の値は要素から引く。
 // Esc は閉じることを知らせる。変換中 (IME) のキー (isComposing が true か keyCode が 229) は欄に任せる。Tab はブラウザの既定のまま (パネルの中の欄とボタンを動く)。
 // ボタンと行を押してもフォーカスを動かさない (欄に残す)
 import { isComposingKey } from '../keys';
-import { filterTags, tagText, type TagChoice, type TagState } from '../tags';
+import { filterTags, sameTagValue, tagFieldText, tagSource, tagText, type TagChoice, type TagState } from '../tags';
 
 export type TagPanelKind = 'add' | 'select';
 
@@ -31,7 +32,7 @@ export interface TagPanelContent {
 interface TagPanelHandlers {
     // タグ追加で送った。editing は編集していたタグ (新規なら null)
     onSubmit(key: string, value: string, editing: TagChoice | null): void;
-    // 付いているタグの行の × (そのキーのタグを外す)
+    // 付いているタグの行の × (その行の値を外す)
     onRemove(tag: TagChoice): void;
     // タグ選択の行 (付け外し)
     onToggle(row: TagRow): void;
@@ -99,7 +100,7 @@ function block(className: string, text?: string): HTMLDivElement {
 
 // 行の中身の比べ方 (同じなら組み直さない。押している途中の行を消さない)
 function rowsKey(rows: readonly TagRow[]): string {
-    return JSON.stringify(rows.map((row) => [row.key, row.value, row.state]));
+    return JSON.stringify(rows.map((row) => [row.key, row.value, row.written, row.state]));
 }
 
 export class TagPanel {
@@ -121,6 +122,8 @@ export class TagPanel {
     private content: TagPanelContent = { attached: [], recent: [], registered: [], keys: [] };
     // 今描いている行と候補 (同じなら組み直さない)
     private drawn = '';
+    // 行の要素が出しているタグ
+    private readonly rowOf = new WeakMap<Element, TagRow>();
 
     constructor(private readonly handlers: TagPanelHandlers) {
         const element = document.createElement('div');
@@ -139,7 +142,7 @@ export class TagPanel {
         const fields = block('mdag-editor-tag-fields');
         fields.append(this.keyField, colon, this.valueField, this.keyList);
         this.addButton = actionButton('add', '追加', '選んだノードにタグを付ける (Enter)');
-        this.updateButton = actionButton('update', '更新', '編集しているタグを書き換える (Enter)。キーを変えると、もとのキーのタグは外れる');
+        this.updateButton = actionButton('update', '更新', '編集しているタグを書き換える (Enter)。キーを変えると、もとのキーからは外れる');
         this.newButton = actionButton('new', '新規に戻る', '編集をやめて、新しいタグの入力に戻る');
         this.addButton.addEventListener('click', () => this.submit());
         this.updateButton.addEventListener('click', () => this.submit());
@@ -230,9 +233,9 @@ export class TagPanel {
     // 付いているタグの編集にする (キーと値を入れ、送るボタンを「更新」と「新規に戻る」にして、キーの欄にフォーカス)
     edit(tag: TagChoice): void {
         if (this.opened !== 'add') return;
-        this.editingTag = { key: tag.key, value: tag.value };
+        this.editingTag = tag;
         this.keyField.value = tag.key;
-        this.valueField.value = tag.value ?? '';
+        this.valueField.value = tagFieldText(tag);
         this.actions.replaceChildren(this.newButton, this.updateButton);
         this.markEditing();
         this.focusField(this.keyField);
@@ -278,22 +281,15 @@ export class TagPanel {
         if (this.opened === null || !(event.target instanceof Element)) return;
         const rowElement = event.target.closest<HTMLElement>('.mdag-editor-tag-row');
         if (!rowElement || !this.element.contains(rowElement)) return;
-        const row = this.rowOf(rowElement);
+        const row = this.rowOf.get(rowElement);
         if (!row) return;
         if (this.opened === 'select') {
             this.handlers.onToggle(row);
             return;
         }
-        if (event.target.closest('[data-action="remove"]')) this.handlers.onRemove({ key: row.key, value: row.value });
-        else this.edit(row);
-    }
-
-    // 行の要素が指すタグ (今の中身から引く)
-    private rowOf(element: HTMLElement): TagRow | null {
-        const key = element.dataset.key;
-        const value = element.dataset.value ?? null;
-        const rows = this.opened === 'add' ? this.content.attached : [...this.content.recent, ...this.content.registered];
-        return rows.find((row) => row.key === key && row.value === value) ?? null;
+        const { state: _, ...tag } = row;
+        if (event.target.closest('[data-action="remove"]')) this.handlers.onRemove(tag);
+        else this.edit(tag);
     }
 
     // 行と候補を描く。force でなければ、前と同じ中身 (と絞り込み) なら組み直さない
@@ -355,6 +351,7 @@ export class TagPanel {
     // 行の要素。removable なら × を付ける (タグ追加の付いているタグ)。タグ選択の行は付いている数の状態を aria-checked でも示す
     private rowElement(row: TagRow, removable: boolean): HTMLDivElement {
         const element = block('mdag-editor-tag-row');
+        this.rowOf.set(element, row);
         element.dataset.key = row.key;
         if (row.value !== null) element.dataset.value = row.value;
         element.dataset.state = row.state;
@@ -369,13 +366,14 @@ export class TagPanel {
             pick.setAttribute('aria-checked', ARIA_CHECKED[row.state]);
             pick.title = `${STATE_LABEL[row.state]} (押すたびに付け外し)`;
         }
+        if (row.written !== undefined) pick.title = `${tagSource(row)}\n${pick.title}`;
         element.append(pick);
         if (removable) {
             const remove = document.createElement('button');
             remove.type = 'button';
             remove.className = 'mdag-editor-tag-remove';
             remove.dataset.action = 'remove';
-            remove.title = 'このキーのタグを、選んだノードから外す';
+            remove.title = 'このタグを、選んだノードから外す (同じキーのほかの値は残る)';
             remove.setAttribute('aria-label', '外す');
             remove.textContent = '×';
             element.append(remove);
@@ -387,8 +385,8 @@ export class TagPanel {
     private markEditing(): void {
         const editing = this.editingTag;
         for (const element of this.attachedBody.querySelectorAll<HTMLElement>('.mdag-editor-tag-row')) {
-            const match = editing !== null && element.dataset.key === editing.key && (element.dataset.value ?? null) === editing.value;
-            element.toggleAttribute('data-editing', match);
+            const row = this.rowOf.get(element);
+            element.toggleAttribute('data-editing', editing !== null && row !== undefined && sameTagValue(row, editing));
         }
     }
 }

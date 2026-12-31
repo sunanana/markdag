@@ -251,6 +251,7 @@ fn reason(code: EditReasonCode, message: String) -> EditReason {
         code,
         message,
         path: None,
+        lost: None,
     }
 }
 

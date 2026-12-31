@@ -73,6 +73,9 @@
         drop-shadow(var(--mdag-halo-d) var(--mdag-halo-d) 0 var(--markdag-bg)) drop-shadow(calc(-1 * var(--mdag-halo-d)) calc(-1 * var(--mdag-halo-d)) 0 var(--markdag-bg))
         drop-shadow(var(--mdag-halo-d) calc(-1 * var(--mdag-halo-d)) 0 var(--markdag-bg)) drop-shadow(calc(-1 * var(--mdag-halo-d)) var(--mdag-halo-d) 0 var(--markdag-bg));
 }
+/* タグは字の間が狭く、値のリンクの影が、すぐ前の「:」や後ろの「,」の上に重なって消すので、左右へはみ出す影を切り取る (隣の字は、自分の縁取りを持つ)。
+   0.5px は字のはみ出しの分。キーボードで選んだときは、枠が切れるので切り取らない */
+.mdag-tags a:not(:focus-visible) { clip-path: inset(-4px -0.5px); }
 .mdag-bands { display: inline-flex; gap: 2px; }
 .mdag-bands i { display: block; width: 4px; border-radius: 2px; }
 .mdag-labels, .mdag-tags, .mdag-badge { align-self: center; font-size: 11px; color: var(--markdag-muted); }
@@ -83,6 +86,67 @@
 .mdag-tags { display: none; }
 .mdag-node[data-tags="always"] .mdag-tags { display: inline; }
 .mdag-node[data-details="always"]:not([data-tags="never"]) .mdag-tags { display: inline; }
+/* タグを題の下に、1 行に 1 つずつ並べる図 (markdag.tags.direction が TB で、図の要素に data-tag-direction="TB" が付く)。
+   描画の側が、タグの行のある箱に mdag-stacked を付け、題のあとのまとまり (詳細、コード、表、段落) を、内容の 2 つ目の要素 mdag-after に分ける (分けた箱は mdag-parted) */
+.markdag[data-tag-direction="TB"] .mdag-tag { display: block; width: fit-content; }
+.markdag[data-tag-direction="TB"] .mdag-tags,
+.markdag[data-tag-direction="TB"] .mdag-popover-tags { line-height: 15px; white-space: pre-line; }
+/* 差分で丸ごと消えたタグの前に入る空白。何も描かない行の区切りにして、消えたタグも 1 行に 1 つずつ並べる */
+.markdag[data-tag-direction="TB"] :is(.mdag-tags, .mdag-popover-tags) > [data-diff-only]:not(.mdag-diff-del) { display: block; }
+/* タグが見えるノードの箱。部品がなければ、題、タグの行、続きを上から積む (ノードの多い図で、格子は配置の計算が重い)。
+   題がないと、行の基準の線が空の行にそろって箱が下がるので、箱の上の端をそろえる。
+   積むのは float で、どれも中身の幅になり、中の余白が外へ出ない。格子と flex の箱の中では float は効かない (幅を指定すると、格子でまたがる列の幅がブラウザごとに変わる) */
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked { display: inline-block; vertical-align: top; }
+/* 題の右に部品のある箱 (mdag-beside か、i のボタンが見えるとき) は格子。タグが見えないで、題と続きに分けた箱も同じ。
+   列は、色の帯、題、部品 (1 つずつ)、残り。部品のない列に隙間ができないよう、間は gap ではなく部品の余白で空ける */
+.mdag-parted,
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-beside,
+.mdag-node[data-tags="always"][data-has-details]:not([data-details="always"], [data-details="never"]) .mdag-stacked { display: inline-grid; grid-template-columns: repeat(6, auto) 1fr; gap: 0; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-bands, .mdag-parted > .mdag-bands { margin-right: 4px; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-labels,
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-badge,
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-diff-chips,
+.mdag-parted > .mdag-labels,
+.mdag-parted > .mdag-badge,
+.mdag-parted > .mdag-diff-chips { margin-left: 4px; }
+.mdag-stacked > .mdag-bands { grid-area: 1 / 1; }
+.mdag-stacked > .mdag-content { float: left; clear: both; grid-area: 1 / 2; }
+.mdag-stacked > .mdag-labels { grid-area: 1 / 3; }
+.mdag-stacked > .mdag-badge { grid-area: 1 / 5; }
+.mdag-stacked > .mdag-diff-chips { grid-area: 1 / 6; }
+/* タグが見えないノード。題と続きを上下に置き、帯と部品は 2 行にまたがらせて、分けないときと同じ見た目にする。
+   題のない箱は、続きを内容の要素の代わりに並べる */
+.mdag-node:not([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-untitled > .mdag-content:empty { display: none; }
+.mdag-untitled > .mdag-after { order: -1; }
+.mdag-untitled > .mdag-bands { order: -2; }
+.mdag-parted > .mdag-after { grid-area: 2 / 2; }
+.mdag-parted > .mdag-bands,
+.mdag-parted > .mdag-labels,
+.mdag-parted > .mdag-badge,
+.mdag-parted > .mdag-diff-chips { grid-row: 1 / span 2; }
+.markdag .mdag-node .mdag-parted > .mdag-note-mark { grid-area: 1 / 4 / span 2; margin-left: 4px; }
+/* タグが見えるノードの格子。1 行目に題と部品、2 行目にタグの行、3 行目に続き。部品は題の 1 行目の高さにそろえ、行を高くしない */
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-bands { grid-row: 1 / span 3; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-tags { display: block; float: left; clear: both; grid-area: 2 / 2 / auto / -1; justify-self: start; align-self: start; padding: 2px 0 3px; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-after { grid-area: 3 / 2 / auto / -1; justify-self: start; }
+/* タグのすぐ下の詳細は、上の余白を持たない (タグの行の下の余白が、間の 3px になる) */
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) :is(.mdag-after > .mdag-details:first-child, .mdag-gone-tags + .mdag-details) { margin-top: 0; }
+/* 差分で消えたタグだけの行。内容の要素の中の、題のすぐ下に置く。行を inline-block にすると、中止したタスクの取り消し線が中へ及ばない */
+.mdag-gone-tags { line-height: 0; cursor: auto; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-gone-tags > .mdag-tags { display: inline-block; vertical-align: top; padding: 2px 0 3px; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-labels,
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-badge,
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-diff-chips { grid-row: 1; align-self: start; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-badge { line-height: 18px; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-diff-chips { margin-top: 1px; }
+.markdag .mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-note-mark { grid-area: 1 / 4; align-self: start; margin: 2px 0 0 4px; }
+/* 題がなければ、部品はタグの 1 行目の右に並べる。空の題は、タグの幅まで広げない (名前の入力欄が、部品のない箱と同じ所に出る) */
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-content:empty { justify-self: start; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-content:empty ~ .mdag-tags { grid-column: 2; }
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-content:empty ~ .mdag-labels,
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-content:empty ~ .mdag-note-mark,
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-content:empty ~ .mdag-badge,
+.mdag-node:is([data-tags="always"], [data-details="always"]:not([data-tags="never"])) .mdag-stacked > .mdag-content:empty ~ .mdag-diff-chips { grid-row: 2; }
 /* タスクの項目は、記号でも文字でもクリックで状態を切り替えられる。順 (markdag.tasks.cycle) にない状態は変わらないので、押せる見た目にしない */
 .mdag-node[data-task]:not([data-task-fixed]) .mdag-content { cursor: pointer; }
 /* 書き出した HTML ではタスクを切り替えられないので、指の形にしない */
@@ -96,7 +160,7 @@
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) { --mdag-dim: 35%; }
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-box { color: color-mix(in srgb, currentColor var(--mdag-dim), var(--markdag-bg)); }
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) :is(.mdag-labels, .mdag-tags) { color: color-mix(in srgb, var(--markdag-muted) var(--mdag-dim), var(--markdag-bg)); }
-.mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-content a { color: color-mix(in srgb, var(--markdag-a-color) var(--mdag-dim), var(--markdag-bg)); }
+.mdag-node[data-dimmed]:not(:hover):not([data-faded]) :is(.mdag-content, .mdag-tags) a { color: color-mix(in srgb, var(--markdag-a-color) var(--mdag-dim), var(--markdag-bg)); }
 .mdag-node[data-dimmed][data-milestone]:not(:hover):not([data-faded]) :is(.mdag-content, .mdag-content p)::before { color: color-mix(in srgb, var(--markdag-accent) var(--mdag-dim), var(--markdag-bg)); }
 /* 地の色を持つ code と mark (pre の中の code も) は、opacity で薄くすると地も字と同じだけ透けて下の線が字に重なる。地と字の色をそれぞれ背景の色と混ぜ、
    地で線を隠す (code の地は薄くしないときと同じ割合だけ透かす)。混ぜる元は、薄くしないときに効いている色 (code は変数、mark の字はブラウザの既定の MarkText) */
@@ -113,11 +177,11 @@
 /* 開いた詳細の左の縦線は枠の色で描かれ、字の色の混ぜ合わせが届かないので、同じ割合で背景の色と混ぜる */
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-details { border-left-color: color-mix(in srgb, var(--markdag-border) var(--mdag-dim), var(--markdag-bg)); }
 .mdag-node[data-dimmed]:not(:hover):not([data-faded]) :is(input, select, button, textarea, iframe, video, audio, canvas, img, .mdag-bands, .mdag-note-mark, .mdag-badge, .mdag-emoji, .mdag-icon[data-icon-color="original"], .mdag-icon[data-icon-kind="emoji"]) { opacity: 0.35; }
-.mdag-node[data-milestone] .mdag-content::before { content: '◆ '; color: var(--markdag-accent); }
+.mdag-node[data-milestone] .mdag-content:not(:where(.mdag-after))::before { content: '◆ '; color: var(--markdag-accent); }
 /* 空行のあるリストの名前は段落に包まれる。内容の先頭に置いた ◆ は段落の上の行になるので、段落の先頭に置いて名前と同じ行に出す */
 @supports selector(:has(a)) {
     .mdag-node[data-milestone] .mdag-content:has(> p:nth-child(1 of :not(.mdag-details, [data-diff-only])), > .mdag-task-label:nth-child(1 of .mdag-task-label) > p:nth-child(1 of :not([data-diff-only])))::before { content: none; }
-    .mdag-node[data-milestone] .mdag-content :where(.mdag-content > p:nth-child(1 of :not(.mdag-details, [data-diff-only])), .mdag-content > .mdag-task-label:nth-child(1 of .mdag-task-label) > p:nth-child(1 of :not([data-diff-only])))::before { content: '◆ '; color: var(--markdag-accent); }
+    .mdag-node[data-milestone] .mdag-content:not(:where(.mdag-after)) :where(.mdag-content > p:nth-child(1 of :not(.mdag-details, [data-diff-only])), .mdag-content > .mdag-task-label:nth-child(1 of .mdag-task-label) > p:nth-child(1 of :not([data-diff-only])))::before { content: '◆ '; color: var(--markdag-accent); }
 }
 /* 印と検索の部品の大きさは、ページの CSS が button や input[type="checkbox"] などの大きさと字を決めていても変えない。
    大きさに効くプロパティを、まずここでブラウザの既定値に戻し (ページの CSS だけを打ち消す)、部品ごとの値はそれぞれの規則で決める。
@@ -159,8 +223,8 @@
 .mdag-content p { margin: 0; }
 .mdag-content pre { margin: 0; }
 /* 字の飾り。em はブラウザの既定と同じ値だが、使う側のリセットの CSS (要素名だけの規則) に勝つように書く */
-.mdag-content a { color: var(--markdag-a-color); }
-.mdag-content a:hover { color: var(--markdag-a-hover-color); }
+:is(.mdag-content, .mdag-tags) a { color: var(--markdag-a-color); }
+:is(.mdag-content, .mdag-tags) a:hover { color: var(--markdag-a-hover-color); }
 .mdag-content em { font-style: italic; }
 /* 既定の bolder では親の 300 から 400 にしかならないブラウザがあるので、bold で 700 にそろえる */
 .mdag-content strong { font-weight: bold; }
@@ -565,14 +629,14 @@
     /* 色そのものが意味を持つ所は、置き換えさせない */
     .mdag-bands i, .mdag-legend-chip { forced-color-adjust: none; }
     /* 薄く表示するタスク */
-    .mdag-node[data-dimmed]:not(:hover):not([data-faded]) :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-content a, .mdag-content code, .mdag-content mark),
+    .mdag-node[data-dimmed]:not(:hover):not([data-faded]) :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-tags a, .mdag-content a, .mdag-content code, .mdag-content mark),
     .mdag-node[data-dimmed][data-milestone]:not(:hover):not([data-faded]) :is(.mdag-content, .mdag-content p)::before { color: GrayText; }
     .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-content :is(code, mark) { background: transparent; }
     .mdag-node[data-dimmed]:not(:hover):not([data-faded]) .mdag-details { border-left-color: GrayText; }
     /* 強調から外れたノードと、検索に一致しないノード。描画の側がノードに付ける opacity では、文字の下に敷いた地も透けて下を通る線が文字に重なるので、
        打ち消して、薄く表示するタスクと同じ示し方にする。色を替えられない部品だけを opacity で薄くする。ズームの途中の代わりの絵には文字がないので、ノードごと薄いままにする */
     .markdag:not([data-lod]) .mdag-node[data-faded] { opacity: 1 !important; }
-    .markdag:not([data-lod]) .mdag-node[data-faded] :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-content a, .mdag-content code, .mdag-content mark),
+    .markdag:not([data-lod]) .mdag-node[data-faded] :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-tags a, .mdag-content a, .mdag-content code, .mdag-content mark),
     .markdag:not([data-lod]) .mdag-node[data-faded][data-milestone] :is(.mdag-content, .mdag-content p)::before { color: GrayText; }
     .markdag:not([data-lod]) .mdag-node[data-faded] .mdag-content :is(code, mark) { background: transparent; }
     .markdag:not([data-lod]) .mdag-node[data-faded] .mdag-details { border-left-color: GrayText; }
@@ -580,11 +644,11 @@
     /* 差分。影だけで描く文字は消えてしまい、ぼかした字は読みにくいので、変わっていない文字は薄く表示するタスクと同じ色で示す。
        重ねる色はどれも同じ地の色になって字を隠すので出さず、増えた文字は下線、消えた文字は取り消し線、ノードは枠で示す */
     .markdag[data-diff]:not([data-diff-yield], [data-lod]) .mdag-nodes > .mdag-node:not([data-diff]) .mdag-box { filter: none; opacity: 1; }
-    .markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > .mdag-node:not([data-diff], [data-selected]) :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-content a, .mdag-content code, .mdag-content mark) { color: GrayText; }
+    .markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > .mdag-node:not([data-diff], [data-selected]) :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-tags a, .mdag-content a, .mdag-content code, .mdag-content mark) { color: GrayText; }
     .markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > [data-diff="changed"]:where(:not([data-selected])) .mdag-box > :is(.mdag-content, .mdag-labels, .mdag-tags, .mdag-badge) { -webkit-text-fill-color: GrayText; text-shadow: none; }
     .markdag[data-diff]:not([data-diff-yield]) .mdag-nodes > [data-diff="changed"]:where(:not([data-selected])) .mdag-box { --mdag-part-filter: none; }
     .markdag[data-diff-yield]:not([data-lod]) .mdag-diff-ghost { opacity: 1; }
-    .markdag[data-diff-yield]:not([data-lod]) .mdag-diff-ghost :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-content a, .mdag-content code, .mdag-content mark) { color: GrayText; }
+    .markdag[data-diff-yield]:not([data-lod]) .mdag-diff-ghost :is(.mdag-box, .mdag-labels, .mdag-tags, .mdag-tags a, .mdag-content a, .mdag-content code, .mdag-content mark) { color: GrayText; }
     .mdag-canvas { --mdag-diff-line-blur: none !important; }
     .mdag-diff-ins { text-decoration: underline; }
     .markdag .mdag-diff-pulses { display: none; }

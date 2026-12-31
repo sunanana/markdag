@@ -9,12 +9,12 @@ use super::content::{Content, NameStep, content_diff, name_end};
 use super::sequence::{Interner, Work, degree};
 use super::types::{
     ChangeStatus, CodeLine, CodeOp, ContentPart, CountedDiff, DetailsDiff, DiffInput, DiffSummary,
-    Enclosure, ExternalKind, FromTo, IconChange, MoveKind, NodeDiff, NodeMove, NodeRef, NodeSide,
-    NodeStatus, Op, Side, Surface, TagChange, ValueStep, VisibleDiff,
+    Enclosure, ExternalKind, FromTo, IconChange, LinkTarget, MoveKind, NodeDiff, NodeMove, NodeRef,
+    NodeSide, NodeStatus, Op, Side, Surface, TagChange, TagLinkChange, ValueStep, VisibleDiff,
 };
 use super::visible::{initial_visibility, visible_diff};
 use super::{CONTENT_WORK, ComparedDocument, Comparison, compare};
-use crate::model::tags::format_tag;
+use crate::model::tags::tag_label;
 use crate::model::util::{JsValue, js_json_stringify, to_u32};
 use crate::native::to_js_value;
 use crate::types::{Diagnostic, NodeKind, NodeTag, SourcePosition};
@@ -181,13 +181,22 @@ impl Writer<'_> {
         }
         if let Some(tags) = &node.tags {
             // 足した、消した、値が変わったの順
-            let mut tags: Vec<&TagChange> = tags.iter().collect();
-            tags.sort_by_key(|tag| match tag.status {
+            let mut changed: Vec<&TagChange> =
+                tags.iter().filter(|tag| tag.changes_values()).collect();
+            changed.sort_by_key(|tag| match tag.status {
                 ChangeStatus::Added => 0,
                 ChangeStatus::Removed => 1,
                 ChangeStatus::Changed => 2,
             });
-            write("タグ", listed(tags.into_iter().map(tag_text)));
+            if !changed.is_empty() {
+                write("タグ", listed(changed.into_iter().map(tag_text)));
+            }
+            let mut links = (tags.iter())
+                .flat_map(|tag| tag.links.iter().map(|link| tag_link_text(&tag.key, link)))
+                .peekable();
+            if links.peek().is_some() {
+                write("タグのリンク", listed(links));
+            }
         }
         // 受け継いだ分だけの増減は、受け継ぐ元のノードの行で分かる
         if let Some(groups) = node.groups.as_ref().filter(|groups| !groups.own.is_empty()) {
@@ -714,19 +723,43 @@ fn icons_text(icons: &IconChange) -> String {
     listed(added.chain(removed).chain(redrawn))
 }
 
-fn tag_text(tag: &TagChange) -> String {
-    let written = |values: &[String]| {
-        format_tag(&NodeTag {
-            key: tag.key.clone(),
-            values: values.to_vec(),
-            // 位置は文字に出ない
-            at: SourcePosition {
-                line: 1,
-                column: 1,
-                length: 0,
-            },
-        })
+// リンクを付けずに書いたタグ
+fn plain_tag_text(key: &str, values: &[String]) -> String {
+    tag_label(&NodeTag {
+        key: key.to_string(),
+        values: values.to_vec(),
+        // 位置は文字に出ない
+        at: SourcePosition {
+            line: 1,
+            column: 1,
+            length: 0,
+        },
+        links: Vec::new(),
+    })
+}
+
+fn tag_link_text(key: &str, link: &TagLinkChange) -> String {
+    let title = |link: &Option<LinkTarget>| link.as_ref().and_then(|link| link.title.clone());
+    let with_title = title(&link.from) != title(&link.to);
+    let text = |link: &Option<LinkTarget>| match link {
+        Some(LinkTarget {
+            href,
+            title: Some(title),
+        }) if with_title => {
+            format!(
+                "{href} {}",
+                js_json_stringify(&JsValue::String(title.clone()))
+            )
+        }
+        Some(link) => link.href.clone(),
+        None => NONE.to_string(),
     };
+    let tag = plain_tag_text(key, std::slice::from_ref(&link.value));
+    format!("{tag} {}", arrow(&text(&link.from), &text(&link.to)))
+}
+
+fn tag_text(tag: &TagChange) -> String {
+    let written = |values: &[String]| plain_tag_text(&tag.key, values);
     // 値だけの書き方は、キーだけの書き方との差 (キーと値の間の記号も除く)
     let key = written(&[]);
     let values = |values: &[String]| written(values)[key.len() + 1..].to_string();

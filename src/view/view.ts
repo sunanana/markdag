@@ -41,15 +41,16 @@ import { cleaned, type Drawn, type Range } from './edges/polyline';
 import { aloneOf } from './edges/shares';
 import { axesOf, shiftsBetween, stretchedRoutes, withBends, withHubShifts } from './edges/stretch';
 import { Trunks, type TrunkLook, type TrunkOwner } from './edges/trunks';
-import { wrapEmoji } from './emoji';
+import { unwrapEmoji, wrapEmoji } from './emoji';
 import { groupBands, groupLabels } from './group-parts';
 import { redrawIconMark } from './icon-mark';
-import { frameLabelParts, groupIconRefs, groupLogoHtml, IconSvgStore, legendLogoHtml, nodeIconRefs, tagLineContent, tagParts, withIconMarks, type IconRenderContext } from './icons';
+import { frameLabelParts, groupIconRefs, groupLogoHtml, IconSvgStore, legendLogoHtml, nodeIconRefs, withIconMarks, type IconRenderContext } from './icons';
 import { isPaintOnly, LabelWidths, measureTitles, rowHeightOf } from './measured';
 import { movedFrom, PanZoom } from './pan-zoom';
 import { lightEdge, PushBack, pushParts, type Push, type PushToward, type Reaction } from './push-back';
 import { arrowMarker, placeAfter, svgElement, writeAttribute } from './svg';
 import { setSearchPort, type GroupMark, type SearchListener, type SearchMarks, type SearchPort, type ShownPlaces, type Travel } from './search-port';
+import { addGoneLine, arrangeContent, contentParts, fillTagLine, isOnGoneLine, matchParts, namePlaceOf, redrawTagLogos, tagLineOf, TASK_LABEL_CLASS, wholeContentOf, type Measurable, type TagLineContent } from './tag-line';
 
 // 標準の配置 (レイアウト木 + flextree) の代わりに使う配置。別の方式と見比べるための差し込み口で、
 // 兄弟の並びは結果の縦の位置から決め、動きの補間はしない
@@ -406,7 +407,7 @@ interface OverlaySubject {
 const isLaidOut = (element: Element): boolean => (typeof element.checkVisibility === 'function' ? element.checkVisibility() : element.getClientRects().length > 0);
 
 // 要素の今の矩形を、図の領域の左上からの、図の要素の中の px で読む
-const rectWithin = (element: Element, space: ClientSpace): Rect => space.rect(element.getBoundingClientRect());
+const rectWithin = (element: Measurable, space: ClientSpace): Rect => space.rect(element.getBoundingClientRect());
 
 // 重ねた要素を place に置いたときの矩形。own は要素の大きさ (top、bottom、left、right、top-right で使う)
 function overlaySpot(place: OverlayPlacement, subject: OverlaySubject, own: { width: number; height: number }, gap: number): Rect & { place: OverlayPlacement } {
@@ -509,13 +510,16 @@ function besideRect<T extends Rect>(spot: T, rect: Rect, left: number): T | null
 // クリックしても、チェックの切り替えに読み替えてはいけない要素 (それ自身が操作を受けるもの)
 const CONTROLS = 'button, input, select, textarea, label, summary, option, video, audio, iframe, [contenteditable], [onclick]';
 const INTERACTIVE = `a, ${CONTROLS}`;
+// タグの値のリンクの上か。ここの押下とクリックは <a> の既定の動きに任せ、図の操作にも編集の操作にもしない
+const isOnTagLink = ({ target }: Event): boolean => target instanceof Element && target.closest(':is(.mdag-tags, .mdag-popover-tags) a') !== null;
 const CHECKABLE = 'input[type="checkbox"], input[type="radio"]';
 
 // ノードの文字をクリックしたときに切り替えるチェックボックスを探す。クリックした場所から外側へたどり、
-// チェックボックスを 1 つだけ含む最も内側の範囲を採る。2 つ以上ある範囲に達したら、どれのことか決められないのでやめる
-function findLoneCheckbox(content: Element, target: Element): HTMLInputElement | null {
-    for (let scope: Element | null = target; scope; scope = scope === content ? null : scope.parentElement) {
-        const inputs = scope.querySelectorAll<HTMLInputElement>(CHECKABLE);
+// チェックボックスを 1 つだけ含む最も内側の範囲を採る。2 つ以上ある範囲に達したら、どれのことか決められないのでやめる。
+// whole は area を含む内容の全部 (題と続きに分けたノードでは 2 つ) で、area の中で見つからなければ、そこまで広げる
+function findLoneCheckbox(area: Element, target: Element, whole: readonly Element[]): HTMLInputElement | null {
+    for (let scope: Element | null = target; scope; scope = scope === area ? null : scope.parentElement) {
+        const inputs = (scope === area ? whole : [scope]).flatMap((part) => [...part.querySelectorAll<HTMLInputElement>(CHECKABLE)]);
         if (inputs.length === 1) return inputs[0] ?? null;
         if (inputs.length > 1) return null;
     }
@@ -534,10 +538,6 @@ function removeChildren(layer: Element): void {
         }
     }
 }
-
-// タスクのノードの内容のうち、詳細のブロック以外 (状態の絵と文字) を包む span のクラス。
-// 中止の取り消し線を、詳細に及ぼさず文字にだけ引くための入れ物
-const TASK_LABEL_CLASS = 'mdag-task-label';
 
 function wrapTaskLabel(content: HTMLElement): void {
     let run: ChildNode[] = [];
@@ -1406,6 +1406,7 @@ export class MarkdagView {
             model: diff.base.model,
             icons: baseIcons,
             applyModes: ({ node }, element) => this.applyNodeModes(node, element),
+            stacksTags: this.stacksTags(),
             observe: (box) => this.observer.observe(box),
             unobserve: (box) => this.observer.unobserve(box),
             onImage: () => this.scheduleUpdate(),
@@ -1470,10 +1471,10 @@ export class MarkdagView {
         this.diff.limitTo(after);
         for (const id of changed) {
             const element = this.elements.get(id);
-            const content = this.boxes.get(id)?.querySelector<HTMLElement>(':scope > .mdag-content');
-            if (element && content) marks.node(id, element, content);
+            const box = this.boxes.get(id);
+            if (element && box) marks.node(id, element, contentParts(box));
         }
-        for (const { line, id } of this.tagLines()) if (changed.has(id)) this.fillTags(line, id);
+        for (const { line, id } of this.tagLines()) if (changed.has(id)) this.redrawTagLine(line, id);
         const shown = this.popoverNode;
         const details = this.popover.querySelector<HTMLElement>('.mdag-details');
         if (shown && details && changed.has(shown.id) && this.detailsInPopover(shown)) marks.popoverLogos(shown.id, details);
@@ -2654,8 +2655,7 @@ export class MarkdagView {
         if ('node' in target) {
             const rect = boxRect(target.node);
             if (!rect) return null;
-            const content = this.boxes.get(target.node)?.querySelector(':scope > .mdag-content');
-            return { rect, label: content ? rectWithin(content, space) : rect, labelAs: 'cover' };
+            return { rect, label: this.namePlaceIn(target.node, context) ?? rect, labelAs: 'cover' };
         }
         if ('nodes' in target) {
             const rects = target.nodes.flatMap((id) => boxRect(id) ?? []);
@@ -2668,6 +2668,15 @@ export class MarkdagView {
         if (frame) return { rect: rectWithin(frame.outline, space), label: boundsOf(frame.label.map((part) => rectWithin(part, space))), labelAs: 'top' };
         const members = [...model.groupsOf].flatMap(([id, groups]) => (groups.includes(target.group) ? (boxRect(id) ?? []) : []));
         return members.length > 0 ? { rect: boundsOf(members), label: null, labelAs: 'top' } : null;
+    }
+
+    // ノードの名前の入力欄を重ねる矩形
+    private namePlaceIn(id: number, { space, k }: OverlayContext): Rect | null {
+        const box = this.boxes.get(id);
+        const found = box && namePlaceOf(box);
+        if (!found) return null;
+        const rect = rectWithin(found.place, space);
+        return found.emptyRow ? { ...rect, height: (rowHeightOf(this.nodeLayer) ?? 2 * TITLE_MIDDLE) * k } : rect;
     }
 
     private hasNode(id: number): boolean {
@@ -3171,7 +3180,13 @@ export class MarkdagView {
         outer.className = 'mdag-outer';
         const box = document.createElement('div');
         box.className = 'mdag-box';
-        box.addEventListener('pointerdown', (event) => this.hooks.onNodePointerDown?.(node, event), { capture: true });
+        box.addEventListener(
+            'pointerdown',
+            (event) => {
+                if (!isOnTagLink(event)) this.hooks.onNodePointerDown?.(node, event);
+            },
+            { capture: true },
+        );
 
         // ノードの中のカスタム要素は、中身を入れた所と、差分の印を付けた所で動く。そこで文書が替わったら、この要素は前の文書のもの。
         // 印は、替わった文書のものを付けないよう、中身を入れたあとに見てから控える
@@ -3182,22 +3197,17 @@ export class MarkdagView {
         if (isOver()) return element;
         // 薄れている間に初めて描くノードには、差分の印を付けない
         const marks = this.diff.shown === null ? null : this.marks;
+        // 印を外したあとの中身で、題と続きを分け直す。外すのは付けた逆の順なので、先に頼んでおくと最後になる
+        if (marks && this.diff.nodeOf(node.id)) marks.onEnd(() => this.arrange(node, box));
         const bands = model && groupBands(model, node.id);
         if (bands) box.append(bands);
         marks?.bands(node.id, box);
         const held = marks?.content(node, content) ?? [];
-        marks?.node(node.id, element, content);
+        marks?.node(node.id, element, [content]);
         if (node.task) wrapTaskLabel(content);
         marks?.milestone(node.id, content);
         for (const part of [content, ...held]) wrapEmoji(part);
-        // ノードの中の操作が、パンやダブルクリックでのズームにならないようにする
-        for (const type of ['pointerdown', 'mousedown', 'touchstart', 'dblclick']) content.addEventListener(type, this.shieldContent);
-        // チェックボックスは、箱だけでなく文字をクリックしても切り替わるようにする
-        content.addEventListener('click', (event) => this.handleTextClick(node, content, event));
-        content.addEventListener('dblclick', (event) => {
-            const onDetails = event.target instanceof Element && event.target.closest('.mdag-details') !== null;
-            this.hooks.onNodeDoubleClick?.(node, onDetails ? 'details' : 'label', event);
-        });
+        this.listenContent(node, content);
         // 詳細の引用ブロックは、内容の中の書かれた位置にある。開いて表示する場合はその場に出て、ノードの大きさに含まれるので、
         // 配置もそのぶん広がる。タスクのノードでは、詳細の文のクリックも内容のクリックとして、タスクの切り替えになる
         box.append(content);
@@ -3214,9 +3224,14 @@ export class MarkdagView {
             tagLabels.className = 'mdag-tags';
             this.fillTags(tagLabels, node.id);
             this.listenTagClicks(tagLabels, () => node, 'node');
+            // タグの行は内容の外にあるので、リンクの上の押下は、ここで内容と同じように止める
+            if (model?.tagsOf.get(node.id)?.some(({ links }) => links !== undefined)) {
+                for (const type of ['pointerdown', 'mousedown', 'touchstart', 'dblclick']) tagLabels.addEventListener(type, this.shieldTagLink);
+            }
             box.append(tagLabels);
         }
         if (marks) this.addGoneParts(node, element, box, marks);
+        this.arrange(node, box);
         if (node.details !== null) element.dataset.hasDetails = '';
         if (node.details !== null || hasTags) this.addPopoverTrigger(node, box);
         const badge = document.createElement('span');
@@ -3238,6 +3253,30 @@ export class MarkdagView {
         return element;
     }
 
+    // 内容の要素 (題と、縦に並べたタグの下の続き) の、押下、クリック、ダブルクリックの受け口
+    private listenContent(node: OutlineNode, content: HTMLElement): void {
+        // ノードの中の操作が、パンやダブルクリックでのズームにならないようにする
+        for (const type of ['pointerdown', 'mousedown', 'touchstart', 'dblclick']) content.addEventListener(type, this.shieldContent);
+        // チェックボックスは、箱だけでなく文字をクリックしても切り替わるようにする
+        content.addEventListener('click', (event) => this.handleTextClick(node, content, event));
+        content.addEventListener('dblclick', (event) => {
+            if (isOnGoneLine(event)) return;
+            const onDetails = event.target instanceof Element && event.target.closest('.mdag-details') !== null;
+            this.hooks.onNodeDoubleClick?.(node, onDetails ? 'details' : 'label', event);
+        });
+    }
+
+    // タグを題の下に縦に並べる文書か (markdag.tags.direction)
+    private stacksTags(): boolean {
+        return this.model?.tagDirection === 'TB';
+    }
+
+    // 題のあとのまとまりを、今の中身とタグの行に合わせて分けるか、内容の要素に戻す
+    private arrange(node: OutlineNode, box: HTMLElement): void {
+        const after = arrangeContent(box, this.stacksTags());
+        if (after) this.listenContent(node, after);
+    }
+
     // 詳細が丸ごと消えたか、付いていたタグが全部消えたノードを、差分を出している間だけ、それらのあるノードとして扱う。
     // 消えたタグだけの行を足し、今の詳細もタグもないノードなら、吹き出しも開けるようにする
     private addGoneParts(node: OutlineNode, element: HTMLElement, box: HTMLElement, marks: NodeMarks): void {
@@ -3253,11 +3292,8 @@ export class MarkdagView {
             line.className = 'mdag-tags';
             line.dataset.diffOnly = '';
             this.fillTags(line, node.id);
-            box.append(line);
-            marks.onEnd(() => {
-                delete element.dataset.hasTags;
-                line.remove();
-            });
+            marks.onEnd(addGoneLine(box, line, this.stacksTags()));
+            marks.onEnd(() => delete element.dataset.hasTags);
         }
         if (node.details === null && this.tagCount(node) === 0) marks.onEnd(this.addPopoverTrigger(node, box));
     }
@@ -3299,8 +3335,13 @@ export class MarkdagView {
     // ノードの文字の上の押下とダブルクリックを、図の領域 (パンとズーム) へ伝えない。
     // ただし、中ボタンでパンする設定では、文字の上からの中ボタンのドラッグもパンにするので、中ボタンの mousedown は通す
     private readonly shieldContent = (event: Event): void => {
+        if (isOnGoneLine(event)) return;
         if (event.type === 'mousedown' && (event as MouseEvent).button === 1 && this.dragToPanAllows('middle')) return;
         event.stopPropagation();
+    };
+
+    private readonly shieldTagLink = (event: Event): void => {
+        if (isOnTagLink(event)) this.shieldContent(event);
     };
 
     // ロゴの SVG を入れる (null は引けなかった)。入れたものが変わったら、その ref を使うノードだけロゴを描き直す。
@@ -3338,8 +3379,9 @@ export class MarkdagView {
             const node = this.nodes[id - 1];
             if (!node || !uses(node)) continue;
             this.redrawIconMarks(element.querySelectorAll<HTMLElement>('.mdag-content .mdag-icon[data-icon]'), context);
-            const tagLabels = element.querySelector<HTMLElement>('.mdag-tags');
-            if (tagLabels) this.fillTags(tagLabels, id);
+            const box = this.boxes.get(id);
+            const tagLabels = box && tagLineOf(box);
+            if (tagLabels) this.redrawTagLine(tagLabels, id);
         }
         // 開いている吹き出しも、同じくその場で差し替える (作り直すと beforeDetailsShow / onDetailsShow がもう一度呼ばれるため)。
         // node.html は詳細の引用ブロックも含むので、nodeIconRefs で詳細の ref も拾える
@@ -3348,7 +3390,7 @@ export class MarkdagView {
             const marks = [...this.popover.querySelectorAll<HTMLElement>('.mdag-details .mdag-icon[data-icon]')].filter((mark) => !mark.closest('.mdag-popover-tags'));
             this.redrawIconMarks(marks, context);
             const line = this.popover.querySelector<HTMLElement>('.mdag-popover-tags');
-            if (line) this.fillTags(line, shown.id);
+            if (line) this.redrawTagLine(line, shown.id);
             // ロゴが入ると吹き出しの大きさが変わるので置き直す。下に入りきらなくなると開いたまま上へ跳ぶが、それでよいとしている
             this.positionPopover();
         }
@@ -3390,28 +3432,30 @@ export class MarkdagView {
         };
     }
 
-    // タグは書いたとおりの文字で見せ、引けたロゴがあればその前に置く。ロゴがなければ文字だけ (textContent)。
-    // ノードの中のタグと、吹き出しのタグの行の両方に使う。GUI 編集 (interaction が edit) では、押したタグが分かるよう
-    // タグごとの要素 (.mdag-tag[data-tag-key]) に分ける。並び、間の空白 1 つ、文字とロゴは分けないときと同じ
+    // ノードの中のタグと、吹き出しのタグの行の両方に使う。タグごとの要素 (.mdag-tag[data-tag-key]) に分けるのは、縦に並べる図と、
+    // 押したタグが分かるようにする GUI 編集 (interaction が edit) のとき。並び、間の空白 1 つ、文字とロゴは分けないときと同じ
     private fillTags(tagLabels: HTMLElement, id: number): void {
-        const tags = this.model?.tagsOf.get(id) ?? [];
-        const tagKeys = this.model?.tagKeys ?? [];
-        if (this.options.interaction === 'edit') {
-            const elements = tagParts(tags, tagKeys, this.iconContext()).map(({ key, html }) => {
-                const tag = document.createElement('span');
-                tag.className = 'mdag-tag';
-                tag.dataset.tagKey = key;
-                tag.innerHTML = html;
-                return tag;
-            });
-            tagLabels.replaceChildren(...elements.flatMap((tag, index) => (index === 0 ? [tag] : [' ', tag])));
-        } else {
-            const content = tagLineContent(tags, tagKeys, this.iconContext());
-            if ('html' in content) tagLabels.innerHTML = content.html;
-            else tagLabels.textContent = content.text;
-        }
+        fillTagLine(tagLabels, ...this.tagLineContentOf(id));
         this.marks?.tags(tagLabels, id);
         wrapEmoji(tagLabels);
+    }
+
+    // 描いてあるタグの行のロゴを、今の置き場の中身に合わせる。リンクの <a> は、描いてあるものを残す
+    private redrawTagLine(tagLabels: HTMLElement, id: number): void {
+        const { marks } = this;
+        const wasMarked = marks?.clear(tagLabels) ?? false;
+        redrawTagLogos(tagLabels, ...this.tagLineContentOf(id));
+        if (marks !== null) {
+            // 印は、絵文字を囲む前の文字に付ける
+            unwrapEmoji(tagLabels);
+            marks.tags(tagLabels, id, wasMarked);
+        }
+        wrapEmoji(tagLabels);
+    }
+
+    private tagLineContentOf(id: number): TagLineContent {
+        const style = { isStacked: this.stacksTags(), isEditing: this.options.interaction === 'edit' };
+        return [this.model?.tagsOf.get(id) ?? [], this.model?.tagKeys ?? [], this.iconContext(), style];
     }
 
     // 描いてあるタグ (ノードの中と、開いている吹き出しの中) を、今の interaction の分け方で作り直す
@@ -3422,7 +3466,7 @@ export class MarkdagView {
     private tagLines(): Array<{ line: HTMLElement; id: number }> {
         const lines: Array<{ line: HTMLElement; id: number }> = [];
         for (const [id, box] of this.boxes) {
-            const line = box.querySelector<HTMLElement>(':scope > .mdag-tags');
+            const line = tagLineOf(box);
             if (line) lines.push({ line, id });
         }
         const shown = this.popoverNode;
@@ -3431,8 +3475,9 @@ export class MarkdagView {
         return lines;
     }
 
-    // タグの要素のクリックを onTagClick で知らせる (タグが要素に分かれるのは GUI 編集のときだけ)。
-    // area はノードの中のタグの行か吹き出しで、相手のノードはクリックの時点で引く。押した所から 4px より動いて離したものはクリックにしない
+    // タグの要素のクリックを、GUI 編集のときだけ onTagClick で知らせる。
+    // area はノードの中のタグの行か吹き出しで、相手のノードはクリックの時点で引く。押した所から 4px より動いて離したものはクリックにしない。
+    // リンクの付いた値のクリックは、移るだけにする
     private listenTagClicks(area: HTMLElement, nodeOf: () => OutlineNode | null, place: 'node' | 'popover'): void {
         let press: { x: number; y: number } | null = null;
         area.addEventListener('pointerdown', (event) => (press = { x: event.clientX, y: event.clientY }));
@@ -3441,7 +3486,7 @@ export class MarkdagView {
             press = null;
             const tag = event.target instanceof Element ? event.target.closest<HTMLElement>('.mdag-tag') : null;
             const node = nodeOf();
-            if (moved || !node || this.options.interaction !== 'edit' || !tag || !area.contains(tag)) return;
+            if (moved || !node || this.options.interaction !== 'edit' || !tag || !area.contains(tag) || isOnTagLink(event)) return;
             if (!tag.parentElement?.matches('.mdag-tags, .mdag-popover-tags')) return;
             this.hooks.onTagClick?.(node, tag.dataset.tagKey ?? '', place, event);
         });
@@ -3465,7 +3510,11 @@ export class MarkdagView {
     private applyDecoration(node: OutlineNode, element: HTMLElement, box: HTMLElement): void {
         const previous = this.decorations.get(node.id);
         if (previous?.className) element.classList.remove(...previous.className.split(/\s+/).filter(Boolean));
-        box.querySelector(':scope > .mdag-badge')?.remove();
+        const known = box.querySelector(':scope > .mdag-badge');
+        if (known !== null) {
+            known.remove();
+            matchParts(box);
+        }
         const isOver = this.watchDocument();
         const decoration = this.hooks.decorateNode?.(node) ?? null;
         // 受け口が文書を替えたら、控えはもう新しい文書のもの。前の文書のノードの飾りを入れない
@@ -3484,6 +3533,7 @@ export class MarkdagView {
             badge.className = 'mdag-badge';
             badge.textContent = decoration.badge;
             box.append(badge);
+            matchParts(box);
         }
     }
 
@@ -3493,7 +3543,7 @@ export class MarkdagView {
     // GUI 編集では、タスクを切り替えるのは先頭の状態の絵のクリックだけ (文字と詳細のクリックは編集の操作に使う)
     private handleTextClick(node: OutlineNode, area: HTMLElement, event: MouseEvent): void {
         const target = event.target instanceof Element ? event.target : null;
-        if (!target || target.closest(INTERACTIVE) || (window.getSelection()?.toString() ?? '') !== '') return;
+        if (!target || isOnGoneLine(event) || target.closest(INTERACTIVE) || (window.getSelection()?.toString() ?? '') !== '') return;
         // 先頭の絵は、同じ段落に自分の操作を持つものがあっても、タスクとして扱う
         const onIcon = node.task !== null && onTaskIcon(area, target);
         const zone = node.task ? (onIcon ? null : findNestedZone(area, target)) : area;
@@ -3503,7 +3553,7 @@ export class MarkdagView {
         // 受け口が図を片付けたか、文書を替えた。押したノードは前の文書のものなので、続きをしない
         if (this.destroyed || this.parsed !== parsed) return;
         if (toggles) this.hooks.onToggleTask?.(node, this.taskCycle());
-        else if (zone !== null) findLoneCheckbox(zone, target)?.click();
+        else if (zone !== null) findLoneCheckbox(zone, target, zone === area && area.parentElement ? contentParts(area.parentElement) : [zone])?.click();
     }
 
     private detailsMode(): DisplayMode {
@@ -3594,6 +3644,8 @@ export class MarkdagView {
     private applyDetailsMode(): void {
         this.host.setAttribute('data-details', this.detailsMode());
         this.host.setAttribute('data-tags', this.tagMode());
+        // 既定の向きも付ける。横に並べる図では付けない
+        this.host.setAttribute('data-tag-direction', this.stacksTags() ? 'TB' : null);
         for (const [id, element] of this.elements) {
             const node = this.nodes[id - 1];
             if (node) this.applyNodeModes(node, element);
@@ -3715,7 +3767,7 @@ export class MarkdagView {
     // 下に入りきらなければタイトルの上に置き、左右は図の領域の中に収める。
     // 表示位置を動かして見せている途中は、着いたときに出る側に出したまま動かす (途中で上と下が入れ替わると、跳んで見える)
     private positionPopover(): void {
-        const content = this.popoverNode ? this.boxes.get(this.popoverNode.id)?.querySelector('.mdag-content') : null;
+        const content = this.popoverNode ? wholeContentOf(this.boxes.get(this.popoverNode.id)) : null;
         if (!content || this.popover.hidden) return;
         const scale = Math.max(1, this.zoomScale);
         const area = this.whilePlacing(() => this.clientSpace(this.root));

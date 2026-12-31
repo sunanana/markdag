@@ -131,6 +131,7 @@ fn outcome(source: &str, op: &EditOp) -> (Option<String>, EditSourceResult) {
             select,
             rename,
             notes,
+            tag,
         } => (
             Some(applied(source, &splices)),
             EditSourceResult::Edited {
@@ -138,6 +139,7 @@ fn outcome(source: &str, op: &EditOp) -> (Option<String>, EditSourceResult) {
                 select,
                 rename,
                 notes,
+                tag,
             },
         ),
         other => (None, other),
@@ -222,15 +224,20 @@ fn every_op(source: &str) -> Vec<EditOp> {
                 key: "k".to_string(),
                 value: Some("v".to_string()),
                 replace_key: None,
+                replace: None,
+                input: false,
             },
             EditOp::RemoveTag {
                 nodes: one(),
                 key: "x".to_string(),
+                tag: None,
             },
             EditOp::ToggleTag {
                 nodes: one(),
                 key: "x".to_string(),
                 value: None,
+                exact: false,
+                written: None,
             },
             EditOp::ToggleTaskMark { nodes: one() },
             EditOp::AddToGroup {
@@ -449,6 +456,8 @@ fn first_line_nodes_take_every_edit_after_a_bom() {
             key: "k".to_string(),
             value: Some("v".to_string()),
             replace_key: None,
+            replace: None,
+            input: false,
         },
     );
     assert_eq!(tagged, "\u{feff}---\nmarkdag:\n---\n\n# A #k:v\n\n# B\n");

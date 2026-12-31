@@ -1,4 +1,5 @@
 // 行の残りから、いちばん後ろの印を 1 つ見つける。印が何千も並ぶ行でも、1 つにつき行末の近くだけを読む。
+// 値を `[表示](URL)` と書いた印は扱わない (囲みの外に空白が入り、下の「始まりは 1 つ」が成り立たないため)。
 use regex::Regex;
 
 use crate::parse::document::TrailingMark;
@@ -35,6 +36,7 @@ pub(super) fn last_mark(rest: &str, pattern: &Regex) -> Option<TrailingMark> {
     Some(TrailingMark {
         start,
         token: start + blanks..written.len(),
+        links: Vec::new(),
     })
 }
 
@@ -45,7 +47,7 @@ fn blanks_before_last_word(text: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::LazyLock;
 
     use super::*;
@@ -70,8 +72,8 @@ mod tests {
     });
 
     #[derive(Debug, Default, PartialEq)]
-    struct Reading {
-        marks: Vec<TrailingMark>,
+    pub(crate) struct Reading {
+        pub(crate) marks: Vec<TrailingMark>,
         text: String,
         groups: Vec<String>,
         tags: Vec<NodeTag>,
@@ -79,7 +81,7 @@ mod tests {
     }
 
     // 印を 1 つ取るたびに、行の残りの全体から探し直す読み方。答えの基準にする
-    fn searched_from_the_head(line: &str) -> Reading {
+    pub(crate) fn searched_from_the_head(line: &str) -> Reading {
         let mut reading = Reading::default();
         let mut rest = line;
         while let Some(captures) = TOKEN.captures(rest) {
@@ -99,7 +101,7 @@ mod tests {
                         column: count(&rest[..token.start()]) + 1,
                         length: count(token.as_str()),
                     };
-                    reading.tags.insert(0, parse_tag(token.as_str(), at));
+                    reading.tags.insert(0, parse_tag(token.as_str(), &[], at));
                 }
                 _ if reading.ref_id.is_some() => break,
                 _ => reading.ref_id = Some(name.to_string()),
@@ -107,6 +109,7 @@ mod tests {
             let mark = TrailingMark {
                 start: whole.start(),
                 token: token.range(),
+                links: Vec::new(),
             };
             reading.marks.insert(0, mark);
             rest = &rest[..whole.start()];
@@ -138,10 +141,10 @@ mod tests {
         expected.marks.len()
     }
 
-    struct Random(u64);
+    pub(crate) struct Random(pub(crate) u64);
 
     impl Random {
-        fn below(&mut self, limit: usize) -> usize {
+        pub(crate) fn below(&mut self, limit: usize) -> usize {
             self.0 = self
                 .0
                 .wrapping_mul(6_364_136_223_846_793_005)
@@ -149,7 +152,7 @@ mod tests {
             usize::try_from(self.0 >> 33).unwrap_or(0) % limit
         }
 
-        fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        pub(crate) fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
             items[self.below(items.len())]
         }
     }

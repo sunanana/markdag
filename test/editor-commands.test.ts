@@ -88,11 +88,14 @@ describe('操作の組み立て (design 3.3)', () => {
             [setGroupColorOp('g', '#123456'), { kind: 'setGroupColor', group: 'g', color: '#123456' }],
             [setGroupBoundaryOp('g', false), { kind: 'setGroupBoundary', group: 'g', boundary: false }],
             [setDetailsOp(a, 'd'), { kind: 'setDetails', node: a, text: 'd' }],
-            [setTagOp([a, b], 'k', null, 'old'), { kind: 'setTag', nodes: [a, b], key: 'k', value: null, replaceKey: 'old' }],
-            [setTagOp([a], 'k', 'v', null), { kind: 'setTag', nodes: [a], key: 'k', value: 'v', replaceKey: null }],
-            [removeTagOp([a], 'k'), { kind: 'removeTag', nodes: [a], key: 'k' }],
-            [toggleTagOp([a, b], { key: 'k', value: null }), { kind: 'toggleTag', nodes: [a, b], key: 'k', value: null }],
-            [toggleTagOp([a], { key: 'k', value: 'v' }), { kind: 'toggleTag', nodes: [a], key: 'k', value: 'v' }],
+            [
+                setTagOp([a, b], 'k', '', { key: 'old', value: 'v' }),
+                { kind: 'setTag', nodes: [a, b], key: 'k', value: null, replaceKey: null, input: true, replace: { key: 'old', value: 'v' } },
+            ],
+            [setTagOp([a], 'k', 'v', null), { kind: 'setTag', nodes: [a], key: 'k', value: 'v', replaceKey: null, input: true }],
+            [removeTagOp([a], { key: 'k', value: 'v' }), { kind: 'removeTag', nodes: [a], key: 'k', tag: { key: 'k', value: 'v' } }],
+            [toggleTagOp([a, b], { key: 'k', value: null }), { kind: 'toggleTag', nodes: [a, b], key: 'k', value: null, exact: true }],
+            [toggleTagOp([a], { key: 'k', value: 'v' }), { kind: 'toggleTag', nodes: [a], key: 'k', value: 'v', exact: true }],
             [toggleTaskMarkOp([a, b]), { kind: 'toggleTaskMark', nodes: [a, b] }],
         ];
         for (const [built, expected] of cases) expect(built, expected.kind).toStrictEqual(expected);
@@ -119,7 +122,7 @@ describe('操作の組み立て (design 3.3)', () => {
             setGroupBoundaryOp('g1', false),
             setDetailsOp(screen, 'メモ'),
             setTagOp([screen, api], 'prio', 'high', null),
-            removeTagOp([screen], 'owner'),
+            removeTagOp([screen], { key: 'owner', value: 'alice' }),
             toggleTagOp([screen, api], { key: 'owner', value: 'alice' }),
         ];
         for (const op of ops) {
@@ -224,7 +227,7 @@ describe('書き換えた結果の通知の文 (B-003。承認した受け入れ
             setDirectionOp('TB'),
             setDetailsOp(screen, '1 行目\n2 行目'),
             setTagOp([screen, api], 'prio', 'high', null),
-            removeTagOp([screen], 'owner'),
+            removeTagOp([screen], { key: 'owner', value: 'alice' }),
             toggleTagOp([screen, api], { key: 'owner', value: 'alice' }),
             toggleTaskMarkOp([screen, api]),
         ];

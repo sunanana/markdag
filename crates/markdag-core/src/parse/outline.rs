@@ -20,7 +20,7 @@ use super::document::FRONTMATTER;
 use super::html::{Kind, Tokens, magic_comment};
 use super::icon_marks::{IconMark, icons_declared};
 use super::inline_marks::comrak_options;
-use super::leaves::{Leaf, leaves_of};
+use super::leaves::{Leaf, leaves_of, place_in_source};
 use super::mark_lines::{self, Filler};
 use super::task_marks::{TaskMarks, WrittenMark};
 use super::tree_rules::{Branch, blank_only_child, is_wrapper, lift_children, root_of};
@@ -244,10 +244,12 @@ pub(super) fn build_outline<'a>(
     first_line_rule: bool,
     marks: &IndexMap<usize, LineMarks>,
 ) -> Outline {
-    let body = normalize_source(body);
+    let written = body;
+    let body = normalize_source(written);
     let OutlineBody {
         document,
         text,
+        blocks,
         task_marks,
         unread_marks,
         ..
@@ -257,7 +259,13 @@ pub(super) fn build_outline<'a>(
     for node in too_deep_nodes(document) {
         node.detach();
     }
-    let leaves = leaves_of(document, frontmatter_lines);
+    let mut leaves = leaves_of(document, &text, frontmatter_lines);
+    place_in_source(
+        &mut leaves,
+        frontmatter_lines,
+        written,
+        &grown_lines(&blocks, &text),
+    );
     let icons = first_line_rule && icons_declared(frontmatter);
     let tokens = Tokens::build(
         document,
@@ -1704,6 +1712,20 @@ fn restore_strays<'a>(
     }
     *text = lines.join("\n");
     true
+}
+
+// 書き換えた行 (本文の添字) と、書き換えて増えたバイトの数。text は書き換えた本文
+fn grown_lines(blocks: &[FirstLineBlock], text: &str) -> HashMap<usize, isize> {
+    if blocks.is_empty() {
+        return HashMap::new();
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let grown = blocks.iter().filter_map(|block| {
+        let line = block.rewritten_line();
+        let grown = lines.get(line)?.len() as isize - block.written.len() as isize;
+        Some((line, grown))
+    });
+    grown.collect()
 }
 
 // 書き換えた本文。行の数は変えない (data-lines と行番号はそのまま)。桁は書き換えた行だけで変わる

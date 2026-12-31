@@ -431,7 +431,7 @@ fn text_on_marker_line(first: &FirstLine<'_>, mark: &str, name: &str, rest: &str
     let body = if mark.is_empty() {
         joined_body(&lead, name, rest)
     } else {
-        body_after_mark(&lead, name)
+        body_after_mark(&lead, name, rest)
     };
     format!("{}{lead}{body}{rest}", first.outer)
 }

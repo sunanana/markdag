@@ -177,6 +177,7 @@ pub(super) fn toggle_task_mark(source: &str, targets: &[NodeTarget]) -> EditSour
             select: EditSelection::Nodes { nodes },
             rename: None,
             notes,
+            tag: None,
         },
         None => refused(EditReasonCode::StructureChanged, STRUCTURE_CHANGED),
     };

@@ -897,7 +897,7 @@ async function cursorHit({ browser, example, spec, size }: RunContext): Promise<
         /^全体の倍率と倍率 1 で 10px 刻みの [\d,]+ 点と、押している間の \d+ 点で、elementFromPoint とその計算されたカーソルを読む \(zu の上書きの頁と、枠とタスクのある小さな文書でも\)$/,
     );
     // 小さな文書の 0.13.0 の頁は、0.13.0 の頁の素材だけを替えて作る。素材の形が 0.13.0 と同じことを、計画書の素材で確かめる
-    if (dataBlockOf(await currentPageHtml('document')) !== dataBlockOf(baselineHtml())) problems.push('今のビルドで作った計画書の素材が 0.13.0 の頁の素材と違う (素材を替えて 0.13.0 の頁を作れない)');
+    if (dataBlockOf(await currentPageHtml('document', true)) !== dataBlockOf(baselineHtml())) problems.push('今のビルドで作った計画書の素材が 0.13.0 の頁の素材と違う (素材を替えて 0.13.0 の頁を作れない)');
     const write = (name: string, html: string): string => {
         const file = test.info().outputPath(name);
         writeFileSync(file, html);
@@ -1198,7 +1198,7 @@ async function sweepPages(example: BehaviorExample, current: string): Promise<{ 
     requireInputs('documentNoJoin');
     const problems: string[] = [];
     // 素材の形が 0.13.0 と同じこと (素材を替えて 0.13.0 の頁を作れること) を、元の計画書の素材で確かめる (cursor-hit と同じ)
-    if (dataBlockOf(await currentPageHtml('document')) !== dataBlockOf(baselineHtml())) problems.push('今のビルドで作った計画書の素材が 0.13.0 の頁の素材と違う (素材を替えて 0.13.0 の頁を作れない)');
+    if (dataBlockOf(await currentPageHtml('document', true)) !== dataBlockOf(baselineHtml())) problems.push('今のビルドで作った計画書の素材が 0.13.0 の頁の素材と違う (素材を替えて 0.13.0 の頁を作れない)');
     const html = await currentPageHtml('documentNoJoin');
     const write = (name: string, content: string): string => {
         const file = test.info().outputPath(name);

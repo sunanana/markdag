@@ -8,6 +8,7 @@ use super::content::{
     Piece, RawText, Tag, breaks_line, is_preformatted, leading_line_break, pieces, plain_text,
     skips_first_line_break, tokens_of,
 };
+use super::types::LinkTarget;
 use crate::edit::blocks::ParsedSource;
 use crate::model::util::to_u32;
 use crate::parse::BlockTag;
@@ -118,6 +119,9 @@ pub(super) struct Entry {
 pub(super) struct Marks {
     task: Option<TaskState>,
     tags: BTreeMap<String, BTreeSet<String>>,
+    /// タグの値に付いたリンク (キーと値の文字ごと。リンクが 1 つもない値は入れない)。同じ値を 2 つ書いたときは書いた順に組にして比べるので、
+    /// リンクのない値 (None) も含めて順を残す
+    tag_links: BTreeMap<(String, String), Vec<Option<LinkTarget>>>,
     /// 直接決まる所属 (項目に書いたものと、グループの定義の members の両方。祖先から受け継いだ分は入れない)
     groups: BTreeSet<String>,
     pub(super) ref_id: Option<String>,
@@ -133,15 +137,44 @@ impl Marks {
             let values = tags.entry(tag.key.clone()).or_default();
             values.extend(tag.values.iter().cloned());
         }
+        let tag_links = if node.tags.iter().any(|tag| !tag.links.is_empty()) {
+            let links = (links_of(node).into_iter()).flat_map(|(key, values)| {
+                let links = values.into_iter();
+                links.map(move |(value, links)| ((key.to_string(), value.to_string()), links))
+            });
+            links
+                .filter(|(_, links)| links.iter().any(Option::is_some))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         Marks {
             task: node.task.as_ref().map(|task| task.state),
             tags,
+            tag_links,
             groups: own_groups.into_iter().flatten().cloned().collect(),
             ref_id: node.ref_id.clone(),
             fold: node.fold_hint as u8,
             milestone: node.milestone,
         }
     }
+}
+
+/// 値の表示の文字ごとの、書いた順のリンク。None はリンクのない値
+pub(super) type LinksOfValues<'a> = IndexMap<&'a str, Vec<Option<LinkTarget>>>;
+
+/// タグのキーごとの、値のリンク
+pub(super) fn links_of(node: &OutlineNode) -> IndexMap<&str, LinksOfValues<'_>> {
+    let mut tags: IndexMap<&str, LinksOfValues<'_>> = IndexMap::new();
+    for tag in &node.tags {
+        let values = tags.entry(tag.key.as_str()).or_default();
+        let mut links = tag.links.iter().peekable();
+        for (at, value) in tag.values.iter().enumerate() {
+            let link = links.next_if(|link| link.index as usize == at);
+            (values.entry(value.as_str()).or_default()).push(link.map(LinkTarget::from));
+        }
+    }
+    tags
 }
 
 impl CompareTree {

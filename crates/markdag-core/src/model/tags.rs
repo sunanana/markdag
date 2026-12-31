@@ -17,6 +17,7 @@ use crate::model::util::{
     js_number_of_group, js_number_to_string, js_path_join, js_regexp_u, js_slice, js_to_string,
     unique_in_order,
 };
+use crate::parse::{parse_tag, trailing_marks};
 use crate::types::{
     NodeTag, NumberOrString, OutlineNode, PathStep, Primitive, ResolvedTagKeys, Severity,
     SourcePath, SourcePosition, TagIssue, TagKeyDef, TagKeySuggestion, TagLintSeverity,
@@ -350,28 +351,132 @@ fn quoted(text: &str) -> String {
 
 /// 原文: formatTag
 /// タグを本文に書いた形に戻す。キーは文字、数字、_、- の外の字を含むか数字だけなら " で囲み、値は空白、`,`、`"`、`\` のどれかを
-/// 含むか空なら " で囲む (空の値は `""`)。囲みの中の " は \"、\ は \\ と書く (解析が同じキーと値に読み戻す形)
+/// 含むか空なら " で囲む (空の値は `""`)。囲みの中の " は \"、\ は \\ と書く (解析が同じキーと値に読み戻す形)。
+/// `[表示](URL)` と書いた値は書いた字のまま。文字の値が `[表示](URL)` に読まれるなら、そうならないように囲む
 // 規則 2.6 (A-031): Pick<NodeTag, 'key' | 'values'> は、呼び手 (lintTags) が NodeTag 全体を持つので &NodeTag で受ける
 pub fn format_tag(tag: &NodeTag) -> String {
-    let key = if PLAIN_KEY.is_match(&tag.key) && !DIGITS_ONLY.is_match(&tag.key) {
-        tag.key.clone()
-    } else {
-        quoted(&tag.key)
+    let written = written_tag(tag, &[]);
+    if reads_back(&written, tag) {
+        return written;
+    }
+    let values = link_like_values(tag);
+    let kept = fewest(values.len(), |count| {
+        reads_back(&written_tag(tag, &values[..count]), tag)
+    });
+    kept.map_or(written, |count| written_tag(tag, &values[..count]))
+}
+
+/// 1 から most までの数のうち、is_enough になる最も小さいもの。ある数で足りれば、それより大きい数でも足りるとみて探す。
+/// most でも足りなければ None
+pub(crate) fn fewest(most: usize, mut is_enough: impl FnMut(usize) -> bool) -> Option<usize> {
+    if most == 0 || !is_enough(most) {
+        return None;
+    }
+    let (mut short, mut enough) = (0, most);
+    while enough - short > 1 {
+        let middle = short + (enough - short) / 2;
+        if is_enough(middle) {
+            enough = middle;
+        } else {
+            short = middle;
+        }
+    }
+    Some(enough)
+}
+
+// タグ 1 つだけの行にして読んだキーと値と、リンクの形が、tag と同じか。見るのは、リンクに読まれうる字だけ
+fn reads_back(written: &str, tag: &NodeTag) -> bool {
+    if !written.contains("](") {
+        return true;
+    }
+    let line = format!(" {written}");
+    let marks = trailing_marks(&line);
+    let [mark] = marks.as_slice() else {
+        return false;
     };
-    if tag.values.is_empty() {
+    let read = parse_tag(written, &mark.links, tag.at.clone());
+    let forms = |tag: &NodeTag| -> Vec<Option<String>> {
+        (0..tag.values.len())
+            .map(|index| written_form(tag, index).map(str::to_string))
+            .collect()
+    };
+    mark.token == (1..line.len())
+        && (&read.key, &read.values) == (&tag.key, &tag.values)
+        && forms(&read) == forms(tag)
+}
+
+// index 番目の値の、`[表示](URL)` と書いた字
+fn written_form(tag: &NodeTag, index: usize) -> Option<&str> {
+    // リンクは値の順に並ぶ
+    let at = tag
+        .links
+        .binary_search_by_key(&index, |link| link.index as usize);
+    tag.links.get(at.ok()?)?.written.as_deref()
+}
+
+/// 囲まずに書くと、隣の字と合わさって `[表示](URL)` に読まれうる文字の値の添字
+pub(crate) fn link_like_values(tag: &NodeTag) -> Vec<usize> {
+    bare_values(tag, |value| value.starts_with('[') || value.contains("]("))
+}
+
+/// 前の字から始まる `[表示](URL)` の終わりに読まれうる文字の値の添字
+pub(crate) fn link_ending_values(tag: &NodeTag) -> Vec<usize> {
+    bare_values(tag, |value| value.ends_with(')'))
+}
+
+// 囲まずに書く文字の値のうち、is_wanted の値の添字
+fn bare_values(tag: &NodeTag, is_wanted: impl Fn(&str) -> bool) -> Vec<usize> {
+    let values = tag.values.iter().enumerate();
+    values
+        .filter(|(index, value)| {
+            is_wanted(value) && !NEEDS_QUOTE.is_match(value) && written_form(tag, *index).is_none()
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// 本文に書く形。kept (昇順) の添字の値は、要らなくても " で囲む
+pub(crate) fn written_tag(tag: &NodeTag, kept: &[usize]) -> String {
+    tag_text(&tag.key, &tag.values, |index, value| {
+        match written_form(tag, index) {
+            Some(written) => written.to_string(),
+            None if kept.binary_search(&index).is_ok() => quoted(value),
+            None => value_text(value),
+        }
+    })
+}
+
+/// 図と診断の文に出す形。`[表示](URL)` と書いた値は、表示の文字を囲まずに出し (改行と行の区切りは 1 字ずつ空白にして、
+/// 1 つのタグを 1 行にする)、ほかは本文に書く形と同じ
+pub(crate) fn tag_label(tag: &NodeTag) -> String {
+    tag_text(&tag.key, &tag.values, |index, value| {
+        match written_form(tag, index) {
+            Some(_) => value.replace(['\r', '\n', '\u{2028}', '\u{2029}'], " "),
+            None => value_text(value),
+        }
+    })
+}
+
+// 値を、要るときだけ " で囲んだもの
+fn value_text(value: &str) -> String {
+    if value.is_empty() || NEEDS_QUOTE.is_match(value) {
+        quoted(value)
+    } else {
+        value.to_string()
+    }
+}
+
+fn tag_text(key: &str, values: &[String], text: impl Fn(usize, &str) -> String) -> String {
+    let key = if PLAIN_KEY.is_match(key) && !DIGITS_ONLY.is_match(key) {
+        key.to_string()
+    } else {
+        quoted(key)
+    };
+    if values.is_empty() {
         return format!("#{key}");
     }
-    let values: Vec<String> = tag
-        .values
-        .iter()
-        .map(|value| {
-            if value.is_empty() || NEEDS_QUOTE.is_match(value) {
-                quoted(value)
-            } else {
-                value.clone()
-            }
-        })
-        .collect();
+    let values = values.iter().enumerate();
+    let values: Vec<String> = values.map(|(index, value)| text(index, value)).collect();
     format!("#{key}:{}", values.join(","))
 }
 
@@ -1179,7 +1284,7 @@ pub(crate) fn lint_tags_with<'n>(
 
     for node in nodes {
         for tag in &node.tags {
-            let name = format!("{}の {}", node_label(node), format_tag(tag));
+            let name = format!("{}の {}", node_label(node), tag_label(tag));
             let Some((def, known)) = by_key.get(tag.key.as_str()) else {
                 if options.unknown_key == TagLintUnknownKey::Deny {
                     // 台帳: closest(tag.key, [...byKey.keys()])
@@ -1219,10 +1324,11 @@ pub(crate) fn lint_tags_with<'n>(
                         // キーは本文に書く形 (要るときは " で囲む)
                         Some(format!(
                             "{} の形で書きます",
-                            format_tag(&NodeTag {
+                            tag_label(&NodeTag {
                                 key: tag.key.clone(),
                                 values: vec!["値".to_string()],
                                 at: tag.at.clone(),
+                                links: Vec::new(),
                             })
                         )),
                         &tag.at,
@@ -1312,7 +1418,7 @@ pub(crate) fn lint_tags_with<'n>(
                 format!(
                     "{}の {} は、ほかのノードにも書かれています ({})",
                     node_label(node),
-                    format_tag(tag),
+                    tag_label(tag),
                     others.join("、")
                 ),
                 Some("unique のキーなので、値を変えるか片方を消します".to_string()),
@@ -1606,6 +1712,39 @@ mod tests {
     }
 
     #[test]
+    fn tags_format_tag_writes_links_as_written_and_labels_show_the_text() {
+        let nowhere = SourcePosition {
+            line: 1,
+            column: 1,
+            length: 0,
+        };
+        // (書いた字, 図に出す形)。読んだタグを書き戻すと、同じ字になる
+        for (written, label) in [
+            ("#pr:[PR 12](u)", "#pr:PR 12"),
+            (r#"#pr:[a, "b"](u "題"),x,"y z""#, r#"#pr:a, "b",x,"y z""#),
+            ("#url:https://a.b,[t](v)", "#url:https://a.b,t"),
+            // 文字の値は、リンクに読まれるときだけ囲む。図には囲みを出さない
+            (r#"#k:"[a](u)""#, "#k:[a](u)"),
+            (r#"#k:"[a",b](u)"#, "#k:[a,b](u)"),
+            ("#k:[a](b)tail)", "#k:[a](b)tail)"),
+            ("#k:[draft", "#k:[draft"),
+            (r#"#"a b":"[x](y)",[x](y)"#, r##"#"a b":[x](y),x"##),
+            // 表示の改行と行の区切りは 1 字ずつ空白にする (1 つのタグが 2 行に分かれないように)
+            ("#k:[a&#13;&#10;b&#10;](u),c", "#k:a  b ,c"),
+            ("#k:[a&#8232;b&#8233;](u),c", "#k:a b ,c"),
+            // リンクのない値の行の区切りは、そのまま
+            ("#k:\"a\u{2028}b\",[c](u)", "#k:\"a\u{2028}b\",c"),
+        ] {
+            let line = format!("- n {written}");
+            let marks = trailing_marks(&line);
+            assert_eq!(marks.len(), 1, "{written}");
+            let tag = parse_tag(written, &marks[0].links, nowhere.clone());
+            assert_eq!(format_tag(&tag), written);
+            assert_eq!(tag_label(&tag), label);
+        }
+    }
+
+    #[test]
     fn tags_format_tag_quotes_like_node() {
         let cases: &[(&[&str], &str)] = &[
             (&[], "#k"),
@@ -1629,6 +1768,7 @@ mod tests {
                     column: 1,
                     length: 1,
                 },
+                links: Vec::new(),
             };
             assert_eq!(format_tag(&tag), *expected, "{values:?}");
         }
@@ -1786,6 +1926,7 @@ mod tests {
                                 column: 1,
                                 length: 1,
                             },
+                            links: Vec::new(),
                         }
                     })
                     .collect(),
@@ -2248,6 +2389,7 @@ mod tests {
                                 column: 1,
                                 length: 1,
                             },
+                            links: Vec::new(),
                         }],
                         milestone: false,
                         fold_hint: 0.0,

@@ -27,6 +27,9 @@ const doc = (body: string, head = HEAD): string => head + body;
 // タグの見せ方は原文が決める (何も書かなければ always)
 type TagMode = 'always' | 'click' | 'never';
 const showTags = (source: string, mode: TagMode): string => source.replace('    tags:\n', `    tags:\n        display: ${mode}\n`);
+// タグの並ぶ向き。何も書かなければ TB (題の下に縦)
+const DIRECTIONS = ['TB', 'LR'] as const;
+const directed = (source: string, direction: (typeof DIRECTIONS)[number]): string => (direction === 'TB' ? source : source.replace('    tags:\n', '    tags:\n        direction: LR\n'));
 
 type MarksPage = DiffLabWindow & {
     diagram: MarkdagDiagram;
@@ -211,18 +214,20 @@ test('グループは、増えた色帯と名前に印を付け、外れたも�
 test.describe('タグ', () => {
     const line = (id: number): string => nth(id, '.mdag-tags');
 
-    test('キーと値の単位で、増えた値と消えた値に印を付ける', async ({ page }) => {
-        const before = doc('- 甲 #env:prod,dev #p:1 #same:x\n- 乙 #env:prod,dev\n- 丙 #env\n- 丁 #env:a\n- 戊 #note:"a b"\n- 己\n');
-        const after = doc('- 甲 #env:prod,qa,"q a" #q:2,3 #same:x\n- 乙 #env:prod\n- 丙 #env:a,b\n- 丁 #env\n- 戊 #note:"a c"\n- 己 #新\n');
+    for (const direction of DIRECTIONS) test(`キーと値の単位で、増えた値と消えた値に印を付ける (向きは ${direction})`, async ({ page }) => {
+        const before = directed(doc('- 甲 #env:prod,dev #p:1 #same:x\n- 乙 #env:prod,dev\n- 丙 #env\n- 丁 #env:a\n- 戊 #note:"a b"\n- 己\n'), direction);
+        const after = directed(doc('- 甲 #env:prod,qa,"q a" #q:2,3 #same:x\n- 乙 #env:prod\n- 丙 #env:a,b\n- 丁 #env\n- 戊 #note:"a c"\n- 己 #新\n'), direction);
         await draw(page, before, after);
-        expect(await html(page, line(2))).toBe(`#env:prod,${del('dev')}${ins('qa')},${ins('"q a"')} ${ins('#q:2,3')} #same:x${GAP}${del('#p:1')}`);
+        // 縦の行では、タグの間が改行になる。消えたタグの前の空白は、CSS が行の区切りにする
+        const between = direction === 'TB' ? '⏎' : ' ';
+        expect(await html(page, line(2))).toBe(`#env:prod,${del('dev')}${ins('qa')},${ins('"q a"')}${between}${ins('#q:2,3')}${between}#same:x${GAP}${del('#p:1')}`);
         expect(await html(page, line(3))).toBe(`#env:prod${del(',dev')}`);
         expect(await html(page, line(4))).toBe(`#env:${ins('a')},${ins('b')}`);
         expect(await html(page, line(5))).toBe(`#env${del(':a')}`);
         expect(await html(page, line(6))).toBe(`#note:${del('"a b"')}${ins('"a c"')}`);
         expect(await html(page, line(7))).toBe(ins('#新'));
         await clear(page);
-        expect(await html(page, line(2))).toBe('#env:prod,qa,"q a" #q:2,3 #same:x');
+        expect(await html(page, line(2))).toBe(['#env:prod,qa,"q a"', '#q:2,3', '#same:x'].join(between));
     });
 
     test('GUI 編集の、タグごとに分けた行でも同じ印。切り替えても残る', async ({ page }) => {
@@ -329,25 +334,28 @@ test.describe('タグ', () => {
             };
         }, area);
 
-    for (const isLate of [false, true]) {
-        test(`値の変わらないタグで、ロゴの対応だけが替わったときも、消えたロゴを取り消し線で前に置き、増えたロゴに目印を付ける (${isLate ? '遅れて届く' : '初めからある'}ロゴ)`, async ({ page }) => {
+    for (const direction of DIRECTIONS) for (const isLate of [false, true]) {
+        test(`値の変わらないタグで、ロゴの対応だけが替わったときも、消えたロゴを取り消し線で前に置き、増えたロゴに目印を付ける (${isLate ? '遅れて届く' : '初めからある'}ロゴ、向きは ${direction})`, async ({ page }) => {
             const body = '- 甲 #p #host:bob #x\n';
             const text = '#p #host:bob #x';
-            await drawLogos(page, keyed(body, 'host: { icon: gh }'), keyed(body, 'host: { icon: aws }'), isLate);
+            const under = (...args: Parameters<typeof keyed>): string => directed(keyed(...args), direction);
+            await drawLogos(page, under(body, 'host: { icon: gh }'), under(body, 'host: { icon: aws }'), isLate);
             expect(await logosOf(page, line(2))).toEqual({ gone: [11], added: [12], all: [11, 12], words: 0, text });
-            expect(await page.evaluate(() => document.querySelector('.mdag-tags')?.innerHTML.replace(/<span.*<\/span>/, '□'))).toBe('#p □#host:bob #x');
+            // 縦の行では、消えたロゴも、そのタグの要素の中に置く
+            const host = `${line(2)} ${direction === 'TB' ? '> [data-tag-key="host"]' : ''}`.trim();
+            expect(await page.evaluate((host) => document.querySelector(host)?.innerHTML.replace(/<span.*<\/span>/, '□'), host)).toBe(direction === 'TB' ? '□#host:bob' : '#p □#host:bob #x');
             await clear(page);
             expect(await logosOf(page, line(2))).toEqual({ gone: [], added: [], all: [12], words: 0, text });
 
-            // 外しただけ、付けただけ
-            await drawLogos(page, keyed(body, 'host: { icon: gh }'), keyed(body, 'host: {}'), isLate);
-            expect(await logosOf(page, line(2))).toEqual({ gone: [11], added: [], all: [11], words: 0, text });
-            await drawLogos(page, keyed(body, 'host: {}'), keyed(body, 'host: { icon: gh }'), isLate);
+            // 外しただけ、付けただけ。縦の図でも、今の文書のロゴのない行は、タグごとに分けずに改行でつなぐ
+            await drawLogos(page, under(body, 'host: { icon: gh }'), under(body, 'host: {}'), isLate);
+            expect(await logosOf(page, line(2))).toEqual({ gone: [11], added: [], all: [11], words: 0, text: direction === 'TB' ? text.replaceAll(' ', '\n') : text });
+            await drawLogos(page, under(body, 'host: {}'), under(body, 'host: { icon: gh }'), isLate);
             expect(await logosOf(page, line(2))).toEqual({ gone: [], added: [11], all: [11], words: 0, text });
 
             // 値のロゴ。同じタグの、変わらないロゴには付けない
             const valued = '- 甲 #kind:one,two\n';
-            await drawLogos(page, keyed(valued, '', 'kind: { icons: { one: gh, two: aws } }'), keyed(valued, '', 'kind: { icons: { one: aws, two: aws } }'), isLate);
+            await drawLogos(page, under(valued, '', 'kind: { icons: { one: gh, two: aws } }'), under(valued, '', 'kind: { icons: { one: aws, two: aws } }'), isLate);
             expect(await logosOf(page, line(2))).toMatchObject({ gone: [11], added: [12], all: [11, 12, 12] });
         });
     }
@@ -572,9 +580,11 @@ test.describe('ロゴ', () => {
         expect(found.texts.join('')).toMatch(/:own:.*:gh:/);
     });
 
-    test('遅れて届いたロゴは、消えたロゴと残像では前の絵、増えたロゴでは印を付けたまま描き直す。タグの行の印も残る', async ({ page }) => {
-        const before = doc('- 甲 :gh: 終 #kind:one #host:a\n- 消える :gh: 項 #host:b\n');
-        const after = doc('- 甲 :aws: 終 #kind:two #host:c\n');
+    for (const direction of DIRECTIONS) test(`遅れて届いたロゴは、消えたロゴと残像では前の絵、増えたロゴでは印を付けたまま描き直す。タグの行の印も残る (向きは ${direction})`, async ({ page }) => {
+        const before = directed(doc('- 甲 :gh: 終 #kind:one #host:a\n- 消える :gh: 項 #host:b\n'), direction);
+        const after = directed(doc('- 甲 :aws: 終 #kind:two #host:c\n'), direction);
+        // 縦の行では、同じ中身がタグごとの要素に入る
+        const tag = (key: string, inner: string): string => (direction === 'TB' ? `<span class="tag" data-tag-key="${key}">${inner}</span>` : inner);
         const found = await page.evaluate(
             async ([before, after]) => {
                 const target = window as unknown as MarksPage;
@@ -605,7 +615,7 @@ test.describe('ロゴ', () => {
             ghost: [11],
             ghostTags: [12],
             // 値に付いていたロゴ (one の gh) は、消えたロゴとしてタグの前に置く
-            tags: `${del('◎')}★#kind:${del('one')}${ins('two')} ◎#host:${del('a')}${ins('c')}`,
+            tags: `${tag('kind', `${del('◎')}★#kind:${del('one')}${ins('two')}`)} ${tag('host', `◎#host:${del('a')}${ins('c')}`)}`,
             goneTags: [11],
         });
         expect(found.cleared).toEqual([0, '12', '12,12']);
