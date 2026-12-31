@@ -1,0 +1,21 @@
+kind: 境界
+checks: >-
+    矢印でつないだ、閉じた枝の並び (手順書の「1 回目」「2 回目」「3 回目」) を ↓ で下りても、枝は 1 つも開かない。
+    いちばん下の ↓ は、子を持っていても、閉じたまま押して戻る。↑ で同じ並びを上れる
+note: >-
+    どの段も、線の先で正面の 40。2 つ先 (100) は、1 つ先の奥。3 回目 の下には、見えているノードがない (閉じた枝の中は数えない)
+states: ['arrow:S6.E1', 'arrow:S6.E2', 'arrow:B11.E1', 'arrow:B11.E2']
+decisions: ['spec.md 閉じた枝 (2026-12-30 のユーザーの答え)', 'spec.md 測り方 (閉じた枝の中のノードは入れない)']
+steps:
+    - click: { node: 進める順番 }
+      expect: { folded: [1 回目, 2 回目, 3 回目] }
+    - key: ArrowDown
+      expect: { selection: nodes:1 回目, folded: [1 回目, 2 回目, 3 回目] }
+    - key: ArrowDown
+      expect: { selection: nodes:2 回目, folded: [1 回目, 2 回目, 3 回目] }
+    - key: ArrowDown
+      expect: { selection: nodes:3 回目, folded: [1 回目, 2 回目, 3 回目], reaction: [] }
+    - key: ArrowDown
+      expect: { selection: nodes:3 回目, folded: [1 回目, 2 回目, 3 回目], reaction: [3 回目 ↓ 動く] }
+    - key: ArrowUp
+      expect: { selection: nodes:2 回目, folded: [1 回目, 2 回目, 3 回目] }

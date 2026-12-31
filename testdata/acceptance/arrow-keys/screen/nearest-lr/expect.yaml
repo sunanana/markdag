@@ -1,0 +1,40 @@
+kind: 正常
+checks: >-
+    左から右の図で、矢印キーは、親・子・兄弟ではなく、押した向きで見た目にいちばん近いノードへ動く。
+    子へ進むキーの行き先は、いちばん上の子とは限らない (企画 → は 実装)。ほかの枝のノードへも動く (競合の比較 ↓ は 設計)。
+    端で反対の端へ回らない (バックエンド ↓)。手前のノードを飛び越さない (テスト ← は、親の 実装 ではなく フロントエンド)。Shift つきも同じ
+note: >-
+    企画 →: 線の先の 実装 (68 + 24 × 2) = 116、線の先の 調査 (68 + 51.2 × 2) = 170.4。
+    競合の比較 ↓: 正面の 設計 24.6、斜めの 画面 (11.4 + 20 × 2) × 1.5 = 77.1。
+    設計 ↓: 斜めの フロントエンド (46.6 + 4 × 2) × 1.5 = 81.9。バックエンド は フロントエンド の奥。
+    フロントエンド ↓ と バックエンド ↑: 正面で 6.4。バックエンド ↓: 下に何もない。
+    テスト ←: 正面の フロントエンド 76。線の先の 実装 (292) は フロントエンド の奥なので外れる。
+    設計 →: 画面 と API が正面で 68、中心のずれも 13.2 で同じなので、上の 画面
+states: ['arrow:S2.E1', 'arrow:S2.E2', 'arrow:S2.E3', 'arrow:S2.E4']
+decisions: ['spec.md 選び方 4 と 5 (近さ = (すき間 + 横のずれ × 2) × 重み。いちばん小さいもの)', 'spec.md 選び方 2 (手前に別のノードがあるものを外す)', 'spec.md 変わること (反対の端へ回らない)', 'scope.md やらない (Shift つきは Shift なしと同じ)']
+steps:
+    - click: { node: 企画 }
+    - key: ArrowRight
+      expect: { selection: nodes:実装 }
+    - click: { node: 競合の比較 }
+    - key: ArrowDown
+      expect: { selection: nodes:設計 }
+    - key: ArrowDown
+      expect: { selection: nodes:フロントエンド }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [] }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [バックエンド ↓ 動く] }
+    - key: ArrowUp
+      expect: { selection: nodes:フロントエンド, reaction: [] }
+    - click: { node: テスト }
+    - key: ArrowLeft
+      expect: { selection: nodes:フロントエンド }
+    - key: Escape
+      note: マウスを動かすと フロントエンド のコンテキストメニューが出て 設計 を覆うので、先に選択を解く
+    - click: { node: 設計 }
+    - key: Shift+ArrowRight
+      expect: { selection: nodes:画面 }
+    - click: { node: バックエンド }
+    - key: Shift+ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [バックエンド ↓ 動く] }

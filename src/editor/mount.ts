@@ -89,9 +89,9 @@ import {
 import { EditCommands, isDropCandidate, previewMove } from './commands';
 import { nodeFacts } from './facts';
 import { carriedFolds } from './folds';
-import { commandForKey, isComposingKey, type KeyCommand, type KeyPlatform } from './keys';
+import { commandForKey, isComposingKey, isModifierKey, type KeyCommand, type KeyPlatform } from './keys';
 import { initialLegendOpen, legendContent, sameLegendDisplay } from './legend';
-import { arrowTargetAcross, childKeyOf, siblingDirection, startNode, type ArrowKey, type Point } from './navigation';
+import { nearestTarget, siblingDirection, startNode, type ArrowKey, type ArrowStep, type Point } from './navigation';
 import { isAdditive, isApplePlatform, PointerInput } from './pointer';
 import {
     addNodes,
@@ -181,6 +181,17 @@ export interface MarkdagEditor {
 
 // ノードを 1 つ選んでいるときだけ受けるキーの命令 (ボタンの上では受けない。グループを選んでいるときは rename だけを受ける)
 const NODE_KEY_COMMANDS: ReadonlySet<KeyCommand> = new Set(['rename', 'add-child', 'add-sibling', 'add-sibling-before', 'rename-parent', 'rename-previous', 'rename-next']);
+
+// 矢印キーで来た道 (steps の終わりがいちばん新しい)。書き換えで番号がずれるので、動いたときのノードの名前 (refText) も覚える
+interface Trail {
+    steps: readonly ArrowStep[];
+    names: ReadonlyMap<number, string>;
+    // 選んだノードの帯を、マウスカーソルが動くまで隠しているか
+    hidesBar: boolean;
+}
+
+// 行き先のない矢印キーへの反応に渡す、押した向き
+const PUSH_TOWARD = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' } as const satisfies Record<ArrowKey, string>;
 
 // 包まずにそのまま render に渡すオプション
 const PASSED_OPTIONS = ['theme', 'animate', 'injectStyle', 'types', 'icons', 'logos', 'diffFrom', 'resolveIcon', 'hookRefs', 'hooks', 'search', 'onDiagnostic', 'onHookError'] as const satisfies ReadonlyArray<RenderKeys>;
@@ -318,6 +329,10 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     let refolding = false;
     // 編集の層の操作か元に戻す / やり直すの描き直しで、図全体の向き (markdag.direction) が変わったか。描き直したあとの全体表示し直しに使う
     let directionTurned = false;
+    // 今の選択まで矢印キーで来た道 (矢印キーで来ていなければ null)。反対のキーで来たノードへ戻るのに使う
+    let trail: Trail | null = null;
+    // 押している矢印キー (図で押したか、押し続けて動いたキー)。行き先がなくなったら反応を出す。1 回の押し続けで出すのは 1 回だけなので、出したかも覚える
+    let heldArrow: { key: ArrowKey; hasPushedBack: boolean } | null = null;
     // document、window、図の要素に付けた受け口をまとめて外す
     const teardown = new AbortController();
 
@@ -982,14 +997,21 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     // 選択が変わったら (合流させる始点が変わるので) 合流先を選ぶ途中をやめ、選んでいるノードが変わったらタグのパネルを閉じる
     // (同じノードの refText と並びだけが変わったときは閉じない)。押した枠のグループ 1 つの選択でなくなったら、押した枠を忘れる。
     // 使う人が同じものをもう 1 度選んだときも、選び直したことにする。
-    // 使う人が選択を外したか、引き継いだだけの選択がなくなったら、残すものがないので、選び直していないことに戻す
-    function select(next: EditorSelection, cause: SelectCause = 'user', redraw = false): void {
+    // 使う人が選択を外したか、引き継いだだけの選択がなくなったら、残すものがないので、選び直していないことに戻す。
+    // 選んでいるノードが変わったら、行き先のない矢印キーへの反応をやめる。cameBy は矢印キーで動いたときだけ渡す来た道で、渡したら覚えて帯を隠し、
+    // 渡さなければ、道を忘れて帯を隠すのをやめる
+    function select(next: EditorSelection, cause: SelectCause = 'user', redraw = false, cameBy: Trail | null = null): void {
         if (destroyed) return;
         const changed = !sameSelection(next, selection);
         if (changed && next.kind === 'none' && cause !== 'result') reselected = false;
         else if (cause === 'result' || (cause === 'user' && next.kind !== 'none')) reselected = true;
         if (!changed && !redraw) return;
         const sameNodes = sameNodeSet(next, selection);
+        // 操作の結果で選び直したもの (足したノード、移したノード) は、前に選んでいたノードと番号が同じでも、別のものとみなす
+        if (!sameNodes || cause === 'result') {
+            trail = cameBy;
+            view.cancelPushBack();
+        }
         selection = next;
         if (pressedFrame !== null && selectedGroup(selection) !== pressedFrame.group) pressedFrame = null;
         if (changed) endJoin();
@@ -1014,13 +1036,14 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     // 操作の帯 (1 つならノードの上、入らなければ下。2 つ以上なら全体の上。グループ 1 つなら枠の上 (押した枠を覚えていればその枠、なければ最初の枠。
     // 枠がなければメンバーの全体の上)、入らなければ下。線とグループ 2 つ以上では出さない) と、2 つ以上の外枠。
     // 名前の入力 (グループの名前も)、詳細の入力、タグのパネルを開いている間は帯を外し (外枠は出したまま)、閉じたら重ね直す
-    // (隠したまま重ねておくと、出し直した最初のコマで幅 0 で測った置き場に出るため)
+    // (隠したまま重ねておくと、出し直した最初のコマで幅 0 で測った置き場に出るため)。
+    // 矢印キーで動いている間も外す (すぐ上のノードに重なって、次の行き先が見えなくなるため)
     function showBar(): void {
         const targets = selectedNodes(selection);
         const ids = targets.map((target) => target.id);
         const first = targets[0];
         const group = mode === 'edit' ? selectedGroup(selection) : null;
-        const covered = commands.inputKind !== null;
+        const covered = commands.inputKind !== null || trail?.hidesBar === true;
         if (group !== null) {
             detachBounds?.();
             detachBounds = null;
@@ -1148,6 +1171,21 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         if (detachBar !== null && barAnchor !== null) detachBar = view.attachOverlay(bar.element, barAnchor);
     }
 
+    // 矢印キーで隠した帯を、マウスカーソルが動いたらまた出す。from は動く前の位置で、分からなければ (まだ受けていないか、ウィンドウの外にいた)
+    // 動いたとみなさない。図だけが動いて座標が変わらない知らせ (Safari が出すことがある) でも出さない。
+    // 指の動きでは出さない (押した指の下に帯が出て、離したときに帯のボタンを押してしまうため)
+    function showBarOnMove(event: PointerEvent, from: Point | null): void {
+        if (from === null || event.pointerType === 'touch') return;
+        if (event.clientX !== from.x || event.clientY !== from.y) revealBar();
+    }
+
+    // 矢印キーで隠した帯を、また出す
+    function revealBar(): void {
+        if (trail?.hidesBar !== true) return;
+        trail = { ...trail, hidesBar: false };
+        showBar();
+    }
+
     function removeBar(): void {
         detachBar?.();
         detachBar = null;
@@ -1190,7 +1228,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         return view.getDocument()?.model.groups.some((group) => group.id === id) ?? false;
     }
 
-    // ノードの押下。修飾キーなしはそのノードだけを選び、修飾キーつきは足す・外す (ルートは足さずに理由を知らせ、選んでいたルートは外す)。
+    // ノードの押下。修飾キーなしはそのノードだけを選び (選んでいたノードでも、隠した帯を出す)、修飾キーつきは足す・外す (ルートは足さずに理由を知らせ、選んでいたルートは外す)。
     // 押したノードが描いている図にない (押下の受け口より先に名前を決めて描き直した) ときは、描き直した図の同じ id で同じ refText のノードを押したことにする
     // 合流先を選ぶ途中は、修飾キーによらず押したノードを合流先にする
     function pressNode(node: OutlineNode, additive: boolean): void {
@@ -1202,6 +1240,7 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         }
         if (!additive) {
             select(nodesSelection([targetOf(node)]));
+            revealBar();
             if (tools.tool === 'select') tagPress = node.id;
             return;
         }
@@ -1552,29 +1591,42 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     }
 
     // 矢印キー。何も選んでいなければカーソルにいちばん近いノード (カーソルがウィンドウの外ならルート) を選ぶ。
-    // 選んでいれば最後に選んだノードから動き、1 つの選択にする。キーの割り当ては、親へ戻るキーと兄弟へ進むキーは起点のノードの親の範囲の向き (外側。ルートは自分の向き)、
-    // 子へ進むキーは起点のノードの子が並ぶ向き (内側) で決める (向きの違う範囲の境目の決まりは arrowTargetAcross)。
-    // 親を含まない枠 (兄弟だけを囲む枠) の根では、枠を親の範囲とみなす (同じく arrowTargetAcross)。
-    // 動く前に、選んだノードが閉じた枝の中なら開き (閉じた枝に隠れた選んだノードは選択から外すので、ふつうは開くものはない)、
-    // 子へ進むキー (内側が左から右なら →、上から下なら ↓。親を含まない枠の根では枠の向きで決める) ではそのノードの枝も開く。
-    // 並びは動き終えたあとの位置で決め、選んだノードが図の領域の外なら見える所まで動かす
-    function moveSelection(key: ArrowKey): void {
+    // 選んでいれば最後に選んだノードから、押した向きで見た目にいちばん近いノードへ動き、1 つの選択にする。
+    // 行き先がなければ選択を変えず、最後に選んだノードに反応を出す。
+    // 閉じた枝は開かない。閉じた枝のノードからも、見えているノードの中から選ぶ。
+    // 行き先は図が動き終えたあとの位置で決め、選んだノードが図の領域の外なら見える所まで動かす
+    function moveSelection(key: ArrowKey, isRepeat: boolean): void {
+        if (!isRepeat) heldArrow = { key, hasPushedBack: false };
         const nodes = view.getDocument()?.parsed.nodes;
         if (!nodes) return;
+        const names = new Map(nodes.map((node) => [node.id, node.refText]));
         const from = lastSelectedNode(selection);
         let next: number | null;
+        let steps: readonly ArrowStep[] = [];
         if (from === null) {
             next = startNode(pointerInArea(), nodes, view.nodeRects());
         } else {
-            view.revealNode(from.id);
-            const { outer, inner } = directionsAt(from.id);
-            if (key === childKeyOf(siblingDirection(inner, from.id, view.siblingFrames())) && view.getFolded().includes(from.id)) view.setFolded(view.getFolded().filter((id) => id !== from.id));
-            next = arrowTargetAcross({ outer, inner }, key, from.id, nodes, view.nodeRects(undefined, { settled: true }), view.siblingFrames());
+            const scene = { ...view.settledLayout(), directions: directionsAt(from.id), frames: view.directedFrames() };
+            // 書き換えで番号か名前が変わったノードがあれば、そこまでの道は忘れる
+            const came = trail?.steps ?? [];
+            const lost = came.map((step) => names.get(step.from) === trail?.names.get(step.from)).lastIndexOf(false);
+            ({ to: next, trail: steps } = nearestTarget(key, from.id, scene, came.slice(lost + 1)));
         }
         const node = next === null ? undefined : nodes.find((item) => item.id === next);
-        if (!node) return;
-        select(nodesSelection([targetOf(node)]));
+        if (!node) {
+            if (from !== null) pushBack(from.id, key);
+            return;
+        }
+        if (heldArrow?.key !== key) heldArrow = { key, hasPushedBack: false };
+        select(nodesSelection([targetOf(node)]), 'user', false, { steps, names, hidesBar: true });
         view.ensureVisible(node.id);
+    }
+
+    // 行き先のない矢印キーへの反応。ドラッグの途中は、重ねている相手の判定がずれないように出さない
+    function pushBack(id: number, key: ArrowKey): void {
+        if (heldArrow?.key !== key || heldArrow.hasPushedBack || pointer.dragging) return;
+        heldArrow.hasPushedBack = true;
+        view.pushBack(id, PUSH_TOWARD[key], [...handles.nodeParts(), ...taskCheck.nodeParts()]);
     }
 
     // 最後のポインタの位置を、図の領域の左上からの、図の要素の中の px にする
@@ -1644,6 +1696,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     function keyDown(event: KeyboardEvent): void {
         // Space を押している間にほかのキーを押したら、Space を離してもタスクの印を進めない (どこに向けたキーでも)
         if (event.key !== ' ') tools.interruptSpace();
+        // 押し始めの知らせが来たなら、前の押し続けは終わっている (離した知らせが届かないことがある)
+        if (!event.repeat && event.key === heldArrow?.key) heldArrow = null;
         // Shadow DOM の中の図では、document から見えるフォーカスが外側の要素になる。ドラッグの途中の Esc だけは、図の中のフォーカスを見る図の側の答えで受ける
         const owns = ownsKeys() || (event.key === 'Escape' && pointer.dragging && view.ownsKeys());
         // 変換中 (IME) のキーは何にも使わない。タグのパネルの中のキーはパネルのもの、検索バーと札の中のキーは検索のもの
@@ -1653,6 +1707,8 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
             if (commandForKey(event, keyPlatform) === 'delete' && !isTextEntry(event.target)) event.preventDefault();
             return;
         }
+        // 矢印キーは、行き先があれば選択が変わって反応が止まり、なければ初めから出し直す。押し続けて届く分と、修飾キーだけのキーでは、出した反応を止めない
+        if (!event.key.startsWith('Arrow') && !isModifierKey(event.key)) view.cancelPushBack();
         // カラーピッカーか詳細表示の選択肢を開いている間の Esc は、それを閉じるだけ (選択を解かない)
         if (event.key === 'Escape' && (picker.isOpen || toolbox.flyoutOpen)) {
             event.preventDefault();
@@ -1732,14 +1788,16 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
         } else if (command === 'join') {
             if (!joinNew()) snackbar.show(JOIN_FEW_NOTICE, 'error');
         } else if (command === 'group') groupSelected();
-        else if (command === 'ArrowLeft' || command === 'ArrowRight' || command === 'ArrowUp' || command === 'ArrowDown') moveSelection(command);
+        else if (command === 'ArrowLeft' || command === 'ArrowRight' || command === 'ArrowUp' || command === 'ArrowDown') moveSelection(command, event.repeat);
         // 名前の入力か詳細の入力かタグのパネルを開いたら、フォーカスはその中に置いたままにする
         if (onButton) returnFocus();
     }
 
     // Space を離したら、どこで離しても (ポインタが図の外へ出ていても) パンをやめる。押してから、ポインタもほかのキーも押さずに離したら、
-    // 選んだノードのうちタスクのものの印を進める
+    // 選んだノードのうちタスクのものの印を進める。
+    // 矢印キーを離したら、押しているキーを忘れる (次に図の外で押し始めたキーが、押し続けたまま図に届いても、反応を出さない)
     function keyUp(event: KeyboardEvent): void {
+        if (event.key === heldArrow?.key) heldArrow = null;
         if (event.key !== ' ' || destroyed) return;
         if (tools.releaseSpace() && mode === 'edit') toggleSelectedTasks();
     }
@@ -1756,11 +1814,13 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
     function listenInput(signal: AbortSignal): void {
         document.addEventListener('keydown', keyDown, { signal });
         document.addEventListener('keyup', keyUp, { signal });
-        // ウィンドウのフォーカスが外れたら、Space を離したことにする (離したときの keyup が届かないため)
+        // ウィンドウのフォーカスが外れたら、Space と矢印キーを離したことにする (離したときの keyup が届かないため)
         window.addEventListener(
             'blur',
             (event) => {
-                if (event.target === window) tools.releaseSpace();
+                if (event.target !== window) return;
+                tools.releaseSpace();
+                heldArrow = null;
             },
             { signal },
         );
@@ -1769,13 +1829,28 @@ export function mountEditor(container: HTMLElement, markdown: string, options: E
                 type,
                 (event) => {
                     pointerOnContainer = event.target instanceof Node && container.contains(event.target);
+                    const from = pointerAt;
                     pointerAt = { x: event.clientX, y: event.clientY };
+                    if (type === 'pointermove') showBarOnMove(event, from);
                 },
                 { capture: true, signal },
             );
         }
         // Space を押している間にポインタを押したら (Space+ドラッグのパンを含む)、離してもタスクの印を進めない
         document.addEventListener('pointerdown', () => tools.interruptSpace(), { capture: true, signal });
+        // 反応の途中の押下は、反応を止めてから受ける。押した相手はブラウザが見えている絵で決めているので、元の位置で受けるものが違えば送り直す
+        document.addEventListener(
+            'pointerdown',
+            (event) => {
+                const [pressed] = event.composedPath();
+                if (!(pressed instanceof Element)) return;
+                const target = view.pressDuringPushBack(pressed, event.clientX, event.clientY);
+                if (target === null) return;
+                if (target.contains(pressed)) pointer.keepClick(target, event);
+                else pointer.redirectPress(target, event);
+            },
+            { capture: true, signal },
+        );
         // ボタンを離した所がウィンドウの外で pointerup が届かなくても、次にポインタが動いたときの buttons で戻る
         for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) {
             document.addEventListener(

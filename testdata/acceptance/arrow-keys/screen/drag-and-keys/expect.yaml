@@ -1,0 +1,17 @@
+kind: 境界
+checks: >-
+    ノードをドラッグしている途中の矢印キーは、選択だけを動かし、ドラッグは続く。行き先がなくても反応は出さない。離すと、つかんだノードが移る
+note: >-
+    つかんだのは フロントエンド。↓ で選択は正面の バックエンド (6.4) へ動き、その下には何もない。
+    設計 の上で離すと、つかんだ フロントエンド が 設計 の最後の子になる (0.12.0 からの付け替えの決まり)
+states: ['arrow:S11.E1', 'arrow:S11.E2']
+decisions: ['scope.md U10 (選択だけが動き、ドラッグは続く。行き先がなくても反応は出さない)']
+steps:
+    - down: { node: フロントエンド }
+    - move: { by: [0, 60] }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [], source: input.md }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [], source: input.md }
+    - up: { node: 設計 }
+      expect: { source: after-move.md }

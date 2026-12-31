@@ -119,7 +119,7 @@ function overlaps(rect: Rect, left: number, top: number, right: number, bottom: 
     return rect.x < right && rect.x + rect.width > left && rect.y < bottom && rect.y + rect.height > top;
 }
 
-function moved({ start, last }: Press): boolean {
+function moved({ start, last }: Pick<Press, 'start' | 'last'>): boolean {
     return Math.hypot(last.clientX - start.clientX, last.clientY - start.clientY) > CLICK_SLOP;
 }
 
@@ -136,6 +136,9 @@ export class PointerInput {
     // 直前の押下が集約の 1 本か集約点の丸の上なら、その線 (まとめた線の最初の線) と集約のキー。図の線のクリックは線しか渡さないので、
     // 押下の相手 (CanvasTarget) で集約を見分けて、続くクリックに付ける
     private pressedAggregate: { edge: PlacedEdge; key: string } | null = null;
+    // 今の押下のクリックを受けるものと、押した所 (keepClick と redirectPress)。isRedirected は、押下を送り直したか。
+    // 離して 'sent' になったら、このあとブラウザが送るクリックを止める
+    private slipped: { target: Element; pointerId: number; start: PointerPlace; isRedirected: boolean } | 'sent' | null = null;
 
     // layer は矩形、影、引く線を描く入れ物で、図の領域と同じ位置と大きさのもの
     constructor(
@@ -150,9 +153,22 @@ export class PointerInput {
             'pointerdown',
             () => {
                 this.blankPress = false;
+                this.slipped = null;
             },
             { capture: true, signal },
         );
+        document.addEventListener(
+            'click',
+            (event) => {
+                // キーボードで押したボタンのクリックは detail が 0
+                if (this.slipped !== 'sent' || event.detail === 0) return;
+                this.slipped = null;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+            },
+            { capture: true, signal },
+        );
+        document.addEventListener('pointerup', (event) => this.clickSlipped(event), { capture: true, signal });
         this.hooks = {
             onNodePointerDown: (node, event) => {
                 if (!handlers.editing() || event.button !== 0 || isSecondaryClick(event)) return;
@@ -199,6 +215,39 @@ export class PointerInput {
     beginLink(event: PointerEvent, sources: readonly NodeTarget[]): void {
         if (sources.length === 0) return;
         this.begin({ kind: 'link', ...this.pressOf(event), sources: [...sources], drawing: false, over: null });
+    }
+
+    // 押した瞬間に target が動いて、ポインタの下から外れることがある。外れるとブラウザは、離したときの click を、そこに見えているものへ送るので、
+    // 押した所で離したら代わりに target へ送る。event はその押下
+    keepClick(target: Element, event: PointerEvent): void {
+        if (event.button !== 0 || isSecondaryClick(event)) return;
+        this.slipped = { target, pointerId: event.pointerId, start: { clientX: event.clientX, clientY: event.clientY }, isRedirected: false };
+    }
+
+    // ブラウザが別のものへ届けている途中の押下 event を止めて、target が押されたことにする。離したときのクリックも target へ送る
+    redirectPress(target: Element, event: PointerEvent): void {
+        if (event.button !== 0 || isSecondaryClick(event)) return;
+        event.stopImmediatePropagation();
+        if (!target.dispatchEvent(new PointerEvent(event.type, event))) event.preventDefault();
+        this.slipped = { target, pointerId: event.pointerId, start: { clientX: event.clientX, clientY: event.clientY }, isRedirected: true };
+    }
+
+    private clickSlipped(event: PointerEvent): void {
+        const { slipped } = this;
+        if (slipped === null || slipped === 'sent' || slipped.pointerId !== event.pointerId) return;
+        const { target, start, isRedirected } = slipped;
+        this.slipped = null;
+        // 押している間に描き直して外れたものには送らない
+        if (!target.isConnected || moved({ start, last: event })) return;
+        const { clientX, clientY } = event;
+        // 上で離したなら、ブラウザが送る (押下を送り直したときは、初めに届けたものを押した相手と見ているので、送らない)。指の pointerup は離した所によらず押した相手に届くので (押した相手がポインタをつかまえている)、
+        // そのときは離した所に見えているもので決める
+        const [released] = event.composedPath();
+        const isCaptured = released instanceof Element && released.hasPointerCapture(event.pointerId);
+        const under = isCaptured ? (target.getRootNode() as Document | ShadowRoot).elementFromPoint(clientX, clientY) : released;
+        if (!isRedirected && under instanceof Node && target.contains(under)) return;
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, clientX, clientY }));
+        this.slipped = 'sent';
     }
 
     // ドラッグの途中なら、何も知らせずにやめる (矩形は選ばず、付け替えは移す先の枠と影を、線は引く線と枠を外す)

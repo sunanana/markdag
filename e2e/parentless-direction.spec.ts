@@ -1,11 +1,10 @@
 // 親を含まずに兄弟だけを囲む枠も、書いた direction で枠の中を並べる (関門 9/13 の答え b、2026-12-22。4/7 の決定を取り消す)。
 // GUI 側で見ること:
 // - 「向き」は親を含まないグループでも押せる。押すと向きを切り替えて書く (q/u4-siblings-frame の app は TB → LR)
-// - 矢印キー (関門 2/13 の「見えるとおりに従う」): 親を含まない枠の中の兄弟は枠の向きで並ぶので、兄弟へ移るキーは枠の向きで決め、
-//   枠のメンバーの中で回る。親と枠の外の兄弟へのキーはテスト役の既定 (records/fix-parentless-direction-tests.md):
-//     枠の向きの親へ戻るキーで親 (TB の枠は ↑、LR の枠は ←)。
-//     空いたキー (枠の向きで子へ進むキー。メンバーに子があれば子が勝つ) で、枠の後の外の兄弟。
-//     外の兄弟から枠へ入るときは枠の最初のメンバー。
+// - 矢印キー: 枠の中か外か、親か兄弟かによらず、押した向きで見た目にいちばん近いノードへ動く。手前のノードは飛び越さず、行き先がなければ動かない。
+//   期待は要件の式から手で計算した。コメントの (すき間, 横のずれ) は、図の座標 (倍率 1 のときの px) で測った値。横のずれは上と左が負で、0 なら正面
+//     近さ = (すき間 + 横のずれの大きさ × 2) × 重み。重みは、正面と線の先が 1、斜めが 1.5、ほぼ真横 (横のずれがすき間の 2 倍を超える) が 3
+//     ほぼ真横で、横のずれが ← → では 50、↑ ↓ では 80 を超えるものは外れる (線の先は外れない)
 // - 外の親からメンバーへ入る線は枠の向きに合わせて入る (TB の枠は上の辺、LR の枠は左の辺)。どの線もノードの文字と、
 //   両端でないメンバーの下線を通らない (前の実装では 実装 → 登録画面 が 一覧画面 の下線に重なっていた)
 // - 調べるだけ: 効かない direction のほかの 3 つの形 (同じメンバー、一部だけ重なる、ルートを含む) で「向き」を押したときの動き。
@@ -492,46 +491,58 @@ test.describe('親を含まないグループの「向き」は押せる (関門
     });
 });
 
-test.describe('親を含まない枠の中の矢印キー (見えるとおりに従う。テスト役の既定)', () => {
-    test('@editor q/u4-siblings-frame「一覧画面」: ← → 枠の中の兄弟 登録画面 (回る)、↑ 親 実装、↓ 枠の後の外の兄弟 検索API', async ({ page }) => {
+test.describe('親を含まない枠の中と外の矢印キー', () => {
+    test('@editor q/u4-siblings-frame「一覧画面」: ← 枠の外の親 実装、→ 登録画面、↓ 検索API。上にノードがないので ↑ は動かない', async ({ page }) => {
         const errors = collectErrors(page);
         await mount(page, U4);
         await expectDirections(page, { 実装: 'LR', 一覧画面: 'TB' });
-        await expectKeys(page, '一覧画面', { ArrowLeft: '登録画面', ArrowRight: '登録画面', ArrowUp: '実装', ArrowDown: '検索API' });
+        // 3 つとも正面。↓ は 検索API がすき間 20 で、登録API (47) の手前にある
+        await expectKeys(page, '一覧画面', { ArrowLeft: '実装', ArrowRight: '登録画面', ArrowUp: null, ArrowDown: '検索API' });
         expect(errors).toEqual([]);
     });
 
-    test('@editor q/u4-siblings-frame「登録画面」: ← → 枠の中の兄弟 一覧画面 (回る)、↑ 親 実装、↓ 検索API', async ({ page }) => {
+    test('@editor q/u4-siblings-frame「登録画面」: ← 一覧画面、↓ 左下の 検索API。↑ と → は動かない', async ({ page }) => {
         const errors = collectErrors(page);
         await mount(page, U4);
-        await expectKeys(page, '登録画面', { ArrowLeft: '一覧画面', ArrowRight: '一覧画面', ArrowUp: '実装', ArrowDown: '検索API' });
+        // ←: 親の 実装 (169, 0) の手前に 一覧画面 (21, 0) がある
+        // ↓: 検索API (20, -42) はほぼ真横だが 80 以下なので残り、316。登録API (47, -42) は 197 で近いが、手前に 検索API があるので外れる
+        await expectKeys(page, '登録画面', { ArrowLeft: '一覧画面', ArrowRight: null, ArrowUp: null, ArrowDown: '検索API' });
         expect(errors).toEqual([]);
     });
 
-    test('@editor q/u4-siblings-frame の枠の外の兄弟: 検索API の ↑ と 登録API の ↓ (回る) は枠の最初のメンバー 一覧画面', async ({ page }) => {
+    test('@editor q/u4-siblings-frame の枠の外の兄弟: 検索API の ↑ は枠の中の 一覧画面、検索API と 登録API の → は枠の中の 登録画面。登録API の ↓ は動かない', async ({ page }) => {
         const errors = collectErrors(page);
         await mount(page, U4);
-        await expectKeys(page, '検索API', { ArrowLeft: '実装', ArrowUp: '一覧画面', ArrowDown: '登録API', ArrowRight: null });
-        await expectKeys(page, '登録API', { ArrowLeft: '実装', ArrowUp: '検索API', ArrowDown: '一覧画面', ArrowRight: null });
+        // ↑: 一覧画面 が正面ですき間 20。→: 右にあるのは 登録画面 (42, -20) だけ
+        await expectKeys(page, '検索API', { ArrowLeft: '実装', ArrowUp: '一覧画面', ArrowDown: '登録API', ArrowRight: '登録画面' });
+        // ↑: 検索API が正面ですき間 6。→: 右にあるのは 登録画面 (42, -47) だけ
+        await expectKeys(page, '登録API', { ArrowLeft: '実装', ArrowUp: '検索API', ArrowDown: null, ArrowRight: '登録画面' });
         expect(errors).toEqual([]);
     });
 
-    test('@editor 子のある「一覧画面」(TB の枠): ↓ は子 一覧の表 (子が勝つ)、← → ↑ は子のない形と同じ', async ({ page }) => {
+    test('@editor 子のある「一覧画面」(TB の枠): ↓ は子の 一覧の表。← 実装、→ 登録画面、↑ は動かない (子のない形と同じ)', async ({ page }) => {
         const errors = collectErrors(page);
         await mount(page, u4('LR', 'TB', true));
         await expectDirections(page, { 一覧画面: 'TB', 一覧の表: 'TB' });
-        await expectKeys(page, '一覧画面', { ArrowLeft: '登録画面', ArrowRight: '登録画面', ArrowUp: '実装', ArrowDown: '一覧の表' });
+        // ←: 実装 (123, 16) は線の先
+        // ↓: 一覧の表 と 絞り込み は同じ近さ (正面ですき間 40、中心のずれ 47) なので、左の 一覧の表。検索API の手前には、この 2 つがある
+        await expectKeys(page, '一覧画面', { ArrowLeft: '実装', ArrowRight: '登録画面', ArrowUp: null, ArrowDown: '一覧の表' });
         expect(errors).toEqual([]);
     });
 
-    test('@editor TB の図の LR の枠「一覧画面」: ↑ ↓ 枠の中の兄弟 登録画面 (回る)、← 親 実装、→ 枠の後の外の兄弟 検索API', async ({ page }) => {
+    test('@editor TB の図の LR の枠: 一覧画面 の ↑ は枠の外の親 実装、↓ は 登録画面、→ は 検索API で、← は動かない。検索API の ↓ は左下の 一覧画面、登録API の → と ↓ は動かない', async ({ page }) => {
         const errors = collectErrors(page);
         const source = u4('TB', 'LR');
         await mount(page, source);
         await expectDirections(page, { 実装: 'TB', 一覧画面: 'LR', 検索API: 'TB' });
-        await expectKeys(page, '一覧画面', { ArrowUp: '登録画面', ArrowDown: '登録画面', ArrowLeft: '実装', ArrowRight: '検索API' });
-        await expectKeys(page, '検索API', { ArrowUp: '実装', ArrowLeft: '一覧画面', ArrowRight: '登録API', ArrowDown: null });
-        await expectKeys(page, '登録API', { ArrowUp: '実装', ArrowLeft: '検索API', ArrowRight: '一覧画面', ArrowDown: null });
+        // ↑: 実装 (62, 16) は線の先で 94。検索API (2, 29) はほぼ真横で 180
+        // →: 検索API (29, -2)。登録API (109, -2) の手前には 検索API がある
+        await expectKeys(page, '一覧画面', { ArrowUp: '実装', ArrowDown: '登録画面', ArrowLeft: null, ArrowRight: '検索API' });
+        // ←: 一覧画面 (29, 2) が 50、登録画面 (29, 28) は 129
+        // ↓: 一覧画面 (2, -29) はほぼ真横だが 80 以下なので残る。登録画面 (28, -29) は近さでは勝るが、手前に 一覧画面 がある
+        await expectKeys(page, '検索API', { ArrowUp: '実装', ArrowLeft: '一覧画面', ArrowRight: '登録API', ArrowDown: '一覧画面' });
+        // ↓: 一覧画面 (2, -109) と 登録画面 (28, -109) は、ほぼ真横で 80 を超えるので外れる
+        await expectKeys(page, '登録API', { ArrowUp: '実装', ArrowLeft: '検索API', ArrowRight: null, ArrowDown: null });
         expect(errors).toEqual([]);
     });
 });

@@ -1,0 +1,20 @@
+kind: 境界
+checks: >-
+    OS の「動きを減らす」設定では、ノードを動かさず、選択の枠の押した側の辺が光る。出し方は、押して戻るときと同じ (押し続けは 1 回、押し直すとまた出る)。行き先があれば、ふつうに動く
+note: >-
+    motion: reduce は、例を「動きを減らす」設定で開くこと。
+    どの辺が光るか、光る長さ (0.42 秒) は、コード上のテストで見る
+motion: reduce
+states: ['arrow:S14.E1', 'arrow:S14.E2', 'arrow:S14.E4', 'arrow:S14.E5']
+decisions: ['spec.md AI が案として伝え、要件に書いてよいと答えをもらったものの 1', '作ったものを触る関門 (scope.md の Q4)']
+steps:
+    - click: { node: 結合テスト }
+    - keydown: ArrowDown
+      expect: { selection: nodes:結合テスト, reaction: [結合テスト ↓ 光る] }
+    - keydown: ArrowDown
+      expect: { reaction: [] }
+    - keyup: ArrowDown
+    - key: ArrowDown
+      expect: { selection: nodes:結合テスト, reaction: [結合テスト ↓ 光る] }
+    - key: ArrowUp
+      expect: { selection: nodes:単体テスト, reaction: [] }

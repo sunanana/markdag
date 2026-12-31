@@ -1,10 +1,19 @@
 kind: 境界
 checks: >-
-    上から下の図の中の左から右の枠 (開発チーム) の境。枠の根 (実装) は親と兄弟が外側の向き (↑ 新機能、← 設計、↓ 検証)、子が枠の中の向き (→ フロント)。
-    枠の中のタスクの葉 (フロント) は ↑ ↓ で兄弟 (端で回る)、← で親、→ では動かない。閉じた枠の根で → を押すと枝を開いて子へ、↓ は閉じたまま兄弟へ
+    上から下の図の中の左から右の枠 (開発チーム) の境。矢印キーは、枠の境目でも、押した向きで見た目にいちばん近いノードへ動く。枠の根 (実装) は ↑ で親、→ で子 (フロント)、← と ↓ で枠の外の近い API。
+    枠の中のタスクの葉 (フロント) は ↓ で兄弟、← で親、↑ と → で枠の外の近い 検証 (端で回らない)。閉じた枠の根で → や ↓ を押しても枝は開かず、見えているノードの中で近いものへ動く
 mount: { mode: edit }
 states: [R07.E01, R07.E02, R07.E03, R07.E04, R05.E01, R05.E02, R05.E03, R05.E04, R11.E02, R11.E04]
-decisions: [GUI 編集を触る 2/13 (境は見た目の向き。親と兄弟は外側、子は枠の中), もう 1 度見る 2/7]
+decisions: [GUI 編集を触る 2/13 (境は見た目の向き。親と兄弟は外側、子は枠の中), もう 1 度見る 2/7, '矢印キーを見た目の近さで動かす (spec.md。2026-12-30 に期待を書き直した。前の期待は docs/ignore/feature/arrow-keys/examples.md)']
+note: >-
+    実装 ↑: 線の先の 新機能 (76.2 + 23.8 × 2) = 123.8。設計 と 検証 (すき間 16.2) は、ずれが 115 と 263 で外れる。
+    実装 ↓: API はすき間 3.8、左へ 34。2 倍は超えるが 80 以下なので残り、(3.8 + 34 × 2) × 3 = 215。画面 と E2E は、ずれが 138 と 255 で外れる。
+    実装 ←: API (34 + 3.8 × 2) × 1.5 = 62.4、設計 (115 + 16.2 × 2) × 1.5 = 221。新機能 はすき間 23.8、上へ 76.2 で外れる。
+    実装 →: 線の先で正面の フロント と バック が 68、中心のずれも同じなので上。
+    フロント ↑: 検証 (2 + 42.5 × 2) × 3 = 261 だけが残る。フロント ↓: 正面の バック 6.4。フロント ←: 線の先で正面の 実装 68。
+    フロント →: 検証 (42.5 + 2 × 2) × 1.5 = 69.8、E2E (34 + 17 × 2) × 1.5 = 102。
+    実装 を閉じた形の ↓: 左の API と右の E2E が、どちらも (18 + 34 × 2) × 1.5 = 129。中心のずれは 125.5 と 108.5 で、小さい E2E。
+    実装 を閉じた形の →: 検証 (42.5 + 2 × 2) × 1.5 = 69.8、E2E (34 + 18 × 2) × 1.5 = 105
 steps:
     - click: { node: 実装 }
     - key: ArrowUp
@@ -12,11 +21,11 @@ steps:
     - key: Escape
     - click: { node: 実装 }
     - key: ArrowDown
-      expect: { selection: nodes:検証 }
+      expect: { selection: nodes:API }
     - key: Escape
     - click: { node: 実装 }
     - key: ArrowLeft
-      expect: { selection: nodes:設計 }
+      expect: { selection: nodes:API }
     - key: Escape
     - click: { node: 実装 }
     - key: ArrowRight
@@ -24,7 +33,7 @@ steps:
     - key: Escape
     - click: { node: フロント }
     - key: ArrowUp
-      expect: { selection: nodes:バック }
+      expect: { selection: nodes:検証 }
     - key: Escape
     - click: { node: フロント }
     - key: ArrowDown
@@ -36,15 +45,15 @@ steps:
     - key: Escape
     - click: { node: フロント }
     - key: ArrowRight
-      expect: { selection: nodes:フロント, source: input.md }
+      expect: { selection: nodes:検証, source: input.md }
     - key: Escape
     - click: { fold: 実装 }
       expect: { folded: [実装] }
     - key: Escape
     - click: { node: 実装 }
     - key: ArrowDown
-      expect: { selection: nodes:検証, folded: [実装] }
+      expect: { selection: nodes:E2E, folded: [実装] }
     - key: Escape
     - click: { node: 実装 }
     - key: ArrowRight
-      expect: { selection: nodes:フロント, folded: [] }
+      expect: { selection: nodes:検証, folded: [実装] }

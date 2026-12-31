@@ -264,6 +264,12 @@
     outline: 2px dashed var(--markdag-accent); outline-offset: 4px; border-radius: 3px;
     box-shadow: 0 0 0 7px color-mix(in srgb, var(--markdag-accent) 18%, transparent);
 }
+/* 行き先のない矢印キーで、動きを減らす設定のときに、選択の枠の押した側の辺に重ねる光。場所と、明るさの変わり方は描画の側が付ける。
+   影は、線をはさんで幅 10px のにじみ */
+.mdag-edge-light {
+    position: absolute; border-radius: 1.5px; background: var(--markdag-accent); opacity: 0; pointer-events: none;
+    box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--markdag-accent) 28%, transparent);
+}
 /* ---- 差分 ---- */
 /* 変わったところだけを元のまま残し、ほかはぼかして薄くする。印の枠は outline で描き、字の大きさと余白も変えない (差分のあるなしと、
    動きの途中のどの時刻でも、箱の大きさは同じ)。
@@ -584,6 +590,8 @@
     .markdag .mdag-diff-pulses { display: none; }
     /* 今の一致。選んだノードの outline と重ならないよう、箱の全体に重ねる疑似要素の outline で示す (はみ出す枠線にすると、箱の大きさに入って配置が変わる) */
     .mdag-node[data-search-current] .mdag-box::after { content: ''; position: absolute; inset: 0; outline: 2px solid Highlight; pointer-events: none; }
+    /* 光る辺は、枠と同じ色の線だけにする (WebKit は、強制カラーでも影を外さない) */
+    .mdag-edge-light { box-shadow: none; }
     /* 詳細の印。吹き出しを固定したら枠線を太くし、詳細に一致があれば外に outline を足す (フォーカスもあるときは二重線)。
        Chromium は字の下に背景の色を敷くので、一致と固定の地の色を残すと「i」が読めなくなる。どの状態でも地と字の色を同じにする */
     .markdag .mdag-node .mdag-note-mark { border-color: CanvasText !important; background: Canvas !important; color: CanvasText !important; }

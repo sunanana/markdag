@@ -1,0 +1,27 @@
+kind: 正常
+checks: >-
+    ← で 3 つ進んだら、→ 3 回で同じ道を戻る。どの段も、いちばん近いノードは別にある (実装、競合の比較、画面)。
+    戻り終えたあとの → は、いちばん近いノードへ進む
+note: >-
+    行き: API ← は正面の 設計 68。設計 ← は線の先の 調査 (68 + 15.5 × 2) = 99、斜めの 実装 (32 + 59.8 × 2) × 1.5 = 227。調査 ← は線の先の 企画。
+    帰り: 来たノードは 3 つとも、線の先で、手前に別のノードがなく、いちばん近いノードと同じ列にある。
+    いちばん近いのは、企画 → が 実装 116 (調査 170.4)、調査 → が 競合の比較 68 (設計 99)、設計 → が 画面 (API と同じ 68 で、上)。
+    API →: テスト (135 + 42.6 × 2) × 1.5 = 330、単体テスト (250 + 29.4 × 2) × 1.5 = 463
+states: ['arrow:S15.E1', 'arrow:S15.E4']
+decisions: ['spec.md 来たノードへ戻る (3 つ進んだら、反対のキー 3 回で同じ道を戻る)']
+steps:
+    - click: { node: API }
+    - key: ArrowLeft
+      expect: { selection: nodes:設計 }
+    - key: ArrowLeft
+      expect: { selection: nodes:調査 }
+    - key: ArrowLeft
+      expect: { selection: nodes:企画 }
+    - key: ArrowRight
+      expect: { selection: nodes:調査 }
+    - key: ArrowRight
+      expect: { selection: nodes:設計 }
+    - key: ArrowRight
+      expect: { selection: nodes:API }
+    - key: ArrowRight
+      expect: { selection: nodes:テスト }

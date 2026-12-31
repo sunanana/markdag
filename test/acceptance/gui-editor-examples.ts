@@ -31,6 +31,8 @@ export interface GuiSpec {
     // screen: 例の OS の区分 (GUI_OS。書かなければ mac)。Enter の修飾キーの割り当てが mac と win で違うため。
     // 運び手はページを開く前に navigator をその OS に見せかける。見せかけられない運び手 (確認ページ) は、書いた区分とページの区分が違えば飛ばす
     os?: string;
+    // screen: OS の「動きを減らす」設定 (GUI_MOTIONS。書かなければ設定なし)。運び手はページを開く前にその設定に見せかける
+    motion?: string;
     behaviors?: string[];
     states?: string[];
     decisions?: string[];
@@ -71,7 +73,7 @@ export interface FrontmatterExpect {
     screen?: { mode?: string; segment?: string | null; segment_place?: string | null; toolbox?: boolean };
 }
 
-export const SPEC_KEYS = ['kind', 'checks', 'note', 'requires', 'os', 'behaviors', 'states', 'decisions', 'undecided', 'decided', 'look', 'mount', 'op', 'steps', 'expect'] as const;
+export const SPEC_KEYS = ['kind', 'checks', 'note', 'requires', 'os', 'motion', 'behaviors', 'states', 'decisions', 'undecided', 'decided', 'look', 'mount', 'op', 'steps', 'expect'] as const;
 export const DATA_EXPECT_KEYS = ['status', 'source', 'select', 'rename', 'notes', 'reason'] as const;
 export const FRONTMATTER_EXPECT_KEYS = ['diagnostics', 'editor', 'screen'] as const;
 export const GUI_ACTIONS = [
@@ -106,6 +108,7 @@ export type GuiRequirement = (typeof GUI_REQUIREMENTS)[number];
 // 例の OS の区分。mac は macOS と iOS (navigator.platform が Mac、iPhone、iPad)、win はそれ以外。GUI 編集の見分けと同じ
 export const GUI_OS = ['mac', 'win'] as const;
 export type GuiOs = (typeof GUI_OS)[number];
+export const GUI_MOTIONS = ['reduce'] as const;
 // 運び手が見せかける navigator.platform の値
 export const GUI_OS_PLATFORM: Record<GuiOs, string> = { mac: 'MacIntel', win: 'Win32' };
 // 例の OS の区分 (書いていなければ mac)
@@ -176,6 +179,8 @@ export const SCREEN_OBSERVED_KEYS = [
     'tag_fields',
     'folded',
     'key_prevented',
+    // この段の間に出た、行き先がないときの反応の並び (「名前 向き 動く」か「名前 向き 光る」)
+    'reaction',
     'moved',
     'zoomed',
 ] as const;
@@ -225,12 +230,13 @@ export function guiExamplesFrom(files: Record<string, string>, root: string): Gu
 }
 
 // Node (vitest と playwright) で置き場のファイルを読む。ページでは呼ばない (確認ページは開発サーバーが渡す中身を guiExamplesFrom に渡す)。
+// place は testdata/acceptance の中の置き場の名前。
 // MARKDAG_GUI_EDITOR_ACCEPTANCE で別の置き場 (例を写して期待を変えた一時の置き場など) を指せる。試験が見ていない欄がないかを確かめるため
-export function listGuiExamples(surface?: GuiSurface): GuiExample[] {
+export function listGuiExamples(surface?: GuiSurface, place: 'gui-editor' | 'arrow-keys' = 'gui-editor'): GuiExample[] {
     const fs = process.getBuiltinModule('node:fs');
     const path = process.getBuiltinModule('node:path');
     const url = process.getBuiltinModule('node:url');
-    const root = process.env.MARKDAG_GUI_EDITOR_ACCEPTANCE ?? path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../../testdata/acceptance/gui-editor');
+    const root = process.env.MARKDAG_GUI_EDITOR_ACCEPTANCE ?? path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../../testdata/acceptance', place);
     const files: Record<string, string> = {};
     for (const name of GUI_SURFACES) {
         const base = path.join(root, name);
@@ -275,6 +281,7 @@ export function specProblems(example: GuiExample): string[] {
     const unknownRequires = requires.filter((item) => !(GUI_REQUIREMENTS as readonly string[]).includes(item));
     if (unknownRequires.length > 0) problems.push(`${example.id}.requires: テストが知らない力: ${unknownRequires.join(', ')}`);
     if (spec.os !== undefined && !(GUI_OS as readonly string[]).includes(String(spec.os))) problems.push(`${example.id}.os: テストが知らない OS の区分: ${String(spec.os)}`);
+    if (spec.motion !== undefined && !(GUI_MOTIONS as readonly string[]).includes(String(spec.motion))) problems.push(`${example.id}.motion: テストが知らない設定: ${String(spec.motion)}`);
     if (example.surface === 'data') problems.push(...unknownKeys(spec.expect, DATA_EXPECT_KEYS, `${example.id}.expect`));
     if (example.surface === 'frontmatter') problems.push(...unknownKeys(spec.expect, FRONTMATTER_EXPECT_KEYS, `${example.id}.expect`));
     if (example.surface === 'screen') {
@@ -507,7 +514,7 @@ export interface ScreenSession {
     pointOf(target: Target): Promise<Point>;
     // 押さずにフォーカスを置く (例の focus の段。Tab でボタンへ移るかはブラウザの設定によるので、その準備に使う)
     focusOn(target: Target): Promise<void>;
-    // 段の始まりを知らせる (key_prevented の欄が見るキーを、その段で押したものだけにする)
+    // 段の始まりを知らせる (key_prevented の欄が見るキーと、reaction の欄が数える反応を、その段のものだけにする)
     beginStep(): Promise<void>;
     marqueeOf(refs: unknown[]): Promise<{ start: Point; end: Point }>;
     blankSpot(): Promise<Point | null>;

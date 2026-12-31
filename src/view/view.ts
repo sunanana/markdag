@@ -47,6 +47,7 @@ import { redrawIconMark } from './icon-mark';
 import { frameLabelParts, groupIconRefs, groupLogoHtml, IconSvgStore, legendLogoHtml, nodeIconRefs, tagLineContent, tagParts, withIconMarks, type IconRenderContext } from './icons';
 import { isPaintOnly, LabelWidths, measureTitles, rowHeightOf } from './measured';
 import { movedFrom, PanZoom } from './pan-zoom';
+import { lightEdge, PushBack, pushParts, type Push, type PushToward, type Reaction } from './push-back';
 import { arrowMarker, placeAfter, svgElement, writeAttribute } from './svg';
 import { setSearchPort, type GroupMark, type SearchListener, type SearchMarks, type SearchPort, type ShownPlaces, type Travel } from './search-port';
 
@@ -865,6 +866,8 @@ export class MarkdagView {
     private popoverScale: ParentScale = { x: 1, y: 1 };
     // 重ね置きと吹き出しを置き直している途中か
     private placing = false;
+    // 行き先のない矢印キーへの反応。描いてあるノードの位置を読む所は、反応の動きを外して読む
+    private readonly pushing = new PushBack((push) => this.showPush(push));
     // 図の中の検索の聞き手と、検索が渡した印と薄さ (検索を付けていないか閉じていれば null で、見た目は変わらない)
     private searchListener: SearchListener | null = null;
     private searchMarks: SearchMarks | null = null;
@@ -1523,7 +1526,7 @@ export class MarkdagView {
         const { isReduced } = motion;
         const { k } = this.panZoom.transform;
         const { scale } = this.clientSpace();
-        pulses.show(isReduced ? [] : [...rects.keys()].flatMap((id) => this.elements.get(id) ?? []), this.frameLayer.getBoundingClientRect(), { x: k * scale.x, y: k * scale.y });
+        this.pushing.aside(() => pulses.show(isReduced ? [] : [...rects.keys()].flatMap((id) => this.elements.get(id) ?? []), this.frameLayer.getBoundingClientRect(), { x: k * scale.x, y: k * scale.y }));
         copies?.show(
             isReduced ? [] : lines.moves.flatMap(({ ghost, node }) => {
                 const [from, to] = [rects.get(ghost), rects.get(node)].map((rect) => (rect ? boxWithin(rect) : undefined));
@@ -1779,6 +1782,7 @@ export class MarkdagView {
         for (const entry of this.overlays) this.detachOverlay(entry);
         this.overlayLayer = null;
         cancelAnimationFrame(this.animation);
+        this.pushing.cancel();
         cancelAnimationFrame(this.sizeCheck);
         this.endImageHold();
         this.stopSlide();
@@ -1872,6 +1876,8 @@ export class MarkdagView {
         if (k !== this.zoomScale) this.drawnDiff?.raster.follow(k);
         this.drawTransform({ x, y, k });
         if (this.resharing) return;
+        // 検索の移動の 1 コマずつでは、終わるのを待っている反応をやめない
+        if (!sliding) this.pushing.cancel();
         if (k !== this.zoomScale) {
             this.applyLod(k, byUser);
             // 倍率 0 の間は、増えたものに重ねる色の場所を読めないので、見えるようになったところで置く
@@ -1949,8 +1955,12 @@ export class MarkdagView {
             this.setTransform(slide.now);
             // 外へ知らせた先が、表示位置を変えたか、次の一致へ移ったか、図を片付けた
             if (this.slide !== slide) return;
-            if (t < 1) slide.frame = requestAnimationFrame(step);
-            else this.slide = null;
+            if (t < 1) {
+                slide.frame = requestAnimationFrame(step);
+                return;
+            }
+            this.slide = null;
+            this.showWaitingPush();
         };
         slide.frame = requestAnimationFrame(step);
     }
@@ -2301,6 +2311,10 @@ export class MarkdagView {
     // settled なら、動き終えたあとの位置 (配置の目標) を今の表示の変換で返す。ids を省くと見えている全部。
     // 閉じた枝の中のノードと文書にない id は入れない (図の領域の外へパンしたノードは入れる)
     nodeRects(ids?: Iterable<number>, options: NodeRectsOptions = {}): Map<number, Rect> {
+        return this.pushing.aside(() => this.readNodeRects(ids, options));
+    }
+
+    private readNodeRects(ids: Iterable<number> | undefined, options: NodeRectsOptions): Map<number, Rect> {
         const visible = this.visibleIds();
         const space = clientSpaceOf(this.viewport);
         const { k } = this.panZoom.transform;
@@ -2397,6 +2411,97 @@ export class MarkdagView {
         });
     }
 
+    // 直近の配置の、向きを書いた枠 (見えない枠も含む) の根たちと枠の中の向き。内側の枠が先。
+    // 上の siblingFrames と違い、木の親が枠の外にあるノードを根とする。relations の線でつないだ続きの見出しは、配置の上では前の見出しの子になり、
+    // 配置の根から外れるが、線は枠の中を枠の向きに通る
+    /** @internal */
+    directedFrames(): Array<{ roots: number[]; direction: Direction }> {
+        const { model } = this;
+        if (!model) return [];
+        // 道筋の計算は外側の枠を先に返す
+        return [...this.frameEntries].reverse().map(({ group, roots, direction }) => {
+            const name = model.groups[group]?.id;
+            const isMember = (id: number | null | undefined): boolean => id != null && name !== undefined && (model.groupsOf.get(id) ?? []).includes(name);
+            // 同じグループの枠が離れて 2 つ以上あることがある。配置の親をメンバーだけでたどり、この枠の根に着くものを、この枠のメンバーとする
+            const topOf = (id: number): number => {
+                const above = this.layoutParents.get(id);
+                return above === undefined || roots.includes(id) || !isMember(above) ? id : topOf(above);
+            };
+            const own = this.nodes.filter(({ id, parent }) => this.targets.has(id) && isMember(id) && !isMember(parent) && roots.includes(topOf(id)));
+            return { roots: own.map(({ id }) => id), direction };
+        });
+    }
+
+    // 直近の配置の、見えているノードの箱と、描いている線の両端のノード。座標は図の中の px で、動きの途中でも動き終えた位置
+    // (画面から測る nodeRects は、縮小した図で丸めの分だけずれる)。閉じた枝の中への線の端は、見えている代表のノード。残像は入れない
+    /** @internal */
+    settledLayout(): { boxes: Map<number, Rect>; lines: Array<{ source: number; target: number }> } {
+        const boxes = new Map<number, Rect>();
+        for (const [id, rect] of this.targets) {
+            if (id < 0) continue;
+            const box = boxWithin(rect);
+            // 名前が空の項目は配置の幅も 0 なので、狭めると負になる
+            boxes.set(id, { ...box, width: Math.max(0, box.width) });
+        }
+        const lines = this.edges.flatMap(({ edge: { source, target }, points }) => (points ? [{ source, target }] : []));
+        return { boxes, lines };
+    }
+
+    // 行き先のない向きの矢印キーに、選んだノードを押した向きへ少し動かして戻すことで答える (動きを減らす設定なら、選択の枠の押した側の辺を
+    // 光らせる)。選択、配置、表示位置は変えない。
+    // overlays は、重ね置きの層にある、ノードと一緒に動く部品。配置の動きか、検索で表示位置が移っている途中なら、終わってから出す
+    // (その前に図が変わったら出さない)
+    /** @internal */
+    pushBack(id: number, toward: PushToward, overlays: readonly HTMLElement[]): void {
+        if (!this.destroyed) this.pushing.start({ id, toward, overlays }, this.isFigureMoving());
+    }
+
+    private isFigureMoving(): boolean {
+        return this.animation !== 0 || this.slide !== null;
+    }
+
+    private showWaitingPush(): void {
+        if (!this.isFigureMoving()) this.pushing.settled();
+    }
+
+    // 上の反応の途中か、出すのを待っている途中なら、やめて反応の前の見た目に戻す
+    /** @internal */
+    cancelPushBack(): void {
+        this.pushing.cancel();
+    }
+
+    // 反応の途中で (clientX、clientY) を押したら、反応をやめて、その押下とクリックを受けるものを返す。反応と関わらない押下なら null。
+    // 狙いは動く前の絵で付けているので、元の位置にノードか部品があれば、それが受ける。なければ、ずれて見えていた pressed が受ける
+    // (重ね置きの層の部品と開閉の丸は部品そのもの、ノードの中のチェック、詳細の印、タグなどは押した要素)
+    /** @internal */
+    pressDuringPushBack(pressed: Element, x: number, y: number): Element | null {
+        const moving = this.pushing.movingParts();
+        this.pushing.cancel();
+        if (moving.length === 0) return null;
+        const movingPartOf = (element: Element): Element | undefined => moving.find((part) => part.contains(element));
+        const seen = movingPartOf(pressed);
+        const resting = elementAt(this.root, x, y);
+        const part = resting && (movingPartOf(resting) ?? resting.closest('.mdag-node, .mdag-fold'));
+        if (part && !part.contains(pressed)) return resting;
+        return seen?.matches('.mdag-node') ? pressed : (seen ?? null);
+    }
+
+    private showPush({ id, toward, overlays }: Push): Reaction | null {
+        const element = this.elements.get(id);
+        const box = this.readNodeRects([id], {}).get(id);
+        if (!element || !box) return null;
+        const { k } = this.panZoom.transform;
+        // 設定は途中で変えられるので、出すたびに読む
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return lightEdge(element, { width: box.width / k, height: box.height / k }, toward);
+        const underlines = (this.underlines ?? []).flatMap((underline) => (underline.id === id ? [underline.element] : []));
+        const circles = this.controlLayer.querySelectorAll(`circle[data-id="${id}"]`);
+        // 差分を出している間、ノードと丸は倍率の一部を自分で持ち、その分は自分を動かす距離に掛からない。途中で分け方が変わると位置が飛ぶので、先に合わせる
+        const raster = this.drawnDiff?.raster;
+        raster?.settle();
+        const parts = (elements: Iterable<Element>, scale: number): Array<{ part: Element; scale: number }> => [...elements].map((part) => ({ part, scale }));
+        return pushParts([...parts([element, ...circles], k / (raster?.scale ?? 1)), ...parts(underlines, k), ...parts(overlays, 1)], toward);
+    }
+
     // 直近の配置の、join の集約のキー (集約の 1 本の選択が描き直したあとも図にあるかを確かめる)
     /** @internal */
     aggregateKeys(): string[] {
@@ -2473,7 +2578,7 @@ export class MarkdagView {
 
     // 重ねた要素を今の相手の位置へ置く。相手の矩形は描いてある要素から読むので、描画とパンとズームのあとに呼ぶ
     private placeOverlays(entries?: readonly OverlayEntry[]): void {
-        this.placeEntries(entries ?? this.overlays);
+        this.pushing.aside(() => this.placeEntries(entries ?? this.overlays));
         if (!entries) this.moveListener?.();
     }
 
@@ -3615,7 +3720,7 @@ export class MarkdagView {
         const scale = Math.max(1, this.zoomScale);
         const area = this.whilePlacing(() => this.clientSpace(this.root));
         this.popoverScale = area.scale;
-        const anchor = rectWithin(content, area);
+        const anchor = this.pushing.aside(() => rectWithin(content, area));
         const width = this.popover.offsetWidth * scale;
         const height = this.popover.offsetHeight * scale;
         const below = anchor.y + anchor.height + 2 * scale;
@@ -4603,6 +4708,7 @@ export class MarkdagView {
 
     private animateToTargets(animate: boolean): void {
         cancelAnimationFrame(this.animation);
+        this.pushing.cancel();
         const from = new Map<number, Rect>();
         this.entering = new Set([...this.targets.keys()].filter((id) => !this.displayed.has(id)));
         for (const [id, target] of this.targets) {
@@ -4641,10 +4747,17 @@ export class MarkdagView {
                 }
             }
             this.displayed = rects;
-            this.draw(rects, t === 1);
+            try {
+                this.draw(rects, t === 1);
+            } catch (error) {
+                // 重ねた要素を置き直した所のアプリのコードが投げた。次のこまは来ないので、動きの途中のままにしない
+                if (!isOver()) this.animation = 0;
+                throw error;
+            }
             // 重ねた要素を置き直した所で、アプリのコードが図を片付けたか、文書を替えた
             if (isOver()) return;
             this.animation = t < 1 ? requestAnimationFrame(step) : 0;
+            if (t === 1) this.showWaitingPush();
         };
         step(started);
     }

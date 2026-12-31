@@ -50,7 +50,9 @@ test.beforeAll(() => {
 
 // 配布物の markdag/editor で例の input.md を開き、ページの中の部品を置く。開いたあとは確認ページと同じく、字体を待ってから全体表示にする。
 // 開く前に navigator.platform を例の OS の区分 (書いていなければ mac) に見せかける (GUI 編集は開くときに Enter の修飾キーの割り当てを決めるため)
+// 「動きを減らす」設定の例 (motion: reduce) は、その設定に見せかけて開く
 async function openExample(page: Page, example: GuiExample): Promise<void> {
+    if (example.spec.motion === 'reduce') await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.addInitScript((platform) => Object.defineProperty(Navigator.prototype, 'platform', { get: () => platform, configurable: true }), GUI_OS_PLATFORM[osOf(example)]);
     await page.goto('/e2e/editor-harness.html');
     await page.waitForFunction(() => 'editorHarness' in window);
@@ -173,11 +175,7 @@ async function sessionOf(page: Page, browserName: string): Promise<ScreenSession
     };
 }
 
-test.describe('受け入れの例 @editor: screen', () => {
-    const examples = listGuiExamples('screen');
-    test('@editor screen の例が 96 件ある', () => {
-        expect(examples.length).toBe(96);
-    });
+function testScreenExamples(examples: readonly GuiExample[]): void {
     for (const example of examples) {
         test(`@editor ${example.id} (${example.spec.kind})`, async ({ page, browserName }) => {
             test.setTimeout(120_000);
@@ -191,6 +189,22 @@ test.describe('受け入れの例 @editor: screen', () => {
             expect([...stopped, ...skipped, ...failuresOf(run.rows), ...errors], `${example.id} の通した段: ${run.trace.join(' / ')}`).toEqual([]);
         });
     }
+}
+
+test.describe('受け入れの例 @editor: screen', () => {
+    const examples = listGuiExamples('screen');
+    test('@editor screen の例が 96 件ある', () => {
+        expect(examples.length).toBe(96);
+    });
+    testScreenExamples(examples);
+});
+
+test.describe('受け入れの例 @editor: 矢印キー', () => {
+    const examples = listGuiExamples('screen', 'arrow-keys');
+    test('@editor 矢印キーの例が 24 件ある', () => {
+        expect(examples.length).toBe(24);
+    });
+    testScreenExamples(examples);
 });
 
 test.describe('受け入れの例 @editor: frontmatter (mount した図のモードとセグメント)', () => {

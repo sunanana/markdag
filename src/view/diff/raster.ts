@@ -8,7 +8,8 @@ const SETTLE = 200;
 
 export class RasterScale {
     private current: number | null = null;
-    private timer: ReturnType<typeof setTimeout> | null = null;
+    // ズームが止まるのを待っている間の、タイマーと、替えたあとの値
+    private pending: { timer: ReturnType<typeof setTimeout>; wanted: number } | null = null;
 
     // onSettle は、ズームが止まって中身の倍率を替えたときに呼ぶ
     constructor(private readonly onSettle: () => void) {}
@@ -26,12 +27,16 @@ export class RasterScale {
         const wanted = Math.min(1, k);
         this.stop();
         if (this.current === null || wanted < this.current / 2) this.current = wanted;
-        else if (wanted !== this.current) {
-            this.timer = setTimeout(() => {
-                this.current = wanted;
-                this.onSettle();
-            }, SETTLE);
-        }
+        else if (wanted !== this.current) this.pending = { timer: setTimeout(() => this.settle(), SETTLE), wanted };
+    }
+
+    // ズームが止まるのを待っているなら、待たずに今の倍率に合わせる
+    settle(): void {
+        const { pending } = this;
+        if (pending === null) return;
+        this.stop();
+        this.current = pending.wanted;
+        this.onSettle();
     }
 
     remove(): void {
@@ -39,7 +44,7 @@ export class RasterScale {
     }
 
     private stop(): void {
-        if (this.timer !== null) clearTimeout(this.timer);
-        this.timer = null;
+        if (this.pending !== null) clearTimeout(this.pending.timer);
+        this.pending = null;
     }
 }

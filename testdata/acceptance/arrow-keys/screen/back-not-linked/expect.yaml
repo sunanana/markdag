@@ -1,0 +1,14 @@
+kind: 境界
+checks: >-
+    線でつながらない隣へ動いたときは、来たノードへ戻らず、いちばん近いノードへ動く。設計 から ↓ で フロントエンド へ来たあとの ↑ は、設計 ではなく API
+note: >-
+    設計 ↓: フロントエンド (46.6 + 4 × 2) × 1.5 = 81.9。
+    フロントエンド ↑: 正面の API 33.4。設計 (すき間 46.6、左へ 4) は線でつながらず、しかも API の奥にある
+states: ['arrow:S15.E1']
+decisions: ['spec.md 来たノードへ戻る (来たノードが、線の先にある)', 'spec.md 来たノードへ戻る (線でつながらない隣への移動では戻らない)']
+steps:
+    - click: { node: 設計 }
+    - key: ArrowDown
+      expect: { selection: nodes:フロントエンド }
+    - key: ArrowUp
+      expect: { selection: nodes:API }

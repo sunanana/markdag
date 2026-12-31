@@ -1,9 +1,16 @@
 kind: 正常
 checks: >-
-    何も選んでいないときの矢印キーは、ポインタにいちばん近いノードを選ぶ (フォーカスがなくポインタが図の上にあるときもキーを受ける)。矢印キーで選ぶノードを移す: → は子のうち画面でいちばん上、↑ ↓ は兄弟 (端では反対の端へ回る)、← は親。閉じた枝の子へ移るときは枝を開く。
+    何も選んでいないときの矢印キーは、ポインタにいちばん近いノードを選ぶ (フォーカスがなくポインタが図の上にあるときもキーを受ける)。矢印キーは、押した向きで見た目にいちばん近いノードへ動く (子、兄弟、ほかの枝のノードを分けない)。端で反対の端へ回らず、閉じた枝 (実装) も開かない。
     2 つ以上を選んでいるときは最後に選んだノードから動かし、1 つの選択にする
 behaviors: [B-089, B-086, B-087, B-088, B-090, B-091]
 states: [C1.c12, C2.c12, C3.c12]
+decisions: ['矢印キーを見た目の近さで動かす (spec.md。2026-12-30 に期待を書き直した。前の期待は docs/ignore/feature/arrow-keys/examples.md)']
+note: >-
+    設計 →: 線の先で正面の 画面 と API が 68、中心のずれも 13.2 で同じなので上。画面 ↓: 正面の API 6.4。
+    API ↓: 下にあるのは 実装 (すき間 20.8、左へ 76) だけ。80 以下なので残り、(20.8 + 76 × 2) × 3 = 518。
+    実装 ↑: 正面の 設計 34。API は (20.8 + 76 × 2) × 3 = 518。画面 ←: 線の先で正面の 設計 68。設計 ↓: 正面の 実装 33.9。
+    実装 → (閉じたまま): API (76 + 20.8 × 2) × 1.5 = 176、画面 (76 + 47.1 × 2) × 1.5 = 255。公開 は API の奥。
+    バック ↑: 正面の フロント 6.4
 steps:
     - hover: { node: 公開 }
     - key: ArrowDown
@@ -14,13 +21,20 @@ steps:
     - key: ArrowDown
       expect: { selection: nodes:API }
     - key: ArrowDown
+      expect: { selection: nodes:実装 }
+    - key: ArrowUp
+      expect: { selection: nodes:設計 }
+    - key: ArrowRight
       expect: { selection: nodes:画面 }
     - key: ArrowLeft
       expect: { selection: nodes:設計 }
     - key: ArrowDown
       expect: { selection: nodes:実装, nodes: [計画, 設計, 画面, API, 実装, 公開] }
     - key: ArrowRight
-      expect: { selection: nodes:フロント, nodes: [計画, 設計, 画面, API, 実装, フロント, バック, 公開] }
+      expect: { selection: nodes:API, nodes: [計画, 設計, 画面, API, 実装, 公開], folded: [実装] }
+    - click: { fold: 実装 }
+      expect: { nodes: [計画, 設計, 画面, API, 実装, フロント, バック, 公開], folded: [] }
+    - click: { node: フロント }
     - click: { node: バック }
       mod: Shift
       expect: { selection: 'nodes:フロント,バック' }

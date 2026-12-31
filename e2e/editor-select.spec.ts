@@ -1,6 +1,6 @@
 // GUI 編集のノードの選択と操作の帯を、ビルドした配布物の markdag/editor で確かめる。
 // 選択の受け口と値、キーの受け方、何もない所の押下、選んだノードを見える所へ動かすこと、inspectNode の can* で帯のボタンを押せるか、
-// 矩形選択 (枠の内側と線の上からも始められる)、帯の置き場、矢印キーの並び (開いて動き終えたあとの並び) を見る。
+// 矩形選択 (枠の内側と線の上からも始められる)、帯の置き場、矢印キーの行き先 (押した向きで見た目にいちばん近いノード) を見る。
 // 線を押しても帯は出さない。GUI 編集では枠も線も押せる。
 // 帯のボタンが行う操作 (名前の入力、子、兄弟、削除など) は名前と構造のテストが見るので、ここでは押さない。帯のボタンの有無、並び、押せるかを見る。
 // 見た目そのもの (色、余白、影) は見ない。目印 (.mdag-node の data-selected、mdag-editor-* の要素の有無と数、data-for と data-command)、
@@ -1172,8 +1172,13 @@ test.describe('何もないところのクリック (B-066)', () => {
     });
 });
 
-test.describe('矢印キー (B-086〜B-091、B-23、request.md 3.2)', () => {
-    test('@editor ← で親、→ で子のうち画面でいちばん上のものを選ぶ。ページはスクロールしない (B-086、B-087)', async ({ page }) => {
+// 行き先は、親・子・兄弟によらず、押した向きで見た目にいちばん近いノード。期待は要件の式から手で計算した。
+// 図の座標 (倍率 1 のときの px) の箱:
+//   Root x 8..46 y -10..10、Design x 114..168 y -39..-19、Build x 114..153 y 19..39
+//   Task A x 236..289 y -65..-45、Task B 同じ x y -39..-19、Task C 同じ x y -12..8、Leaf x 221..256 y 19..39
+// コメントの (すき間, 横のずれ) は、選んだノードの辺から相手の手前の辺までと、直角の向きの箱のあいだ。横のずれは上と左が負で、0 なら正面
+test.describe('矢印キー (B-089〜B-091)', () => {
+    test('@editor ← で親、→ で来た子へ戻る。ページはスクロールしない', async ({ page }) => {
         await open(page);
         await mount(page, DOC);
         await pressNode(page, TASK_B);
@@ -1185,54 +1190,57 @@ test.describe('矢印キー (B-086〜B-091、B-23、request.md 3.2)', () => {
         await page.keyboard.press('ArrowLeft');
         await expectSelected(page, [ROOT]);
 
-        // いちばん上の子は図の矩形で決まる (この図ではどちらも文書の最初の子)
-        const rootTop = await topChild(page, ROOT);
-        expect(rootTop).toBe(DESIGN);
+        // Design (68, -9) と Build (68, 9) は同じ近さ。来た Design へ戻る (来ていなくても、上にある Design)
+        expect(await topChild(page, ROOT)).toBe(DESIGN);
         await page.keyboard.press('ArrowRight');
-        await expectSelected(page, [rootTop]);
-        const designTop = await topChild(page, DESIGN);
-        expect(designTop).toBe(TASK_A);
+        await expectSelected(page, [DESIGN]);
+        // 来た Task B へ戻る。いちばん上の子の Task A (68, -6) は 81 で、正面の Task B (68, 0) のほうが近い
+        expect(await topChild(page, DESIGN)).toBe(TASK_A);
         await page.keyboard.press('ArrowRight');
-        await expectSelected(page, [designTop]);
+        await expectSelected(page, [TASK_B]);
 
         expect(await scrollY(page)).toBe(0);
         expect(await getSource(page)).toBe(DOC);
         expect(await changeLog(page)).toEqual([]);
     });
 
-    test('@editor ↑ ↓ で兄弟を画面の上下の順に選び、端では反対の端へ回る。ページはスクロールしない (B-088)', async ({ page }) => {
+    test('@editor ↑ ↓ で画面の上下の順に動き、兄弟の先ではほかの枝のノードへ進む。端では回らず、選択は変わらない。ページはスクロールしない', async ({ page }) => {
         await open(page);
         await mount(page, DOC);
 
         await pressNode(page, TASK_A);
         await expectSelected(page, [TASK_A]);
-        const tasks = await siblingsOnScreen(page, TASK_A);
-        expect([...tasks].sort((a, b) => a - b)).toEqual([TASK_A, TASK_B, TASK_C]);
-        const start = tasks.indexOf(TASK_A);
-        const at = (offset: number): number => tasks[(start + offset + tasks.length * 2) % tasks.length] ?? 0;
-        for (const [key, offset] of [
-            ['ArrowDown', 1],
-            ['ArrowDown', 2],
-            ['ArrowDown', 3],
-            ['ArrowUp', 2],
-            ['ArrowUp', 1],
-            ['ArrowUp', 0],
-            ['ArrowUp', -1],
+        expect(await siblingsOnScreen(page, TASK_A)).toEqual([TASK_A, TASK_B, TASK_C]);
+        for (const [key, target] of [
+            ['ArrowDown', TASK_B],
+            ['ArrowDown', TASK_C],
+            // Build の子。正面ですき間 11
+            ['ArrowDown', LEAF],
+            ['ArrowUp', TASK_C],
+            ['ArrowUp', TASK_B],
+            ['ArrowUp', TASK_A],
         ] as const) {
             await page.keyboard.press(key);
-            await expectSelected(page, [at(offset)], `${key} → ${at(offset)}`);
+            await expectSelected(page, [target], `${key} → ${target}`);
         }
+        // Task A より上にノードはない
+        await page.keyboard.press('ArrowUp');
+        await expectStillSelected(page, [TASK_A], 'Task A の ↑');
 
         await pressNode(page, DESIGN);
         await expectSelected(page, [DESIGN]);
-        const heads = await siblingsOnScreen(page, DESIGN);
-        expect(heads).toEqual([DESIGN, BUILD]);
+        expect(await siblingsOnScreen(page, DESIGN)).toEqual([DESIGN, BUILD]);
+        // Build は正面ですき間 38。Task C (6, 68) はほぼ真横で、手前にあるとは数えない
         await page.keyboard.press('ArrowDown');
         await expectSelected(page, [BUILD]);
+        // Build より下にノードはない
         await page.keyboard.press('ArrowDown');
-        await expectSelected(page, [DESIGN]);
+        await expectStillSelected(page, [BUILD], 'Build の ↓');
         await page.keyboard.press('ArrowUp');
-        await expectSelected(page, [BUILD]);
+        await expectSelected(page, [DESIGN]);
+        // 上にあるのは Task A (6, 68) だけ。ほぼ真横だが、横のずれが 80 以下なので残る
+        await page.keyboard.press('ArrowUp');
+        await expectSelected(page, [TASK_A]);
 
         expect(await scrollY(page)).toBe(0);
     });
@@ -1281,27 +1289,24 @@ test.describe('矢印キー (B-086〜B-091、B-23、request.md 3.2)', () => {
         await mount(page, DOC);
         await pressNode(page, DESIGN);
         await expectSelected(page, [DESIGN]);
-        const first = await topChild(page, DESIGN);
 
-        // 全部のノードを図の領域の下の外へ動かす
+        // 全部のノードを図の領域の下の外へ動かして →。3 つの子のうち、正面にあるのは Task B
         await panBy(page, 0, 650);
-        expect(await insideArea(page, first)).toBe(false);
+        expect(await insideArea(page, TASK_B)).toBe(false);
         const panned = await transformOf(page);
         await page.keyboard.press('ArrowRight');
-        await expectSelected(page, [first]);
-        await expect.poll(() => insideArea(page, first)).toBe(true);
+        await expectSelected(page, [TASK_B]);
+        await expect.poll(() => insideArea(page, TASK_B)).toBe(true);
         expect((await transformOf(page)).k).toBeCloseTo(panned.k, 5);
 
         // 全部のノードを図の領域の右の外へ動かして ↓
         await panBy(page, 1100, 0);
-        const next = (await siblingsOnScreen(page, first))[1];
-        if (next === undefined) throw new Error('兄弟がない');
-        expect(await insideArea(page, next)).toBe(false);
+        expect(await insideArea(page, TASK_C)).toBe(false);
         await page.keyboard.press('ArrowDown');
-        await expectSelected(page, [next]);
-        await expect.poll(() => insideArea(page, next)).toBe(true);
+        await expectSelected(page, [TASK_C]);
+        await expect.poll(() => insideArea(page, TASK_C)).toBe(true);
 
-        // 全部のノードを図の領域の上の外へ動かして ←
+        // 全部のノードを図の領域の上の外へ動かして ←。Design (68, -6) は線の先で 81、正面の Root は 190
         await panBy(page, 0, -900);
         expect(await insideArea(page, DESIGN)).toBe(false);
         await page.keyboard.press('ArrowLeft');
@@ -1309,9 +1314,9 @@ test.describe('矢印キー (B-086〜B-091、B-23、request.md 3.2)', () => {
         await expect.poll(() => insideArea(page, DESIGN)).toBe(true);
     });
 
-    test('@editor 閉じた枝のノードで → を押すと、枝が開き、開いて動き終えたあとの並びでいちばん上の子が選ばれ、図の領域に入る (B-090、B-23)', async ({ page }) => {
+    test('@editor 閉じた枝のノードで → を押しても枝は開かず、見えているノードの中で右にある Leaf を選ぶ。Leaf は図の領域に入る (B-090)', async ({ page }) => {
         await open(page);
-        // 開くときの動き (子が親の位置から出てくる) を付けて描く
+        // 枝の開閉の動きを付けて描く
         await mount(page, DOC, { animate: true });
         await page.evaluate((id) => (window as unknown as EditorWindow).editors.a?.view.setFolded([id]), DESIGN);
         await expect.poll(() => getFolded(page)).toEqual([DESIGN]);
@@ -1320,37 +1325,36 @@ test.describe('矢印キー (B-086〜B-091、B-23、request.md 3.2)', () => {
 
         await pressNode(page, DESIGN);
         await expectSelected(page, [DESIGN]);
+        // 閉じた形: Design x 114..168 y -26..-6、Leaf x 221..256 y 6..26。右にあるのは Leaf (53, 12) だけ
         await page.keyboard.press('ArrowRight');
-        await expect.poll(() => getFolded(page)).toEqual([]);
-        await waitSettled(page);
-        const first = await topChild(page, DESIGN);
-        expect(first).toBe(TASK_A);
-        await expectSelected(page, [first]);
-        await expect.poll(() => insideArea(page, first)).toBe(true);
+        await expectSelected(page, [LEAF]);
+        await expectStillSelected(page, [LEAF]);
+        expect(await getFolded(page)).toEqual([DESIGN]);
+        await expect.poll(() => insideArea(page, LEAF)).toBe(true);
     });
 
-    test('@editor 複数を選んでいるときの矢印キーは、最後に選んだノードから動き、1 つの選択になる (B-091)', async ({ page }) => {
+    test('@editor 複数を選んでいるときの矢印キーは、最後に選んだノードから動き、1 つの選択になる。行き先がなければ、複数の選択のまま変わらない (B-091)', async ({ page }) => {
         await open(page);
         await mount(page, DOC);
         await useSelectTool(page);
-        const tasks = await siblingsOnScreen(page, TASK_A);
-        const above = (id: number): number => tasks[(tasks.indexOf(id) - 1 + tasks.length) % tasks.length] ?? 0;
 
         // 最後に選んだのは Task C
         await pressNode(page, TASK_A);
         await pressNode(page, TASK_C, 'Shift');
         await expectSelected(page, [TASK_A, TASK_C]);
         await page.keyboard.press('ArrowUp');
-        await expectSelected(page, [above(TASK_C)]);
+        await expectSelected(page, [TASK_B]);
 
-        // 最後に選んだのは Task A
+        // 最後に選んだのは Task A で、上にノードがない。下は、Task A からなら Task B (Task C からなら Leaf)
         await pressNode(page, TASK_C);
         await pressNode(page, TASK_A, 'Shift');
         await expectSelected(page, [TASK_A, TASK_C]);
         await page.keyboard.press('ArrowUp');
-        await expectSelected(page, [above(TASK_A)]);
+        await expectStillSelected(page, [TASK_A, TASK_C]);
+        await page.keyboard.press('ArrowDown');
+        await expectSelected(page, [TASK_B]);
 
-        // ← は最後に選んだノードの親
+        // 最後に選んだ Task B の左には、線の先で正面の Design がある (Build からなら Root)
         await pressNode(page, BUILD);
         await pressNode(page, TASK_B, 'Shift');
         await expectSelected(page, [TASK_B, BUILD]);

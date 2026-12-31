@@ -1,0 +1,22 @@
+kind: 境界
+checks: >-
+    2 つ以上選んでいるときに行き先がなければ、選択は変えず、最後に選んだノードだけが動いて戻る。行き先があれば、最後に選んだノードから動いて 1 つの選択になる
+note: >-
+    最後に選んだのは バックエンド。下には何もない。↑ は正面の フロントエンド 6.4。
+    画面 → フロントエンド の順に選んだときの ↑ は、フロントエンド から正面の API 33.4 (画面 から動けば行き先がない)
+states: ['arrow:S3.E1', 'arrow:S3.E2']
+decisions: ['spec.md U3 (最後に選んだノードから動き、1 つの選択にする。行き先がなければ最後のノードだけが反応する)', '作ったものを触る関門 6/6 (scope.md の Q6)']
+steps:
+    - click: { node: 画面 }
+    - click: { node: バックエンド }
+      mod: Shift
+      expect: { selection: 'nodes:画面,バックエンド', bar: nodes }
+    - key: ArrowDown
+      expect: { selection: 'nodes:画面,バックエンド', reaction: [バックエンド ↓ 動く], bar: nodes }
+    - key: ArrowUp
+      expect: { selection: nodes:フロントエンド, reaction: [], bar: none }
+    - click: { node: 画面 }
+    - click: { node: フロントエンド }
+      mod: Shift
+    - key: ArrowUp
+      expect: { selection: nodes:API }

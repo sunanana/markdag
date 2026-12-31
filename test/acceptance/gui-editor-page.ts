@@ -533,6 +533,49 @@ export interface ScreenProbe {
 // 修飾キーだけのキー (key_prevented の欄では数えない)
 const MODIFIER_KEYS: readonly string[] = ['Shift', 'Control', 'Alt', 'Meta'];
 
+// 矢印キーの行き先がないときの反応を、図に見えたものから控える。コマごとに見て、ノードが元の位置からずれるか、選択の枠の辺が光ったら、
+// 「名前 向き 動く」か「名前 向き 光る」と書く。向きは見えた位置から読む。1 回の反応は、見えている間に何度見ても 1 つと数える
+function watchReactions(ctx: PageContext): { begin(): void; read(): string[] } {
+    const counted = new WeakSet<Animation | Element>();
+    let seen: string[] = [];
+    const count = (reaction: Animation | Element, node: Element, [x, y]: readonly [number, number], how: string): void => {
+        const editor = ctx.editor();
+        if (counted.has(reaction) || editor === null || (x === 0 && y === 0)) return;
+        counted.add(reaction);
+        const toward = Math.abs(x) > Math.abs(y) ? (x < 0 ? '←' : '→') : y < 0 ? '↑' : '↓';
+        seen.push(`${namesOf(editor).name(Number((node as HTMLElement).dataset.id))} ${toward} ${how}`);
+    };
+    const look = (): void => {
+        for (const animation of ctx.container.getAnimations({ subtree: true })) {
+            const node = animation.effect instanceof KeyframeEffect ? animation.effect.target : null;
+            if (!node?.matches('.mdag-node[data-id]')) continue;
+            const [x = 0, y = 0] = getComputedStyle(node).translate.split(' ').map((value) => Number.parseFloat(value) || 0);
+            count(animation, node, [x, y], '動く');
+        }
+        for (const light of ctx.container.querySelectorAll('.mdag-edge-light')) {
+            const node = light.closest('.mdag-node[data-id]');
+            const box = node?.querySelector('.mdag-box')?.getBoundingClientRect();
+            if (!node || !box || Number(getComputedStyle(light).opacity) === 0) continue;
+            const lit = light.getBoundingClientRect();
+            count(light, node, [lit.left + lit.width / 2 - box.left - box.width / 2, lit.top + lit.height / 2 - box.top - box.height / 2], '光る');
+        }
+    };
+    const everyFrame = (): void => {
+        look();
+        requestAnimationFrame(everyFrame);
+    };
+    everyFrame();
+    return {
+        begin: () => {
+            seen = [];
+        },
+        read: () => {
+            look();
+            return [...seen];
+        },
+    };
+}
+
 export function createScreenProbe(ctx: PageContext): ScreenProbe {
     const editor = (): MarkdagEditor => {
         const current = ctx.editor();
@@ -544,6 +587,7 @@ export function createScreenProbe(ctx: PageContext): ScreenProbe {
     let lastKey: KeyboardEvent | null = null;
     // 段の始まりの帯の左の辺と幅 (bar_moved と bar_resized が比べる相手)
     let barAtStart: { left: number; width: number } | null = null;
+    const reactions = watchReactions(ctx);
     window.addEventListener(
         'keydown',
         (event) => {
@@ -557,6 +601,7 @@ export function createScreenProbe(ctx: PageContext): ScreenProbe {
         beginStep: () => {
             lastKey = null;
             barAtStart = barSpanOf(ctx.container);
+            reactions.begin();
         },
         marqueeOf: (refs) => marqueeOf(ctx.container, editor(), refs),
         blankSpot: () => blankSpot(ctx.container, null),
@@ -587,6 +632,7 @@ export function createScreenProbe(ctx: PageContext): ScreenProbe {
             }
         },
         // key_prevented: この段で最後に押したキーの既定の動きを止めたか (true は GUI 編集が受けて止めた、false はブラウザに任せた、null はキーを押していない)
+        // reaction: この段の間に見えた、矢印キーの行き先がないときの反応の並び
         // bar_moved と bar_resized: 段の始まりと比べて、帯の左の辺が動いたか、帯の幅が変わったか (0.5px より大きい差。段の前かあとに帯がなければ null)
         observe: (before, extra) => {
             const bar = barSpanOf(ctx.container);
@@ -594,6 +640,7 @@ export function createScreenProbe(ctx: PageContext): ScreenProbe {
             return observe(ctx, before, {
                 ...extra,
                 key_prevented: lastKey === null ? null : lastKey.defaultPrevented,
+                reaction: reactions.read(),
                 bar_moved: start === null || bar === null ? null : Math.abs(bar.left - start.left) > 0.5,
                 bar_resized: start === null || bar === null ? null : Math.abs(bar.width - start.width) > 0.5,
             });

@@ -1,0 +1,24 @@
+kind: 境界
+checks: >-
+    矢印キーで選んだあと、同じノードのまま X、元に戻す、枝の開閉、図の移動 (どれもマウスを動かさないもの) をしても、メニューは隠れたまま。
+    矢印キー以外で別のノードが選ばれたら出る
+note: >-
+    フロントエンド ↓ は正面の バックエンド 6.4。
+    最後の段は、消したあとに選ばれるノードが 0.12.0 からの決まりで親の 実装 になる
+states: ['arrow:S13.E11', 'arrow:S13.E13', 'arrow:S13.E10a', 'arrow:S13.E9', 'arrow:S13.E18']
+decisions: ['scope.md U13 (同じノードを選んだままなら隠したまま)', 'scope.md U14 (図だけが動いて、マウスカーソルの座標が変わらないとき)', 'spec.md U1 (矢印キー以外の操作で選び直したとき)']
+steps:
+    - click: { node: フロントエンド }
+      expect: { bar: node }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, bar: none }
+    - key: x
+      expect: { selection: nodes:バックエンド, bar: none, source: after-x.md }
+    - key: ControlOrMeta+z
+      expect: { selection: nodes:バックエンド, bar: none, source: input.md }
+    - set_folded: [調査]
+      expect: { selection: nodes:バックエンド, bar: none, folded: [調査] }
+    - api: fit
+      expect: { selection: nodes:バックエンド, bar: none }
+    - key: Delete
+      expect: { selection: nodes:実装, bar: node }

@@ -541,8 +541,7 @@ export class Handles {
             }
             if (shown?.key === key) continue;
             shown?.detach();
-            const element = kind === 'link' ? this.linkAnchor : this.elements[kind];
-            this.shown.set(kind, { key, detach: this.attach(element, { target, place: PLACE[direction][kind], gap: GAP[kind] }) });
+            this.shown.set(kind, { key, detach: this.attach(this.overlayOf(kind), { target, place: PLACE[direction][kind], gap: GAP[kind] }) });
         }
         // すぐあとの押下が広げた範囲に当たるよう、出したのと同じ時に当たり判定を作る
         this.layout();
@@ -550,6 +549,15 @@ export class Handles {
 
     hide(): void {
         this.show([]);
+    }
+
+    private overlayOf(kind: HandleKind): HTMLDivElement {
+        return kind === 'link' ? this.linkAnchor : this.elements[kind];
+    }
+
+    // 1 つのノードに出している、重ね置きの層の要素 (選択全体の点は入れない)
+    nodeParts(): HTMLElement[] {
+        return [...this.shown.keys()].flatMap((kind) => (kind === 'join' ? [] : [this.overlayOf(kind)]));
     }
 
     // そのノードに出ているつまみの、子へ進む向き (左から右なら右、上から下なら下) のいちばん外の端までの、箱の辺からの、図の要素の中の px。なければ 0

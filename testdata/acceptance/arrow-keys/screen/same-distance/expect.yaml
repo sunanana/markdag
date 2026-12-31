@@ -1,0 +1,25 @@
+kind: 境界
+checks: >-
+    同じ近さの相手が 2 つあるときの順 (上から下の図)。まず線の先、次に中心のずれが小さいもの、それも同じなら左
+note: >-
+    左の子 ↑: 右の案 と 下の段 が、どちらも正面で 40。線でつながるのは 下の段。
+    下の段 ↓: 左の子 と 右の子 が、どちらも線の先で正面の 40。中心のずれも 34.5 で同じなので、左。
+    企画 ↓: 子は 3 つとも線の先。右の案 は正面で 40、左の案 と 下の段 は (40 + 29 × 2) = 98。
+    右の子 ↑: 正面の 下の段 40。そのあとの ↓ は、来た 右の子 へ戻る (線の先、手前になし、左の子 と同じ段)
+states: ['arrow:S2.E1', 'arrow:S15.E1', 'arrow:B11.E1']
+decisions: ['spec.md 選び方 5 (同じ近さのときの順。↑ ↓ では左にあるもの)']
+steps:
+    - click: { node: 左の子 }
+    - key: ArrowUp
+      expect: { selection: nodes:下の段 }
+    - click: { node: 下の段 }
+    - key: ArrowDown
+      expect: { selection: nodes:左の子 }
+    - click: { node: 企画 }
+    - key: ArrowDown
+      expect: { selection: nodes:右の案 }
+    - click: { node: 右の子 }
+    - key: ArrowUp
+      expect: { selection: nodes:下の段 }
+    - key: ArrowDown
+      expect: { selection: nodes:右の子 }

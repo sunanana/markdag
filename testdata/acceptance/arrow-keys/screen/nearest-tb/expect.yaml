@@ -1,0 +1,33 @@
+kind: 正常
+checks: >-
+    上から下の図 (手順書の形。並びの中に、左から右の枠が 2 つ) でも、決め方は左から右の図と同じ。
+    矢印でつないだ並びは ↓ で順に下り、いちばん下では動かない。→ で隣の枠へ移り、枠と枠のあいだも ↑ で続けて上れる
+note: >-
+    計画書を直す ↓: 線の先で正面の 計算を作る 40。斜めの 答え待ち (28.9 + 53 × 2) × 1.5 = 202。計算を作る ↓ も 40。図に描く の下には何もない。
+    図に描く →: 正面の 決まり 69。決まり →: 進める場所 と 書く場所 が正面で 68、中心のずれも 13.2 で同じなので、上。
+    進める場所 ↑: 正面の 範囲を決める 11.4。そこからは正面で 6.4 ずつ。
+    言語を決める ↑: 計画書を直す はすき間 1 で左へ 220 なので、ほぼ真横として外れる。残る 進める順番 (62 + 48 × 2) × 1.5 = 237。進める順番 の上には何もない
+states: ['arrow:B11.E1', 'arrow:B11.E2', 'arrow:S2.E1', 'arrow:S2.E2']
+decisions: ['spec.md 選び方 4 と 5 (近さ = (すき間 + 横のずれ × 2) × 重み。いちばん小さいもの)', 'spec.md 受け入れの例 (samples/backlog-tb.md と同じ、手順書の形)']
+steps:
+    - click: { node: 計画書を直す }
+    - key: ArrowDown
+      expect: { selection: nodes:計算を作る }
+    - key: ArrowDown
+      expect: { selection: nodes:図に描く }
+    - key: ArrowDown
+      expect: { selection: nodes:図に描く, reaction: [図に描く ↓ 動く] }
+    - key: ArrowRight
+      expect: { selection: nodes:決まり, reaction: [] }
+    - key: ArrowRight
+      expect: { selection: nodes:進める場所 }
+    - key: ArrowUp
+      expect: { selection: nodes:範囲を決める }
+    - key: ArrowUp
+      expect: { selection: nodes:名前を決める }
+    - key: ArrowUp
+      expect: { selection: nodes:言語を決める }
+    - key: ArrowUp
+      expect: { selection: nodes:進める順番 }
+    - key: ArrowUp
+      expect: { selection: nodes:進める順番, reaction: [進める順番 ↑ 動く] }

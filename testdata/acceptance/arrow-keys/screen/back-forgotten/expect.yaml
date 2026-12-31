@@ -1,0 +1,36 @@
+kind: 境界
+checks: >-
+    来た道は、矢印キー以外で別のノードを選んだら忘れる。同じノードを選んだままの操作 (図を動かす、X、枝の開閉、同じノードを押す) では忘れない。
+    道を覚えていれば 設計 → は来た API へ、忘れていれば上の 画面 へ動く
+note: >-
+    設計 →: 画面 と API が、どちらも線の先で正面の 68、中心のずれも 13.2 で同じ。来た道がなければ上の 画面、API から来ていれば API。
+    X で 設計 がタスクになっても、子の 2 つは 設計 の中心から上下に同じだけ離れたまま
+states: ['arrow:S15.E1', 'arrow:S15.E7a', 'arrow:S15.E7b', 'arrow:S15.E9', 'arrow:S15.E10a', 'arrow:S15.E11']
+decisions: ['spec.md 来たノードへ戻る (矢印キー以外で選択が変わったら忘れる)', 'scope.md U8 (同じノードを選んだままなら忘れない)']
+steps:
+    - click: { node: API }
+    - key: ArrowLeft
+      expect: { selection: nodes:設計 }
+    - pan: { dx: 40, dy: 30 }
+      button: middle
+    - key: ArrowRight
+      expect: { selection: nodes:API }
+    - key: ArrowLeft
+    - set_folded: [調査]
+    - key: ArrowRight
+      expect: { selection: nodes:API, folded: [調査] }
+    - key: ArrowLeft
+    - click: { node: 設計 }
+    - key: ArrowRight
+      expect: { selection: nodes:API }
+    - key: ArrowLeft
+    - key: x
+      expect: { selection: nodes:設計, source: after-x.md }
+    - key: ArrowRight
+      expect: { selection: nodes:API }
+    - key: ArrowLeft
+      expect: { selection: nodes:設計 }
+    - click: { node: 画面 }
+    - click: { node: 設計 }
+    - key: ArrowRight
+      expect: { selection: nodes:画面 }

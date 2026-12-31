@@ -1,0 +1,20 @@
+kind: 正常
+checks: >-
+    relations の線でつながる隣へも、線の向きのキーで動く。親子でも兄弟の順でもない 窓口 と 受付 を、→ と ← で行き来する。
+    線の向きでない ↓ は、いちばん近いノードへ動く
+note: >-
+    窓口 →: 線の先で正面の 受付 68。転出届 は 受付 の奥。
+    受付 ←: 線の先で正面の 窓口 68。斜めの 手続き (52 + 51.3 × 2) × 1.5 = 231.9。
+    受付 ↓: 正面の 転出届 11.8
+states: ['arrow:S2.E1']
+decisions: ['spec.md 線の先 (線は、見えているものの全部。ツリーの線と relations の線)', 'spec.md 変わること (relations の線でつながるノードへも動く)']
+steps:
+    - click: { node: 窓口 }
+    - key: ArrowRight
+      expect: { selection: nodes:受付 }
+    - click: { node: 受付 }
+    - key: ArrowLeft
+      expect: { selection: nodes:窓口 }
+    - click: { node: 受付 }
+    - key: ArrowDown
+      expect: { selection: nodes:転出届 }

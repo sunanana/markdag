@@ -1,11 +1,20 @@
 kind: 境界
 checks: >-
-    左から右の図 (direction を書かない) の中の上から下の枠。枠の根 (設計) は ← 親、↑ ↓ のうち ↓ が子 (画面)、↑ は外側の兄弟 (先頭なので回って運用)、→ は外側の兄弟 (実装)。
-    枠の中の葉 (画面) は ↑ で親、↓ では動かず、← → で兄弟 (端で回る)。枠の外 (実装) は左から右のまま。親を含まない上から下の枠の葉 (一覧画面) の ↓ は枠の外の兄弟 (検索API) へ。
-    左から右の図のルートは → だけが効く
+    左から右の図 (direction を書かない) の中の上から下の枠。矢印キーは、枠の境目でも、押した向きで見た目にいちばん近いノードへ動く。枠の根 (設計) は ← で親、↓ で子 (画面)、↑ と → には行き先がない。
+    枠の中の葉 (画面) は ↑ で親、↓ で枠の外の近いノード (フロント)。← → は隣の兄弟で、端では回らない。枠の外 (実装) の ↑ は枠の中の 画面。親を含まない上から下の枠の葉 (一覧画面) は ← で親、↓ で枠の外の 検索API。
+    左から右の図のルート (新機能) は → で近い子 (実装)、↓ でも 実装
 mount: { mode: edit }
 states: [R08.E01, R08.E02, R08.E03, R08.E04, R02.E01, R02.E02, R02.E03, R02.E04, R04.E01, R04.E02, R04.E03, R04.E04, R12.E01, R12.E02, R12.E03, R15.E02, R15.E04]
-decisions: [GUI 編集を触る 2/13, もう 1 度見る 2/7, もう 1 度見る 6/7]
+decisions: [GUI 編集を触る 2/13, もう 1 度見る 2/7, もう 1 度見る 6/7, '矢印キーを見た目の近さで動かす (spec.md。2026-12-30 に期待を書き直した。前の期待は docs/ignore/feature/arrow-keys/examples.md)']
+note: >-
+    設計 ←: 線の先の 新機能 (133 + 74.3 × 2) = 281.6。実装 はすき間 33、下へ 98.9 で外れる。
+    設計 ↑: 上に何もない。設計 →: 右にあるのは 登録画面 (すき間 97、下へ 197.5) だけで、2 倍の 194 も 50 も超えるので外れる。
+    設計 ↓: 線の先で正面の 画面 と API が 40。中心のずれは 57 と 60.5 で、小さい 画面。
+    画面 ↓: 正面の フロント 25.8 (実装 38.9 はその奥)、ほぼ真横の 新機能 (14.3 + 76 × 2) × 3 = 499。画面 ←: 新機能 (76 + 14.3 × 2) × 1.5 = 156.9。
+    画面 と API は、正面ですき間 21。API →: 登録画面 はすき間 40、下へ 137.5 で外れる。
+    実装 ↑: 正面の 画面 38.9。設計 はその奥。実装 ↓: 正面の 運用 71.8。実装 ←: 新機能 (68 + 4.6 × 2) = 77.2。実装 →: フロント と バック が正面で 68、中心のずれも同じなので上。
+    一覧画面 ↑: 正面の バック 65.4。一覧画面 ↓: 正面の 検索API 20.4。一覧画面 ←: 線の先で正面の 運用 76。
+    新機能 ↓: 実装 (4.6 + 68 × 2) × 3 = 422。運用 はその奥。新機能 →: 線の先の 実装 77.2、運用 (68 + 96.3 × 2) = 260.6、設計 281.6
 steps:
     - click: { node: 設計 }
     - key: ArrowLeft
@@ -13,7 +22,7 @@ steps:
     - key: Escape
     - click: { node: 設計 }
     - key: ArrowUp
-      expect: { selection: nodes:運用 }
+      expect: { selection: nodes:設計 }
     - key: Escape
     - click: { node: 設計 }
     - key: ArrowDown
@@ -21,7 +30,7 @@ steps:
     - key: Escape
     - click: { node: 設計 }
     - key: ArrowRight
-      expect: { selection: nodes:実装 }
+      expect: { selection: nodes:設計 }
     - key: Escape
     - click: { node: 画面 }
     - key: ArrowUp
@@ -29,15 +38,23 @@ steps:
     - key: Escape
     - click: { node: 画面 }
     - key: ArrowDown
-      expect: { selection: nodes:画面 }
+      expect: { selection: nodes:フロント }
+    - key: Escape
+    - click: { node: 画面 }
     - key: ArrowLeft
+      expect: { selection: nodes:新機能 }
+    - key: Escape
+    - click: { node: 画面 }
+    - key: ArrowRight
       expect: { selection: nodes:API }
     - key: ArrowRight
+      expect: { selection: nodes:API }
+    - key: ArrowLeft
       expect: { selection: nodes:画面 }
     - key: Escape
     - click: { node: 実装 }
     - key: ArrowUp
-      expect: { selection: nodes:設計 }
+      expect: { selection: nodes:画面 }
     - key: Escape
     - click: { node: 実装 }
     - key: ArrowDown
@@ -53,7 +70,7 @@ steps:
     - key: Escape
     - click: { node: 一覧画面 }
     - key: ArrowUp
-      expect: { selection: nodes:運用 }
+      expect: { selection: nodes:バック }
     - key: Escape
     - click: { node: 一覧画面 }
     - key: ArrowDown
@@ -61,10 +78,12 @@ steps:
     - key: Escape
     - click: { node: 一覧画面 }
     - key: ArrowLeft
-      expect: { selection: nodes:登録画面 }
+      expect: { selection: nodes:運用 }
     - key: Escape
     - click: { node: 新機能 }
     - key: ArrowDown
-      expect: { selection: nodes:新機能 }
+      expect: { selection: nodes:実装 }
+    - key: Escape
+    - click: { node: 新機能 }
     - key: ArrowRight
-      expect: { selection: nodes:設計 }
+      expect: { selection: nodes:実装 }

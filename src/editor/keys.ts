@@ -47,6 +47,11 @@ export function isComposingKey(input: { isComposing: boolean; keyCode: number })
     return input.isComposing || input.keyCode === 229;
 }
 
+// 修飾キーだけのキーか。次に押すキーの用意でしかなく、まだ何の操作でもない
+export function isModifierKey(key: string): boolean {
+    return key === 'Shift' || key === 'Meta' || key === 'Control' || key === 'Alt';
+}
+
 // Enter と押した修飾キーの役。使わない修飾キー (mac の ⌥、win の Windows キー) と、修飾キーを 2 つ以上 (Shift は数えない) 押したものは null
 export function enterRole(input: KeyInput, platform: KeyPlatform): EnterRole | null {
     const pressed = MODIFIER_KEYS.filter((name) => input[name]);

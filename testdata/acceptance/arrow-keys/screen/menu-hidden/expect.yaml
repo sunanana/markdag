@@ -1,0 +1,28 @@
+kind: 正常
+checks: >-
+    矢印キーで動いている間は、コンテキストメニューを出さない (すぐ上のノードを隠すため)。時間がたっても出ない。
+    マウスを 1px でも動かすか、ノードを押すと出る。行き先がなくて動かなかったときは、出ていたメニューはそのまま
+note: >-
+    企画 → は 実装 116、実装 → は線の先で正面の フロントエンド (バックエンド と同じ 68 で、上)、フロントエンド ↓ は正面の バックエンド 6.4
+states: ['arrow:S2.E1', 'arrow:S2.E2', 'arrow:S13.E1', 'arrow:S13.E2', 'arrow:S13.E6', 'arrow:S13.E7b', 'arrow:S13.E19']
+decisions: ['spec.md AI が案として伝え、要件に書いてよいと答えをもらったものの 2', 'spec.md U1 (マウスカーソルを動かしたとき、または矢印キー以外の操作で選び直したとき。時間では出さない)', '作ったものを触る関門 (scope.md の Q2)']
+steps:
+    - click: { node: 企画 }
+      expect: { bar: node }
+    - key: ArrowRight
+      expect: { selection: nodes:実装, bar: none }
+    - key: ArrowRight
+      expect: { selection: nodes:フロントエンド, bar: none }
+    - wait: 1000
+      expect: { selection: nodes:フロントエンド, bar: none }
+    - move: { by: [1, 0] }
+      expect: { selection: nodes:フロントエンド, bar: node }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, bar: none }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, bar: none, reaction: [バックエンド ↓ 動く] }
+    - click: { node: 画面 }
+      expect: { selection: nodes:画面, bar: node }
+    - click: { node: 単体テスト }
+    - key: ArrowRight
+      expect: { selection: nodes:単体テスト, bar: node, reaction: [単体テスト → 動く] }

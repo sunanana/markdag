@@ -63,4 +63,9 @@ export class TaskCheck {
         this.shown?.detach();
         this.shown = null;
     }
+
+    // ノードに出している、重ね置きの層の要素 (出していなければ空)
+    nodeParts(): HTMLElement[] {
+        return this.shown === null ? [] : [this.element];
+    }
 }

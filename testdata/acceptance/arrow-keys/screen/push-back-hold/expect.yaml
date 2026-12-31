@@ -1,0 +1,27 @@
+kind: 境界
+checks: >-
+    キーを押し続けている間の反応は 1 回だけ。押し続けて端に着いたら、着いた所で 1 回出る。離して押し直すと、また出る。
+    端で押し続けたまま、反対のキーを押せば動く
+note: >-
+    keydown を続けて書いた段が、押し続け (キーの 2 回目からは、押し続けの続きとして届く)。
+    フロントエンド ↓ は バックエンド (6.4)。バックエンド の下には何もない。バックエンド ↑ は フロントエンド (6.4)
+states: ['arrow:S2.E4', 'arrow:S10.E1', 'arrow:S10.E2', 'arrow:S10.E4', 'arrow:S10.E5']
+decisions: ['spec.md 出し方 (押し続けている間は 1 回だけ。端に着いたら、着いた所で 1 回)', 'scope.md 要件の読み方 (1 回の押し続けで出す反応は 1 回まで)']
+steps:
+    - click: { node: フロントエンド }
+    - keydown: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [] }
+    - keydown: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [バックエンド ↓ 動く] }
+    - keydown: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [] }
+    - keydown: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [] }
+    - keyup: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [] }
+    - keydown: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [バックエンド ↓ 動く] }
+    - keydown: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [] }
+    - keydown: ArrowUp
+      expect: { selection: nodes:フロントエンド, reaction: [] }

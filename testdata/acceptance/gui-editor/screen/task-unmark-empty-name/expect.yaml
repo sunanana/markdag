@@ -6,11 +6,13 @@ checks: >-
     もう一度 X でタスク化すると `- [ ] \[ ]` (名前は「[ ]」のまま)。⌘Z で 1 回ずつ戻る
 states: ['task:P33.p1', 'task:P33.p2', 'task:P33.p3', 'task:P33.p4', 'task:P33.p5']
 decisions: ['spec.md 書き換え (名前が空のタスクの項目のタスク解除は `- \[ ]` と逃がして書く。名前と id は変わらない)', '例の承認の関門 (2 回目) 5/7 の d', 'spec.md 書き換えのあと (選んでいたものは選んだまま、通知の文)']
-note: 名前が空のタスクの項目は箱に名前の字がないので、下の項目を選んでから ↑ で選ぶ (screen/task-empty-name と同じ)。付け直したときに `\` が残るのは、例の承認の関門の 16/18 の a (外して付け直すと `\` が残る) と同じ
+note: 名前が空のタスクの項目は箱に名前の字がないので、下の項目を選んでから ↑ で選ぶ (screen/task-empty-name と同じ)。付け直したときに `\` が残るのは、例の承認の関門の 16/18 の a (外して付け直すと `\` が残る) と同じ。矢印キーで選んだあとは、マウスカーソルを動かすまでコンテキストメニューを出さない (2026-12-30 に、↑ の段の期待を、マウスを動かす段へ移した。前の期待は docs/ignore/feature/arrow-keys/examples.md)
 steps:
     - click: { node: 名前のある項目 }
       expect: { selection: nodes:名前のある項目 }
     - key: ArrowUp
+      expect: { selection: 'nodes:[ ]', bar: none, task_check: null }
+    - move: { by: [4, 0] }
       expect:
           selection: 'nodes:[ ]'
           bar: node

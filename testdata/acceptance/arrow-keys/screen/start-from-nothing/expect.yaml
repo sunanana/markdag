@@ -1,0 +1,29 @@
+kind: 境界
+checks: >-
+    ノードを選んでいないとき (何も選んでいない、グループ、線) の矢印キーは、マウスカーソルにいちばん近いノードを選ぶ。押した向きは問わない。
+    このときも、コンテキストメニューは出さない。反応も出さない
+note: >-
+    マウスカーソルは、名前を書いたノードの上に置く (いちばん近いのは、そのノード)
+states: ['arrow:S1.E1', 'arrow:S4.E1']
+decisions: ['spec.md U2 (何も選んでいないときは、カーソルにいちばん近いノード)', 'scope.md の Q3 (メニューは出さない)']
+steps:
+    - hover: { node: 画面 }
+    - key: ArrowDown
+      expect: { selection: nodes:画面, bar: none, reaction: [] }
+    - key: Escape
+      expect: { selection: none }
+    - hover: { node: バックエンド }
+    - key: ArrowLeft
+      expect: { selection: nodes:バックエンド, bar: none, reaction: [] }
+    - key: Escape
+      note: マウスを動かすと バックエンド のコンテキストメニューが出て枠の名前を覆うので、先に選択を解く
+    - click: { frame_label: dev }
+      expect: { selection: group:dev, bar: group }
+    - hover: { node: 競合の比較 }
+    - key: ArrowUp
+      expect: { selection: nodes:競合の比較, bar: none, reaction: [] }
+    - click: { edge: 'depends:実装>テスト' }
+      expect: { selection: 'edge:depends:実装>テスト' }
+    - hover: { node: API }
+    - key: ArrowRight
+      expect: { selection: nodes:API, bar: none, reaction: [] }

@@ -1,0 +1,23 @@
+kind: 境界
+checks: >-
+    薄くした完了のタスク (卵) にも、名前が空の項目 (`- ` だけの行) にも止まる。飛ばして次へ行かない。名前が空の項目は、幅も高さも 0 の箱として測る
+note: >-
+    名前が空の項目の名前は空なので、選択は (id 5) と書く。
+    牛乳 ↓: 正面の 卵 6.4。卵 ↓: 幅 0 の空の項目が左の端 (x 240) でそろうので正面、6.4。パン (12.8) はその奥。
+    空の項目 ↓: パン 6.4。パン ↑: 空の項目 6.4
+states: ['arrow:S7.E1', 'arrow:S8.E1', 'arrow:S2.E2']
+decisions: ['scope.md U18 (薄くしたノードも行き先に入れる)', 'scope.md 要件と、読んだソースの食い違いの 2 (名前が空の項目)']
+steps:
+    - click: { node: 牛乳 }
+    - key: ArrowDown
+      expect: { selection: nodes:卵 }
+    - key: ArrowDown
+      expect: { selection: nodes:(id 5) }
+    - key: ArrowDown
+      expect: { selection: nodes:パン, reaction: [] }
+    - key: ArrowDown
+      expect: { selection: nodes:パン, reaction: [パン ↓ 動く] }
+    - key: ArrowUp
+      expect: { selection: nodes:(id 5) }
+    - key: ArrowUp
+      expect: { selection: nodes:卵 }

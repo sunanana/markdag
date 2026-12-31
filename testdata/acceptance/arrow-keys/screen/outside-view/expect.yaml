@@ -1,0 +1,19 @@
+kind: 境界
+checks: >-
+    選んだノードが図の外にあるとき、行き先がなければ、図は動かさず反応だけ出す。行き先があれば動き、動いた先が見える所まで図が動く (倍率は変わらない)
+note: >-
+    図を下へ 2 回動かして、全部のノードを図の領域の外へ出す。
+    結合テスト の下には何もない。結合テスト ↑: 正面の 単体テスト 6.4
+states: ['arrow:S5.E1', 'arrow:S5.E2']
+decisions: ['scope.md U17 (図は動かさず、反応だけ出す)', 'spec.md 変えないこと (選んだノードが図の外なら、見える所まで図を動かす)']
+steps:
+    - click: { node: 結合テスト }
+    - pan: { dx: 0, dy: 400 }
+      button: middle
+    - pan: { dx: 0, dy: 400 }
+      button: middle
+      expect: { selection: nodes:結合テスト, moved: true }
+    - key: ArrowDown
+      expect: { selection: nodes:結合テスト, reaction: [結合テスト ↓ 動く], moved: false }
+    - key: ArrowUp
+      expect: { selection: nodes:単体テスト, reaction: [], moved: true, zoomed: false }

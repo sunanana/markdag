@@ -1,0 +1,24 @@
+kind: 正常
+checks: >-
+    行き先のない向きを押すと、選んだノードが押した向きへ少し動いて戻る。4 つの向きのどれでも出る。押し直すと、また出る。
+    選択、開閉、図の位置、Markdown は変わらず、出ているコンテキストメニューもそのまま。キーの既定の動き (ページのスクロール) は止める
+note: >-
+    企画 は左の端、ユーザーインタビュー は上の端、単体テスト は右の端の列、結合テスト は右下の端で、その向きにノードがない。
+    動く長さ (6px) と時間 (0.24 秒) は、コード上のテストで見る
+states: ['arrow:S2.E2']
+decisions: ['spec.md 行き先がないときの反応 (見た目、出し方)', 'spec.md 変えないこと (ページをスクロールさせない)']
+steps:
+    - click: { node: 企画 }
+    - key: ArrowLeft
+      expect: { selection: nodes:企画, reaction: [企画 ← 動く], bar: node, moved: false, source: input.md, key_prevented: true }
+    - click: { node: ユーザーインタビュー }
+    - key: ArrowUp
+      expect: { selection: nodes:ユーザーインタビュー, reaction: [ユーザーインタビュー ↑ 動く], bar: node }
+    - click: { node: 単体テスト }
+    - key: ArrowRight
+      expect: { selection: nodes:単体テスト, reaction: [単体テスト → 動く], bar: node }
+    - click: { node: 結合テスト }
+    - key: ArrowDown
+      expect: { selection: nodes:結合テスト, reaction: [結合テスト ↓ 動く], bar: node, moved: false }
+    - key: ArrowDown
+      expect: { selection: nodes:結合テスト, reaction: [結合テスト ↓ 動く], bar: node, folded: [], source: input.md }

@@ -1,0 +1,19 @@
+kind: 境界
+checks: >-
+    同じ近さの相手が 2 つあるときの順 (左から右の図)。中心のずれの差が 2px までなら同じとみなし、上のものへ動く
+note: >-
+    荷造り →: 住所の変更 と 保険の変更 が、どちらも正面で 68。中心のずれは 13.6 と 12.8 で、差が 2px 以下なので同じとみなし、上の 住所の変更。
+    手続き →: 転入届 と 住所の変更 が、どちらも線の先で正面の 68。中心のずれも 13.2 で同じなので、上の 転入届。
+    引っ越し →: 線の先の 手続き (68 + 2.3 × 2) = 72.6。窓口 と 荷造り は (68 + 29 × 2) = 126
+states: ['arrow:S2.E1']
+decisions: ['spec.md 選び方 5 (中心のずれは 2px までの差を同じとみなす。← → では上にあるもの)']
+steps:
+    - click: { node: 荷造り }
+    - key: ArrowRight
+      expect: { selection: nodes:住所の変更 }
+    - click: { node: 手続き }
+    - key: ArrowRight
+      expect: { selection: nodes:転入届 }
+    - click: { node: 引っ越し }
+    - key: ArrowRight
+      expect: { selection: nodes:手続き }

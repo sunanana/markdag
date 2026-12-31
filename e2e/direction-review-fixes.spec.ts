@@ -3,11 +3,11 @@
 //   RB-01 同じメンバーの枠のないグループ 2 つに違う向きを書いた文書も描ける
 //   RA-01 行き先が前の枠の中にある join は集約せず、上や後ろへ戻る線の端につなぐ
 //   RB-02 1 つの枠から出る 2 つの集約は、点も線も重ならない (交わるのはよい)。動きの途中も、点は自分の組の線の上にある
-//   RB-03 親を含まない枠の中の、向きが外と同じに戻る枠へ入る線も、ほかの入口の線と同じ所で枠に入り、同じ分かれ目の線から分かれる。矢印キーは隣の兄弟へ移る
+//   RB-03 親を含まない枠の中の、向きが外と同じに戻る枠へ入る線も、ほかの入口の線と同じ所で枠に入り、同じ分かれ目の線から分かれる。矢印キーは、押した向きで見た目にいちばん近いノードへ動く
 //   RA-02、RB-04 上から下の図で兄弟が多くても、描く時間は向きのない図と同じ桁。線の形は変わらない
 //   RA-03 親を含まない枠に兄弟が多くても、メモリが線の本数の 2 乗で増えない
 //   RA-04 集約の 1 本も、行き先の兄弟の文字を通らず、列の右の外 (全体 TB・枠 LR) を下りるか、兄弟の題の上 (全体 LR・枠 TB) を渡る
-//   RA-05 上から下に chain でつないだ見出しで、矢印キーが画面の上からの順に移る
+//   RA-05 上から下に chain でつないだ見出しで、↓ と ↑ が画面に並んだ順に移り、左右にノードのない ← → では動かない
 //   RB-07 集約の 1 本の説明 (title) は、枝を開け閉めしたあとも、初めからその形で描いた図と同じ
 //   RB-08 どのノードにも付いていないグループの direction は図を変えない
 // 「守り」と書いたテストは、直す前から通る形 (直したあとも変わらない形) を押さえる。
@@ -1140,37 +1140,48 @@ async function step(page: Page, from: string, key: ArrowKey): Promise<string> {
     return (await walk(page, from, key, 1))[0]!;
 }
 
+// 期待は要件の式から手で計算した。コメントの (すき間, 横のずれ) は、図の座標 (倍率 1 のときの px) で測った値。横のずれは上と左が負で、0 なら正面
+// ほぼ真横は、横のずれがすき間の 2 倍を超えるもの。← → で 50、↑ ↓ で 80 を超えると行き先にならない (線の先は除く)
 test.describe('RB-03 親を含まない枠の中の、向きが外と同じに戻る枠の根の矢印キー', () => {
-    test('@editor 全体 LR・枠 TB: 登録画面 の → は 検索API、検索API の ← は 登録画面、↑ は親の 運用。一覧画面 の ← は回って 検索API', async ({ page }) => {
+    test('@editor 全体 LR・枠 TB: 登録画面 の → は 検索API、検索API の ← と ↑ はどちらも左上の 登録画面。一覧画面 の ← は枠の外の親 運用', async ({ page }) => {
         const errors = await mount(page, entryNested('LR', true));
+        // 登録画面 →: 検索API (29, 15)
+        // 検索API ←: 登録画面 (29, -15)。親の 運用 は正面だが、すき間 370
+        // 検索API ↑: 登録画面 (15, -29)。一覧画面 (15, -161) はほぼ真横で外れる。運用 は上にない
+        // 一覧画面 ←: 運用 (98, 4) は線の先。監視 (-2, 91) はほぼ真横で外れる
         const moves = {
             '登録画面 →': await step(page, '登録画面', 'ArrowRight'),
             '検索API ←': await step(page, '検索API', 'ArrowLeft'),
             '検索API ↑': await step(page, '検索API', 'ArrowUp'),
             '一覧画面 ←': await step(page, '一覧画面', 'ArrowLeft'),
         };
-        expect(moves).toEqual({ '登録画面 →': '検索API', '検索API ←': '登録画面', '検索API ↑': '運用', '一覧画面 ←': '検索API' });
+        expect(moves).toEqual({ '登録画面 →': '検索API', '検索API ←': '登録画面', '検索API ↑': '登録画面', '一覧画面 ←': '運用' });
         expect(errors).toEqual([]);
     });
 
-    test('@editor 全体 TB・枠 LR: 登録画面 の ↓ は 検索API、検索API の ↑ は 登録画面、← は親の 運用。一覧画面 の ↑ は回って 検索API', async ({ page }) => {
+    test('@editor 全体 TB・枠 LR: 登録画面 の ↓ は 検索API、検索API の ↑ は 登録画面、← は動かない。一覧画面 の ↑ は枠の外の親 運用', async ({ page }) => {
         const errors = await mount(page, entryNested('TB', true));
+        // 登録画面 ↓ と 検索API ↑: 互いに正面ですき間 28
+        // 検索API ←: 左の辺より先に離れたノードがない (左へはみ出す 一覧画面、登録画面、条件 は、横の範囲が重なっている)
+        // 一覧画面 ↑: 運用 (84, 38) は線の先。監視 (24, 227) はほぼ真横で外れる
         const moves = {
             '登録画面 ↓': await step(page, '登録画面', 'ArrowDown'),
             '検索API ↑': await step(page, '検索API', 'ArrowUp'),
             '検索API ←': await step(page, '検索API', 'ArrowLeft'),
             '一覧画面 ↑': await step(page, '一覧画面', 'ArrowUp'),
         };
-        expect(moves).toEqual({ '登録画面 ↓': '検索API', '検索API ↑': '登録画面', '検索API ←': '運用', '一覧画面 ↑': '検索API' });
+        expect(moves).toEqual({ '登録画面 ↓': '検索API', '検索API ↑': '登録画面', '検索API ←': '検索API', '一覧画面 ↑': '運用' });
         expect(errors).toEqual([]);
     });
 
-    // 子へ進むキーは枠 (アプリ) の向きのもの。閉じた枝もそのキーで開く (内側の API班 の向きのキーは隣の兄弟へ移り、枝は開かない)
-    for (const [whole, childKey, siblingKey] of [
-        ['LR', 'ArrowDown', 'ArrowRight'],
-        ['TB', 'ArrowRight', 'ArrowDown'],
+    // 閉じた枝は、子の並ぶ向き (内側の API班 の向き) のキーでも、枠 (アプリ) の向きのキーでも開かない。行き先は見えているノードの中から選ぶ
+    for (const [whole, what, moves] of [
+        // 検索API がいちばん右のノード。下にあるのは 監視 (42, -270) だけで、ほぼ真横なので外れる
+        ['LR', '→ でも ↓ でも動かず', { ArrowRight: '検索API', ArrowDown: '検索API' }],
+        // 検索API がいちばん下のノード。右にあるのは 監視 (51, -99) だけで、横のずれはすき間の 2 倍を超えないので残る
+        ['TB', '↓ では動かず、→ では 監視 へ移り', { ArrowDown: '検索API', ArrowRight: '監視' }],
     ] as const) {
-        test(`@editor 全体 ${whole}: 検索API の枝を閉じて ${childKey} を押すと、枝が開いて 条件 へ移る`, async ({ page }) => {
+        test(`@editor 全体 ${whole}: 検索API の枝を閉じると、${what}、枝は閉じたまま`, async ({ page }) => {
             const errors = await mount(page, entryNested(whole, true));
             await page.evaluate(() => {
                 const { view } = (window as unknown as EditorWindow).editor!;
@@ -1179,10 +1190,10 @@ test.describe('RB-03 親を含まない枠の中の、向きが外と同じに�
             await settle(page);
             const folded = () => page.evaluate(() => (window as unknown as EditorWindow).editor!.view.getFolded().length);
             expect(await folded(), '前提: 枝が閉じている').toBe(1);
-            expect(await step(page, '検索API', siblingKey), `${siblingKey} は隣の兄弟へ`).toBe('一覧画面');
-            expect(await folded()).toBe(1);
-            expect(await step(page, '検索API', childKey)).toBe('条件');
-            expect(await folded()).toBe(0);
+            for (const key of ['ArrowRight', 'ArrowDown'] as const) {
+                expect(await step(page, '検索API', key), key).toBe(moves[key]);
+                expect(await folded(), `${key} では開かない`).toBe(1);
+            }
             expect(errors).toEqual([]);
         });
     }
@@ -1229,18 +1240,23 @@ const STEPS_TB = md([
 ]);
 
 test.describe('RA-05 上から下に chain でつないだ見出しの矢印キー', () => {
-    test('@editor 新機能 の ↓ はいちばん上の 要件、要件 から → を押すと画面の上からの順に移って回る', async ({ page }) => {
+    // どちらの図も縦 1 列で、↓ と ↑ の行き先は正面のすぐ隣 (矢印でつながる相手)。その先のノードの手前には、隣のノードがある
+    test('@editor 新機能 から ↓ で画面の上からの順に最後まで下り、↑ で同じ順を上る。端では回らず、← → では動かない', async ({ page }) => {
         const errors = await mount(page, CHAINED);
         expect(await step(page, '新機能', 'ArrowDown'), '新機能 の ↓').toBe('要件');
-        expect(await walk(page, '要件', 'ArrowRight', 4), '要件 から → を 4 回').toEqual(['設計の詳しい検討と合意', '実装', '公開とお知らせの準備', '要件']);
-        expect(await walk(page, '要件', 'ArrowLeft', 2), '要件 から ← を 2 回').toEqual(['公開とお知らせの準備', '実装']);
+        expect(await walk(page, '要件', 'ArrowRight', 4), '要件 から → を 4 回').toEqual(['要件', '要件', '要件', '要件']);
+        expect(await walk(page, '要件', 'ArrowLeft', 2), '要件 から ← を 2 回').toEqual(['要件', '要件']);
+        expect(await walk(page, '要件', 'ArrowDown', 4), '要件 から ↓ を 4 回').toEqual(['設計の詳しい検討と合意', '実装', '公開とお知らせの準備', '公開とお知らせの準備']);
+        expect(await walk(page, '公開とお知らせの準備', 'ArrowUp', 5), '公開とお知らせの準備 から ↑ を 5 回').toEqual(['実装', '設計の詳しい検討と合意', '要件', '新機能', '新機能']);
         expect(errors).toEqual([]);
     });
 
-    test('@editor steps-tb: ルートの ↓ は ブランチを切る、→ は書いた順 (画面の上からの順) に最後まで移る', async ({ page }) => {
+    test('@editor steps-tb: ルートから ↓ で書いた順 (画面の上からの順) に 3 つの枠を続けて最後まで下り、↑ でルートまで上る。→ では動かない', async ({ page }) => {
         const errors = await mount(page, STEPS_TB);
         expect(await step(page, 'リリース作業の手順', 'ArrowDown'), 'ルートの ↓').toBe('ブランチを切る');
-        expect(await walk(page, 'ブランチを切る', 'ArrowRight', STEPS.length)).toEqual([...STEPS.slice(1), 'ブランチを切る']);
+        expect(await walk(page, 'ブランチを切る', 'ArrowRight', STEPS.length), 'ブランチを切る から →').toEqual(STEPS.map(() => 'ブランチを切る'));
+        expect(await walk(page, 'ブランチを切る', 'ArrowDown', STEPS.length), 'ブランチを切る から ↓').toEqual([...STEPS.slice(1), '本番に出す']);
+        expect(await walk(page, '本番に出す', 'ArrowUp', STEPS.length), '本番に出す から ↑').toEqual([...[...STEPS].reverse().slice(1), 'リリース作業の手順']);
         expect(errors).toEqual([]);
     });
 });

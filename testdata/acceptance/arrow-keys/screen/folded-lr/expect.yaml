@@ -1,0 +1,26 @@
+kind: 境界
+checks: >-
+    矢印キーでは、閉じた枝を開かない。閉じた 設計 で → を押すと、枝は閉じたまま、見えているノードの中でいちばん近い フロントエンド へ動く。
+    閉じた テスト で → を押すと、行き先がないので押して戻る。Shift つきも同じ。丸を押して枝を開けば、→ で子へ進む
+note: >-
+    設計 と テスト を閉じた図で測った。
+    設計 →: フロントエンド はすき間 4、下へ 33.8。2 倍の 8 は超えるが 50 以下なので残り、(4 + 33.8 × 2) × 3 = 214.8。バックエンド は下へ 60.1 で外れる。テスト は フロントエンド の奥。
+    テスト →: 右に見えているノードがない。
+    設計 を開いたあとの 設計 →: 線の先で正面の 画面 と API が 68 で、上の 画面
+states: ['arrow:S6.E1', 'arrow:S6.E2', 'arrow:S6.E3', 'arrow:S6.E10a']
+decisions: ['spec.md 閉じた枝 (2026-12-30 のユーザーの答え)', 'scope.md U9 (子へ進むキーで行き先がなければ、押して戻る)']
+steps:
+    - set_folded: [設計, テスト]
+    - click: { node: 設計 }
+    - key: ArrowRight
+      expect: { selection: nodes:フロントエンド, folded: [設計, テスト], reaction: [] }
+    - click: { node: テスト }
+    - key: ArrowRight
+      expect: { selection: nodes:テスト, folded: [設計, テスト], reaction: [テスト → 動く] }
+    - key: Shift+ArrowRight
+      expect: { selection: nodes:テスト, folded: [設計, テスト], reaction: [テスト → 動く] }
+    - click: { fold: 設計 }
+      expect: { folded: [テスト] }
+    - click: { node: 設計 }
+    - key: ArrowRight
+      expect: { selection: nodes:画面, folded: [テスト] }

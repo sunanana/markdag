@@ -1,0 +1,41 @@
+kind: 誤り
+checks: >-
+    矢印キーを受けないとき: 閲覧のモード、名前の入力の中、詳細の入力の中、タグのパネルの中、図の外の入力欄。選択は変わらず、反応も出さず、キーの既定の動きも止めない
+note: >-
+    バックエンド の下には何もないので、受けていれば反応が出る。↑ を受けていれば フロントエンド へ動く。
+    名前の入力と詳細の入力の Esc は、Markdown を変えずに閉じて、バックエンド を選んだまま
+states: ['arrow:B1.E1', 'arrow:B1.E2', 'arrow:B2.E1', 'arrow:B2.E2', 'arrow:B3.E1', 'arrow:B3.E2', 'arrow:B4.E1', 'arrow:B10.E1', 'arrow:B10.E2']
+decisions: ['spec.md 変えないこと (矢印キーを受ける条件)']
+steps:
+    - click: { node: バックエンド }
+      expect: { selection: nodes:バックエンド }
+    - key: Enter
+      expect: { input: name }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, input: name, reaction: [], key_prevented: false }
+    - key: ArrowUp
+      expect: { selection: nodes:バックエンド, input: name, reaction: [], key_prevented: false }
+    - key: Escape
+      expect: { selection: nodes:バックエンド, input: none, source: input.md }
+    - key: d
+      expect: { input: details }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, input: details, reaction: [], key_prevented: false }
+    - key: Escape
+      expect: { input: none, source: input.md }
+    - key: t
+      expect: { input: tag-add }
+    - key: ArrowUp
+      expect: { selection: nodes:バックエンド, input: tag-add, reaction: [] }
+    - key: Escape
+      expect: { input: none, source: input.md }
+    - click: { outside: true }
+    - key: ArrowDown
+      expect: { selection: nodes:バックエンド, reaction: [], key_prevented: false }
+    - key: ArrowUp
+      expect: { selection: nodes:バックエンド, reaction: [], key_prevented: false }
+    - click: { segment: view }
+      expect: { editor_mode: view, selection: none }
+    - hover: { node: 画面 }
+    - key: ArrowDown
+      expect: { selection: none, reaction: [], key_prevented: false }
